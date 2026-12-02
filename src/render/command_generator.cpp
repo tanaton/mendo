@@ -291,7 +291,7 @@ SearchInputMetrics MeasureSearchInput(TextLayoutCache& text_layouts, IDWriteText
     }
     SearchInputMetrics m{ .layout = layout };
 
-    const bool has_selection = !has_comp && sb.selection_start >= 0 && sb.caret_pos >= 0 && sb.selection_start != sb.caret_pos;
+    const bool has_selection = !has_comp && HasSearchSelection(sb.selection_start, sb.caret_pos);
     if (has_selection) {
         const int sel_min = std::clamp(std::min(sb.selection_start, sb.caret_pos), 0, text_len);
         const int sel_max = std::clamp(std::max(sb.selection_start, sb.caret_pos), 0, text_len);

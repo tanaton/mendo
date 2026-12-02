@@ -1140,10 +1140,17 @@ SideEffectList Reduce(AppState& state, const AppAction& action, NodeLayoutAccess
     const bool had_capture = CaptureRequired(state);
     const auto nav_buttons = [&history = state.view.nav_history] { return std::pair{ history.CanGoBack(), history.CanGoForward() }; };
     const auto old_nav_buttons = nav_buttons();
+    const TextSelection old_selection = state.view.viewport.GetSelection();
 
     std::visit([&](const auto& a) { On(c, a); }, action);
     if (c.emit_scroll_effects && state.view.viewport.GetScrollY() != old_scroll) {
         EmitScrollChangedSideEffects(c);
+    }
+    // 本文を選んだら、経路を問わず検索欄の選択を畳む (キャレットは残す)。後から選んだ本文をコピーさせる (HandleSearchEditKeyDown)。
+    const auto& sg = state.search;
+    const auto& selection = state.view.viewport.GetSelection();
+    if (sg.search_state.IsVisible() && sg.HasSelection() && selection.active() && selection != old_selection) {
+        PushEffect(effects, effect::SearchFocus{ sg.caret_pos, sg.caret_pos });
     }
     // スクロールせずに履歴だけが変わる操作 (表示中の見出しへのアンカー・同じ位置への戻る) でも戻る・進むのボタンを描き直す。
     if (nav_buttons() != old_nav_buttons) {

@@ -42,7 +42,7 @@ A lightweight, high-speed Markdown viewer.
 |---|---|
 | `Ctrl+O` | Open file |
 | `Ctrl+N` | Open a new window |
-| `Ctrl+C` | Copy selected text |
+| `Ctrl+C` / `Ctrl+Insert` | Copy selected text |
 | `Ctrl+Shift+C` | Copy selected text as formatted (HTML) |
 | `Ctrl+A` | Select all |
 | `Ctrl+1` | Toggle file pane |

@@ -42,7 +42,7 @@
 |---|---|
 | `Ctrl+O` | 打开文件 |
 | `Ctrl+N` | 新建窗口 |
-| `Ctrl+C` | 复制所选文本 |
+| `Ctrl+C` / `Ctrl+Insert` | 复制所选文本 |
 | `Ctrl+Shift+C` | 将所选文本复制为带格式的 HTML |
 | `Ctrl+A` | 全选 |
 | `Ctrl+1` | 显示 / 隐藏文件窗格 |

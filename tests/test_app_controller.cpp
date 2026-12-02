@@ -71,6 +71,8 @@ TEST(AppControllerTest, HandleKeyDown)
 
         { "Ctrl+C", { .key = 'C', .ctrl = true }, AppCommand::Copy },
         { "Ctrl+Shift+C", { .key = 'C', .ctrl = true, .shift = true }, AppCommand::CopyFormatted },
+        { "Ctrl+Insert", { .key = VK_INSERT, .ctrl = true }, AppCommand::Copy },
+        { "Ctrl+Shift+Insert", { .key = VK_INSERT, .ctrl = true, .shift = true }, std::nullopt },
         { "Ctrl+A", { .key = 'A', .ctrl = true }, SelectAllAction{} },
         { "Ctrl+O", { .key = 'O', .ctrl = true }, AppCommand::OpenFile },
         { "Ctrl+N", { .key = 'N', .ctrl = true }, AppCommand::NewWindow },
@@ -152,8 +154,7 @@ TEST(AppControllerTest, HandleSearchEditKeyDown)
         { "Backspace", { .key = VK_BACK }, std::nullopt },
         { "Delete", { .key = VK_DELETE }, std::nullopt },
         { "Shift+Insert", { .key = VK_INSERT, .shift = true }, std::nullopt },
-        { "Ctrl+C", { .key = 'C', .ctrl = true }, std::nullopt },
-        { "Ctrl+Shift+C", { .key = 'C', .ctrl = true, .shift = true }, std::nullopt },
+        { "Ctrl+Shift+Insert", { .key = VK_INSERT, .ctrl = true, .shift = true }, std::nullopt },
         { "Ctrl+V", { .key = 'V', .ctrl = true }, std::nullopt },
         { "Ctrl+X", { .key = 'X', .ctrl = true }, std::nullopt },
         { "Ctrl+Z", { .key = 'Z', .ctrl = true }, std::nullopt },
@@ -175,9 +176,27 @@ TEST(AppControllerTest, HandleSearchEditKeyDown)
         { "Alt+Left", { .key = VK_LEFT, .alt = true }, NavigateHistoryAction{ .forward = false } },
         { "Alt+Right", { .key = VK_RIGHT, .alt = true }, NavigateHistoryAction{ .forward = true } },
     };
+    for (const bool search_has_selection : { false, true }) {
+        for (const auto& c : kCases) {
+            SCOPED_TRACE(testing::Message() << c.name << " search_has_selection=" << search_has_selection);
+            ExpectSameBinding(app_controller::HandleSearchEditKeyDown(c.ev, search_has_selection), c.expected);
+        }
+    }
+}
+
+// コピーは、欄に選択があれば欄に、無ければ本文に回す (issue #483)。
+TEST(AppControllerTest, HandleSearchEditKeyDown_Copy)
+{
+    // 欄に選択が無いときの割り当て。選択があれば、どれも欄 (nullopt)。
+    const KeyCase kCases[] = {
+        { "Ctrl+C", { .key = 'C', .ctrl = true }, AppCommand::Copy },
+        { "Ctrl+Shift+C", { .key = 'C', .ctrl = true, .shift = true }, AppCommand::CopyFormatted },
+        { "Ctrl+Insert", { .key = VK_INSERT, .ctrl = true }, AppCommand::Copy },
+    };
     for (const auto& c : kCases) {
         SCOPED_TRACE(c.name);
-        ExpectSameBinding(app_controller::HandleSearchEditKeyDown(c.ev), c.expected);
+        ExpectSameBinding(app_controller::HandleSearchEditKeyDown(c.ev, false), c.expected);
+        ExpectSameBinding(app_controller::HandleSearchEditKeyDown(c.ev, true), std::nullopt);
     }
 }
 

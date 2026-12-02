@@ -154,6 +154,7 @@ struct SearchGroup {
     // EDIT の選択。selection_start は基点で、caret_pos はその前のことも後ろのこともある。-1 はテキスト末尾。
     int caret_pos = -1;
     int selection_start = -1;
+    constexpr bool HasSelection() const noexcept { return HasSearchSelection(selection_start, caret_pos); }
     std::wstring ime_composition;
     // 入力欄の検索クエリ。表示とヒットテストにはこのまま使い、検索には UTF-8 にして渡す。
     std::wstring query_wide;
