@@ -214,6 +214,43 @@ TEST_F(SearchBarTest, SelectionWhileHiddenDoesNotInvalidate)
     EXPECT_EQ(state_.search.caret_pos, 0);
 }
 
+// 本文を選んだら欄の選択を畳み、キャレットは残す (issue #483)。
+TEST_F(SearchBarTest, BodySelectionCollapsesSearchSelection)
+{
+    SetDocument("Hello world");
+    Dispatch(OpenSearchBarAction{});
+    const AppAction actions[] = {
+        LeftDragMovedAction{ .node_index = 0, .text_pos = 7u },
+        SelectWordAction{ 0, 7 },
+    };
+    for (const auto& action : actions) {
+        SCOPED_TRACE(action.index());
+        Dispatch(TextSelectionStartedAction{ 0, 2u, 0, 0 });
+        Dispatch(SearchSelectionAction{ 2, 5 });
+
+        const auto effects = Dispatch(action);
+
+        const auto* focus = FindEffect<effect::SearchFocus>(effects);
+        ASSERT_NE(focus, nullptr);
+        EXPECT_EQ(focus->anchor, 5);
+        EXPECT_EQ(focus->caret, 5);
+    }
+}
+
+// 欄に選択が無いか閉じていれば、本文を選んでも欄に触れない。
+TEST_F(SearchBarTest, BodySelectionLeavesSearchWithoutSelection)
+{
+    SetDocument("Hello world");
+    Dispatch(OpenSearchBarAction{});
+    Dispatch(SearchSelectionAction{ 5, 5 });
+    EXPECT_FALSE(HasEffect<effect::SearchFocus>(Dispatch(SelectWordAction{ 0, 7 })));
+
+    Dispatch(SearchSelectionAction{ 2, 5 });
+    Dispatch(CloseSearchBarAction{});
+    state_.view.viewport.ClearSelection();
+    EXPECT_FALSE(HasEffect<effect::SearchFocus>(Dispatch(SelectWordAction{ 0, 7 })));
+}
+
 // 変換中の文字列が変わったら描き、同じ文字列の通知では何もしない。
 TEST_F(SearchBarTest, ImeComposition)
 {

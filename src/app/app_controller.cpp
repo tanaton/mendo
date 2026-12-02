@@ -23,8 +23,8 @@ int SidePaneItemAt(const AppState& state, PaneTarget pane, const PaneRect& rect,
     return HitTestUniformList(local_y, item_h, SidePaneItemCount(state, pane));
 }
 
-// 入力欄が編集に使うキー: キャレット移動・削除・Insert (Shift+Insert の貼り付け、Ctrl+Insert のコピー) と、
-// Ctrl を付けたコピー・貼り付け・切り取り・元に戻す・やり直し。
+// 入力欄が編集に使うキー: キャレット移動・削除・Insert (Shift+Insert の貼り付け) と、Ctrl を付けた貼り付け・切り取り・元に戻す・やり直し。
+// コピー (Ctrl+C・Ctrl+Insert) は本体の割り当てに回し、HandleSearchEditKeyDown が欄の選択で振り分ける。
 // 単行 EDIT の ↑↓ は ←→ と同じ動きしかしないので、本体のスクロールに回す。
 constexpr bool IsSearchEditOwnKey(const KeyDownEvent& event) noexcept
 {
@@ -38,9 +38,9 @@ constexpr bool IsSearchEditOwnKey(const KeyDownEvent& event) noexcept
     case VK_END:
     case VK_BACK:
     case VK_DELETE:
-    case VK_INSERT:
         return true;
-    case 'C':
+    case VK_INSERT:
+        return !event.ctrl;
     case 'V':
     case 'X':
     case 'Z':
@@ -48,6 +48,12 @@ constexpr bool IsSearchEditOwnKey(const KeyDownEvent& event) noexcept
         return event.ctrl;
     }
     return false;
+}
+
+bool IsCopyCommand(const std::optional<AppBinding>& binding) noexcept
+{
+    const auto* command = binding ? std::get_if<AppCommand>(&*binding) : nullptr;
+    return command && (*command == AppCommand::Copy || *command == AppCommand::CopyFormatted);
 }
 
 } // namespace
@@ -93,6 +99,12 @@ std::optional<AppBinding> HandleKeyDown(const KeyDownEvent& event)
         switch (event.key) {
         case 'C':
             return event.shift ? AppCommand::CopyFormatted : AppCommand::Copy;
+        case VK_INSERT:
+            // Windows の標準のコピーのキー。EDIT は Ctrl+Shift+Insert で何もしないので、検索欄の選択の有無で結果が変わらないよう合わせる。
+            if (!event.shift) {
+                return AppCommand::Copy;
+            }
+            break;
         case 'A':
             return SelectAllAction{};
         case 'O':
@@ -150,7 +162,7 @@ std::optional<AppBinding> HandleKeyDown(const KeyDownEvent& event)
     return std::nullopt;
 }
 
-std::optional<AppBinding> HandleSearchEditKeyDown(const KeyDownEvent& event)
+std::optional<AppBinding> HandleSearchEditKeyDown(const KeyDownEvent& event, bool search_has_selection)
 {
     if (!event.ctrl && !event.alt && event.key == VK_RETURN) {
         return SearchStepAction{ .forward = !event.shift };
@@ -162,7 +174,13 @@ std::optional<AppBinding> HandleSearchEditKeyDown(const KeyDownEvent& event)
         return std::nullopt;
     }
     // Esc と Ctrl+F は、本体の割り当てでも検索欄が開いていれば閉じる。
-    return HandleKeyDown(event);
+    auto binding = HandleKeyDown(event);
+    // フォーカスは欄のままなので、コピーは欄に選択があれば欄に任せる。本文のクリックでフォーカスを移す形は、打った文字が欄に
+    // 入らなくなるので採らなかった。欄に選択が無いとき、後で EDIT に届く WM_CHAR (0x03) は何もしない。
+    if (search_has_selection && IsCopyCommand(binding)) {
+        return std::nullopt;
+    }
+    return binding;
 }
 
 std::vector<std::wstring_view> NewWindowArgs(const AppState& state, std::wstring_view path, std::wstring_view anchor)

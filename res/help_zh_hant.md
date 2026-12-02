@@ -42,7 +42,7 @@
 |---|---|
 | `Ctrl+O` | 開啟檔案 |
 | `Ctrl+N` | 新增視窗 |
-| `Ctrl+C` | 複製所選文字 |
+| `Ctrl+C` / `Ctrl+Insert` | 複製所選文字 |
 | `Ctrl+Shift+C` | 將所選文字複製為帶格式的 HTML |
 | `Ctrl+A` | 全選 |
 | `Ctrl+1` | 顯示 / 隱藏檔案窗格 |

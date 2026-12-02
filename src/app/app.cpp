@@ -566,7 +566,7 @@ bool App::OnKeyDown(WPARAM key, LPARAM flags)
 
 bool App::OnSearchEditKeyDown(WPARAM key, LPARAM flags)
 {
-    return RunBinding(app_controller::HandleSearchEditKeyDown(CurrentKeyDownEvent(key, flags)));
+    return RunBinding(app_controller::HandleSearchEditKeyDown(CurrentKeyDownEvent(key, flags), state_.search.HasSelection()));
 }
 
 bool App::RunBinding(const std::optional<AppBinding>& binding)

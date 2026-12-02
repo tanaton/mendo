@@ -22,7 +22,8 @@ std::optional<AppBinding> TitleBarClickBinding(TitleBarHitZone zone);
 
 // 検索欄にフォーカスがあるときのキー。nullopt なら入力欄 (EDIT) に処理させる。
 // 検索欄は開いている間フォーカスを持ち続けるので、入力欄が編集に使うキーだけ欄に任せ、それ以外は本体と同じ割り当てにする。
-std::optional<AppBinding> HandleSearchEditKeyDown(const KeyDownEvent& event);
+// search_has_selection は欄に選択があるか (SearchGroup::HasSelection)。無ければコピーを本文に回す。
+std::optional<AppBinding> HandleSearchEditKeyDown(const KeyDownEvent& event, bool search_has_selection);
 
 // 新しいウィンドウに渡す引数。path が空なら表示中の文書、ヘルプのようにファイルが無ければファイル一覧のフォルダを開く。
 // anchor は開いた文書で飛ぶ見出し。戻り値は path・anchor・state の文字列を指す。
