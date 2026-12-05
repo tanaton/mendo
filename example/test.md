@@ -803,7 +803,7 @@ void App::Dispatch(const AppAction& action)
 | `Reload` | ファイルのある文書なら `ReloadScheduler::OnReloadRequested` の指示を `RunReloadCommand` で実行 |
 | `NewWindow` | `App::OpenInNewWindow` が `LaunchSelfInNewWindow`（`win32_util.h`。元のウィンドウのタイトルバーが隠れないだけずらして、自分の exe を起動する）を呼ぶ。引数は `app_controller::NewWindowArgs`（開く先が空なら表示中の文書、ファイルが無ければファイル一覧のフォルダ。見出しは `--anchor` で渡す） |
 | `ToggleDarkMode` | `App::ToggleDarkMode` |
-| `Copy` / `CopyFormatted` | 選択があれば `ClipboardManager::CopySelection` が `WriteClipboardHtml`（`clipboard_util.h`。HTML が空なら CF_UNICODETEXT だけを書く。UTF-16 変換もここで行う）を呼ぶ |
+| `Copy` / `CopyFormatted` | 選択があれば `ClipboardManager::CopySelection` が `WriteClipboardHtml`（`clipboard_util.h`。HTML が空なら CF_UNICODETEXT だけを書く。UTF-16 変換もここで行う）を呼ぶ。載らなければ（ほかのプロセスがクリップボードを開いたままなど）`toast_copy_failed` で知らせる |
 | `SearchSelectAll` | `Win32Window::FocusSearchEdit(0, -1)`（入力欄の中の全選択） |
 
 ---
@@ -2356,7 +2356,7 @@ public:
 
 #### 3.21.2 検索バー（UI制御）
 
-検索バーの UI 状態（キャレット、選択範囲、IME 組成文字列、入力欄の UTF-16 クエリ）は `SearchGroup`（`app_state.h`）がデータとして持ち、変えるのは reducer だけ（`reducer.cpp` の検索バーの関数群）。再描画・フォーカス・ビープは `effect::InvalidateWindow` / `SearchFocus` / `SearchUnfocus` / `Beep` として積み、`App::Execute` に任せる。表示中は常に入力欄がフォーカスを持つ。そのため本文を選んでもコピーのキー（`Ctrl+C`・`Ctrl+Insert`）は入力欄に届く。`HandleSearchEditKeyDown` は欄に選択が無ければ本文のコピーに回し、本文を選ぶと `Reduce` が前後の本文の選択を比べて欄の選択を畳む（`SearchFocus` でキャレットだけ残す）ので、後から選んだほうがコピーされる。ホバーは `ViewState::hover.search_bar`（`BuildSearchBarRenderState` が `SearchBarRenderState::hovered` に詰める）、入力欄のドラッグ選択は `ViewState::drag`（`left_drag::SearchInput`、起点は `anchor`）が持つ（3.3）。
+検索バーの UI 状態（キャレット、選択範囲、IME 組成文字列、入力欄の UTF-16 クエリ）は `SearchGroup`（`app_state.h`）がデータとして持ち、変えるのは reducer だけ（`reducer.cpp` の検索バーの関数群）。再描画・フォーカス・ビープは `effect::InvalidateWindow` / `SearchFocus` / `SearchUnfocus` / `Beep` として積み、`App::Execute` に任せる。表示中は常に入力欄がフォーカスを持つ。そのため本文を選んでもコピーのキー（`Ctrl+C`・`Ctrl+Insert`）は入力欄に届く。`HandleSearchEditKeyDown` は欄に選択が無ければ本文のコピーに回し、本文を選ぶと `Reduce` が前後の本文の選択を比べて欄の選択を畳む（`SearchFocus` でキャレットだけ残す）ので、後から選んだほうがコピーされる。欄の選択のコピーと切り取り（`Ctrl+C`・`Ctrl+X` の `WM_CHAR` と、`Ctrl+Insert`・`Shift+Delete` の `WM_COPY`・`WM_CUT`）は EDIT に任せず、`Win32Window::CopySearchEditSelection` が `ClipboardManager::CopyPlainText` で書く。EDIT はほかのプロセスがクリップボードを開いていると黙って失敗するので、本文のコピーと同じく開き直して書き、書けなければ知らせる。切り取りは書けたときだけ消す。ホバーは `ViewState::hover.search_bar`（`BuildSearchBarRenderState` が `SearchBarRenderState::hovered` に詰める）、入力欄のドラッグ選択は `ViewState::drag`（`left_drag::SearchInput`、起点は `anchor`）が持つ（3.3）。
 
 マッチへスクロールするときの MD ペイン高さとスクロール上限は `AppState` から求める（`MdScrollInfo(state)` の `content_height` と `max_scroll`）。App に頼むのはマッチのノードの計測だけで、`Reduce` の引数 `NodeLayoutAccess&` で頼む（3.4.1）。タイマーは持たない。キャレットは点滅させず、フォーカス中かつウィンドウがアクティブな間は常時表示する（点滅タイマーが約 530ms ごとに全画面再描画を起こしていたため廃止した）。`SearchBarRenderState::caret_visible` は `BuildSearchBarRenderState` が `WindowState::window_active` から詰める。
 
@@ -2822,12 +2822,12 @@ UniqueGlobalMem AllocGlobalFilled(size_t size, Fill&& fill);
 
 クリップボード関連のユーティリティは `src/util/clipboard_util.h` に分離されている。どの書き込みも、バッファを全部確保してからクリップボードを開く（確保に失敗しても既存の内容を壊さない）:
 
-- `ClipboardSession`: RAII で `OpenClipboard` + `EmptyClipboard` / `CloseClipboard` を扱う
+- `ClipboardSession`: RAII で `OpenClipboard` + `EmptyClipboard` / `CloseClipboard` を扱う。ほかのプロセス（クリップボードの履歴・リモートデスクトップなど）が一瞬開いていると `OpenClipboard` は失敗するので、10ms おきに 5 回まで開き直す（`RetryOpen`）
 - `BuildGlobalZeroTerminated(text)`: 末尾 NUL 付きの `UniqueGlobalMem` を作る
 - `BuildGlobalWideFromUtf8(utf8)`: UTF-8 を GlobalAlloc 先へ直接 UTF-16 変換する（巨大な全選択コピーで中間 wstring を持たない）
 - `BuildGlobalCfHtml(fragment_utf8)`: CF_HTML 形式のペイロードを GlobalAlloc 先に直接組み立てる
 - `CommitClipboardGlobal(format, mem)`: `SetClipboardData` に成功したら所有権を手放す
-- `WriteClipboardHtml(hwnd, fragment_utf8, plain_text_utf8)`: CF_HTML + CF_UNICODETEXT を同時書き込み（`fragment_utf8` が空なら CF_UNICODETEXT だけ）
+- `WriteClipboardHtml(hwnd, fragment_utf8, plain_text_utf8)`: CF_HTML + CF_UNICODETEXT を同時書き込み（`fragment_utf8` が空なら CF_UNICODETEXT だけ）。何も載せられなければ false
 - `WriteClipboardDiagram(hwnd, dib, svg_utf8)`: `image/svg+xml` + `CF_DIB` + `CF_UNICODETEXT` を同時書き込み（Office や Inkscape がベクタ画像として認識）。`DibTotalBytes` / `WriteDibHeader` で 32bpp トップダウンの DIB を組む
 
 #### 3.28.3 TaskScheduler — ワーカースレッドプール

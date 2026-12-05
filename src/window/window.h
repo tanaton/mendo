@@ -52,6 +52,7 @@ private:
     static LRESULT CALLBACK SearchEditProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam, UINT_PTR uIdSubclass, DWORD_PTR dwRefData);
     LRESULT OnSearchEditKeyDown(HWND edit, UINT msg, WPARAM wParam, LPARAM lParam);
     void OnSearchEditChanged();
+    void CopySearchEditSelection(HWND edit, bool cut);
     bool EnsureSearchEdit();
     // EDIT は見えないので、置き場所は IME の変換窓の位置にしか効かない。
     void RepositionSearchEdit();

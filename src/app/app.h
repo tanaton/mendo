@@ -177,6 +177,11 @@ public:
     RECT GetSearchEditRect();
     // 検索欄の IME の窓を置く x。描いている変換の左端 (変換していなければキャレット) を、EDIT のクライアント座標 (px) で。
     int GetSearchImeX();
+    // 検索欄で選んだ文字列のコピー。載らなければ知らせて false。
+    bool CopySearchText(std::wstring_view text) const
+    {
+        return clipboard_manager_.CopyPlainText(text);
+    }
 
     constexpr float GetDpiScale() const noexcept
     {

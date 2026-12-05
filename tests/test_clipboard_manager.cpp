@@ -84,7 +84,7 @@ TEST_F(ClipboardManagerTest, CopyDiagramDrawsBitmapAtBodyWidthAndToastsOnce)
     EXPECT_EQ(renderer_.last_drawing, drawing_.get());
     EXPECT_FLOAT_EQ(renderer_.last_width, kDefaultMdWidth);
     ASSERT_EQ(toasts_.size(), 1u);
-    EXPECT_EQ(toasts_[0], i18n::S().toast_diagram_copy_failed);
+    EXPECT_EQ(toasts_[0], i18n::S().toast_copy_failed);
 
     // 同じ図を押し直しても、別の図を押しても、毎回その図を描いて知らせる。
     manager_.CopyDiagramToClipboard(drawing_, 1024.0f);

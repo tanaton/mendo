@@ -26,6 +26,8 @@ public:
     // show_toast は必ず渡す。Init を呼び忘れてもガードが要らないよう既定は no-op。wic はアプリ共有のファクトリ (非所有)。
     void Init(HWND hwnd, IMermaidRenderer* mermaid_renderer, IWICImagingFactory* wic, ToastCallback show_toast) noexcept;
 
+    // 書式の無い文字列を載せる。載らなければ知らせて false。
+    bool CopyPlainText(std::wstring_view text) const;
     // formatted なら HTML (書式付き) も載せる。
     void CopySelection(const Document& doc, const TextSelection& selection, bool formatted, bool dark) const;
     void CopyCodeBlock(const Document& doc, int node_index, bool dark) const;

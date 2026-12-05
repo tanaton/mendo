@@ -112,6 +112,18 @@ std::wstring GetImeCompositionString(HIMC himc)
     return comp;
 }
 
+std::wstring GetEditText(HWND edit)
+{
+    const int len = GetWindowTextLengthW(edit);
+    std::wstring text(static_cast<size_t>(len), L'\0');
+    text.resize(static_cast<size_t>(GetWindowTextW(edit, text.data(), len + 1)));
+    return text;
+}
+
+// Ctrl+C / Ctrl+X を押すと、TranslateMessage が作るこの文字で EDIT がコピーする。
+constexpr WPARAM kCtrlC = 0x03;
+constexpr WPARAM kCtrlX = 0x18;
+
 } // namespace
 
 Win32Window::Win32Window(ConfigService& config)
@@ -768,7 +780,16 @@ LRESULT CALLBACK Win32Window::SearchEditProc(HWND hwnd, UINT msg, WPARAM wParam,
         if (wParam == L'\r') {
             return 0;
         }
+        if (wParam == kCtrlC || wParam == kCtrlX) {
+            self->CopySearchEditSelection(hwnd, wParam == kCtrlX);
+            return 0;
+        }
         break;
+
+    case WM_COPY:
+    case WM_CUT:
+        self->CopySearchEditSelection(hwnd, msg == WM_CUT);
+        return 0;
 
     case WM_KEYDOWN:
     case WM_SYSKEYDOWN: // Alt+←/→
@@ -819,12 +840,29 @@ LRESULT Win32Window::OnSearchEditKeyDown(HWND edit, UINT msg, WPARAM wParam, LPA
 
 void Win32Window::OnSearchEditChanged()
 {
-    const int text_len = GetWindowTextLengthW(search_edit_);
-    SearchTextChangedAction changed{ std::wstring(static_cast<size_t>(text_len), L'\0') };
-    const int copied = GetWindowTextW(search_edit_, changed.text.data(), text_len + 1);
-    changed.text.resize(static_cast<size_t>(copied));
-    app_->Dispatch(std::move(changed));
+    app_->Dispatch(SearchTextChangedAction{ GetEditText(search_edit_) });
     SyncSearchCaretFromEdit();
+}
+
+// EDIT に任せると、ほかのプロセスがクリップボードを開いていたときに黙って失敗するので、本文のコピーと同じく開き直して
+// 書き、書けなければ知らせる。切り取りは書けたときだけ消す。
+void Win32Window::CopySearchEditSelection(HWND edit, bool cut)
+{
+    DWORD start = 0;
+    DWORD end = 0;
+    SendMessageW(edit, EM_GETSEL, reinterpret_cast<WPARAM>(&start), reinterpret_cast<LPARAM>(&end));
+    // 欄に選択が無いときの Ctrl+C は本文のコピーなので、EDIT の文字を読まずに戻る。
+    if (start >= end) {
+        return;
+    }
+    const std::wstring text = GetEditText(edit);
+    if (end > text.size()) {
+        return;
+    }
+    if (app_->CopySearchText(std::wstring_view(text).substr(start, end - start)) && cut) {
+        // EN_CHANGE で検索語と描画用のキャレットが追う。
+        SendMessageW(edit, EM_REPLACESEL, TRUE, reinterpret_cast<LPARAM>(L""));
+    }
 }
 
 // IME のため検索の入力は非表示の EDIT で受ける。EDIT は comctl32 を読み込ませるので、初めて検索するときに作る。
