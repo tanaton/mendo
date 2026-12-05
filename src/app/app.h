@@ -413,6 +413,8 @@ private:
     // 数式か画像を待つ表を組み直した時刻と、その間隔 (InvalidatePendingInline)。
     static constexpr std::chrono::milliseconds kInlineTableRelayoutInterval{ 1000 };
     std::chrono::steady_clock::time_point last_inline_table_relayout_{};
+    // 読み込みを始めた時刻。書き続けられているファイルを追う間隔を、読み直しにかかった時間から決める。
+    std::chrono::steady_clock::time_point load_started_{};
     MermaidRenderer mermaid_renderer_;
     ImageLoader image_loader_;
     // 図と画像の拡大表示の窓。図の結果は mermaid_renderer_ から受け取り、画像は scheduler_ で読む。

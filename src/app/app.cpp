@@ -19,6 +19,7 @@
 #include "win32_util.h"
 #include "window.h"
 #include <psapi.h>
+#include <algorithm>
 #include <array>
 #include <cstddef>
 #include <functional>
@@ -821,7 +822,8 @@ void App::BeginAsyncLoad(std::wstring path, bool show_animation)
     if (show_animation) {
         ScheduleLoadingAnimation();
     }
-    ReloadBase reload_base = ReloadBaseFor(state_.document.doc, path, reload_.AcceptPrefixShrink());
+    ReloadBase reload_base = ReloadBaseFor(state_.document.doc, path, reload_.AcceptPrefixShrink(), reload_.AcceptGrowing());
+    load_started_ = std::chrono::steady_clock::now();
     // 進行中の読み込み (preload を含む) は置き換える。
     load_coordinator_.Start(std::move(path), theme_service_.GetTheme(), MdContentWidth(state_), std::move(reload_base));
 }
@@ -914,7 +916,9 @@ void App::OnParseComplete()
 
     StopLoadingAnimation();
 
-    const ReloadCommand reload = reload_.OnLoadFinished(step, state_.view.IsSelectingText());
+    // 間隔の掛け算があふれないよう、1 分で頭打ちにする (それより長くても間隔は十分に空く)。
+    const auto read_ms = std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now() - load_started_).count();
+    const ReloadCommand reload = reload_.OnLoadFinished(step, state_.view.IsSelectingText(), static_cast<UINT>(std::min<int64_t>(read_ms, 60'000)));
     RunReloadCommand(reload);
 
     // Fail のときだけ結果が無い。
@@ -934,6 +938,7 @@ void App::OnParseComplete()
         HandleLoadFailureFallback(outcome->error());
         break;
     case ParseCompleteStep::Retry:
+    case ParseCompleteStep::RetryGrowing:
         dispose_result();
         break;
     case ParseCompleteStep::ApplyReload: {

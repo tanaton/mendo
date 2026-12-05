@@ -336,7 +336,7 @@ private:
 | `reducer.h / .cpp` | `Reduce(state, action, layout, resource)`（in-place 更新、副作用リストを返す。計測は `NodeLayoutAccess` で App に頼む）と、アクションごとの処理 `On(ReduceContext&, const XxxAction&)`（`std::visit` で振り分ける）。`On` と補助関数は無名名前空間に置き、キャプチャの取得・解放は `Reduce` が前後の状態（`CaptureRequired`）を比べて積む |
 | `side_effect.h` | `SideEffect`（`effect::*` の variant）と `SideEffectList`。実行は `App::Execute` |
 | `resource_manager.h` / `.cpp` | 画像・Mermaid 図の要求と取り込み、画面外の画像・図・レイアウトを捨てる整理（`ScheduleResourceManage`）、本文中の画像のフォルダの監視と、App に頼むことの抽象インターフェース `ResourceManagerHost` |
-| `async_load_coordinator.h / .cpp` | `AsyncLoadCoordinator`（読み込みとパースを worker で行い結果を受け渡す）、`PlanParseComplete`（非同期ロード完了時の分岐判定。リロードの判定（変わらない `ReloadUnchanged`・保存途中 `DeferPrefixShrink`・差し替え `ApplyReload`）まで決める純粋関数）、`ReloadScheduler`（表示中のファイルの読み直しの状態機械） |
+| `async_load_coordinator.h / .cpp` | `AsyncLoadCoordinator`（読み込みとパースを worker で行い結果を受け渡す）、`PlanParseComplete`（非同期ロード完了時の分岐判定。リロードの判定（変わらない `ReloadUnchanged`・保存途中 `DeferPrefixShrink`・伸び続けている `RetryGrowing`・差し替え `ApplyReload`）まで決める純粋関数）、`ReloadScheduler`（表示中のファイルの読み直しの状態機械） |
 | `startup_plan.h / .cpp` | `DecideStartupPlan`（起動引数・前回ファイル・カレントディレクトリから初期表示を決める） |
 | `theme_service.h / .cpp` | `ThemeService`（今のテーマの管理、3.9.2） |
 
@@ -1545,13 +1545,18 @@ public:
 
 読み直しの進み方は `ReloadScheduler`（`async_load_coordinator.h`）の状態（`Idle` / `Waiting` / `Reloading` / `LoadingOther`）で表し、変更の通知・`FILE_RELOAD` タイマー・読み込みの開始と結果ごとに、App が行うこと（`ReloadCommand`。タイマーの掛け直し・読み直しの開始・結果の適用など）を返す。読み直しの間に届いた変更は `Reloading::changed` に溜め、読み終えたら最初の通知として待ち直す。別ファイルのロード中に届いた変更と、別ファイルを開き始めて取り消した読み直しは `LoadingOther::changed` に残し、そのロードが文書を差し替えずに終わったとき（取り消し・失敗）に読み直させる。書き込みの途中（読み終えた後もファイルが伸びている `StillGrowing`、truncate→rewrite の前半の `DeferPrefixShrink`）を読んだら `FILE_RELOAD_RETRY_MS` で読み直す（prefix shrink の defer は `kMaxPrefixShrinkDefers` = 10 回まで）。共有を許さずに開かれていて読めない（`Locked`）間も読み直し、`kLockedRetriesBeforeNotice` = 50 回（約 3 秒）続いたら一度知らせ、以後は `FILE_RELOAD_LOCKED_RETRY_MS` の間隔にする。
 
+`StillGrowing` が `kGrowingRetriesBeforeFollow` = 3 回続いたら書き続けられている（ログの追記など）とみなし、揃うのを待たずに読めたところまでで差し替える（`ReloadBase::accept_growing`。待ち続けると表示が更新されないまま読み直しを続ける）。追っている間は、読んでいる間に書き込みが来ていれば、前の読み直しにかかった時間（`App::OnParseComplete` が読み始めからの時間を渡す）の `kGrowingIntervalPerReadTime` = 9 倍だけ空けて（下限 `FILE_RELOAD_GROWING_MS`）次を読む。読み直しのたびに全体を読んでパースし直すので、大きなログを追い続けても読み直しを全体の 1 割ほどに抑える。来ていなければ窓（`Wait::WriteGap`）の間だけ次の書き込みを待ち、来れば追い続け、来なければ書き終えたとみなして普段の読み直しに戻る。窓は、書き込みが続くのを一度確かめるまでは `FILE_RELOAD_GAP_FIRST_MS` と短くして書き終えたファイルを早く戻し、確かめた後は `FILE_RELOAD_GAP_MS` にする。開いたまま追記し続ける書き手は、閉じるまで変更の通知が来ないので追わない（大きさを定期的に問い合わせる形は採らなかった）。
+
 | 定数 | 値 | 用途 |
 |:-----|:---|:-----|
 | `FILE_RELOAD_DEBOUNCE_MS` | 200ms | ファイル変更通知のデバウンス（文書と本文中の画像） |
 | `FILE_RELOAD_RETRY_MS` | 50ms | truncate→rewrite 検出後の短縮リトライ |
 | `FILE_RELOAD_LOCKED_RETRY_MS` | 1000ms | 共有なしで開かれたまま長引いているファイルの読み直し間隔 |
+| `FILE_RELOAD_GROWING_MS` | 1000ms | 書き続けられているファイルを読めたところまでで差し替える間隔の下限 |
+| `FILE_RELOAD_GAP_FIRST_MS` | 50ms | 追っているファイルの書き込みが途切れたとき、次を待つ最初の窓 |
+| `FILE_RELOAD_GAP_MS` | 500ms | 書き込みが続くのを一度確かめた後に、次を待つ窓 |
 
-テキスト選択のドラッグ中はリロードを始めず、`ReloadScheduler::OnTimer` が同じ `FILE_RELOAD_RETRY_MS` の再試行で待つ（読み始めた後にドラッグが始まったら、結果を適用せずに同じく待って読み直す）。ドラッグが終わると次の再試行で読み直す。
+テキスト選択のドラッグ中はリロードを始めず、`ReloadScheduler::OnTimer` が同じ `FILE_RELOAD_RETRY_MS` の再試行で待つ（読み始めた後にドラッグが始まったら、結果を適用せずに同じく待って読み直す。追っているファイルは追ったまま読み直す）。ドラッグが終わると次の再試行で読み直す。
 
 ReadDirectoryChangesW の通知バッファは 64KB（ネットワーク越しで許される上限）。溢れると貯まった通知が捨てられて 0 バイトで返るので、変更として扱う（大きく取るのは、無関係な変更の多いフォルダで読み直しを増やさないため）。
 
@@ -1571,6 +1576,7 @@ ReadDirectoryChangesW の通知バッファは 64KB（ネットワーク越し�
 struct ReloadBase {
     std::shared_ptr<const DocumentData> data;   // Document::ShareData
     bool accept_prefix_shrink = false;          // prefix shrink も defer せずにパースする (defer の上限後)
+    bool accept_growing = false;                // 読み終えた後に伸びていても読めたところまでで差し替える (書き続けられているファイル)
 };
 
 // 同一ファイルのリロードで、worker がパース前に差分判定まで済ませた結果。
@@ -3597,6 +3603,9 @@ inline constexpr UINT LOADING_SPINNER_DELAY_MS  = 150;  // 読み込みがこれ
 inline constexpr UINT FILE_RELOAD_DEBOUNCE_MS   = 200;  // ファイル変更通知のデバウンス (文書と本文中の画像)
 inline constexpr UINT FILE_RELOAD_RETRY_MS      = 50;   // truncate→rewrite 検出後の短縮リトライ
 inline constexpr UINT FILE_RELOAD_LOCKED_RETRY_MS = 1000; // 共有なしで開かれたまま長引いているファイルの読み直し間隔
+inline constexpr UINT FILE_RELOAD_GROWING_MS    = 1000; // 書き続けられているファイルを読めたところまでで差し替える間隔の下限
+inline constexpr UINT FILE_RELOAD_GAP_FIRST_MS  = 50;   // 追っているファイルの書き込みが途切れたとき、次を待つ最初の窓
+inline constexpr UINT FILE_RELOAD_GAP_MS        = 500;  // 書き込みが続くのを一度確かめた後に、次を待つ窓
 inline constexpr UINT RESOURCE_MANAGE_DELAY_MS  = 150;  // 画面外の整理と範囲内の読み込み (OnResourceManageTimer) までの待ち
 inline constexpr UINT TOAST_DURATION_MS         = 1300; // トースト表示時間
 inline constexpr UINT TOOLTIP_DELAY_MS          = 500;  // ツールチップを出すまでの待ち
