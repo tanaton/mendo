@@ -114,11 +114,11 @@ TEST(HtmlEntity, GeneratedTableIsContiguousAndRoundTrips)
     EXPECT_EQ(kCount, 2125u);
     for (size_t i = 0; i < kCount; ++i) {
         const auto& e = kHtmlNamedEntities[i];
-        const size_t next = i + 1 < kCount ? kHtmlNamedEntities[i + 1].offset : sizeof(kHtmlEntityData) - 1;
+        const size_t next = i + 1 < kCount ? kHtmlNamedEntities[i + 1].offset : kHtmlEntityData.size();
         ASSERT_EQ(e.offset + e.name_len + e.utf8_len, next) << "entry " << i;
 
-        const std::string_view name{ kHtmlEntityData + e.offset, e.name_len };
-        const std::string_view value{ kHtmlEntityData + e.offset + e.name_len, e.utf8_len };
+        const std::string_view name{ kHtmlEntityData.data() + e.offset, e.name_len };
+        const std::string_view value{ kHtmlEntityData.data() + e.offset + e.name_len, e.utf8_len };
         SCOPED_TRACE(name);
         for (uint32_t pos = 0; pos < value.size();) {
             const auto d = utf8_codec::DecodeAt(value, pos);
