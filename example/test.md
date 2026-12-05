@@ -2043,7 +2043,7 @@ graph LR
 | Markdownペイン | 残り全幅 | 200px | Markdownコンテンツ |
 | スプリッタ | テーマ依存（`Theme::splitter_width`） | — | ペイン間の境界線 |
 
-ファイルペインの一覧は `FileExplorer`（`AppState::file_explorer`）が持つ。`SetDirectory` / `Refresh` は一覧を古いと印すだけで、列挙は次の `EnsureListed` まで遅らせる。`EnsureListed` を呼ぶのは表示中のファイルペインの描画（`App::BuildSidePaneState`）・起動時・「現在のファイルを表示」だけなので、非表示の間は列挙しない（起動時やファイルを開くたびの I/O を省く）。列挙は `SetAsyncLister` で渡した専用スレッドで行い、`FILE_LISTED` で受けた結果を `ApplyListing` で差し替える（届くまで一覧は前のまま）。`GetEntries` は副作用の無い accessor。列挙し直すたびに世代 (`GetGeneration`) が進み、ツールチップは項目 index と世代の組で対象を識別する。
+ファイルペインの一覧は `FileExplorer`（`AppState::file_explorer`）が持つ。`SetDirectory` / `Refresh` は一覧を古いと印すだけで、列挙は次の `EnsureListed` まで遅らせる。`EnsureListed` を呼ぶのは表示中のファイルペインの描画（`App::BuildSidePaneState`）・起動時・「現在のファイルを表示」だけなので、非表示の間は列挙しない（起動時やファイルを開くたびの I/O を省く）。列挙は `SetAsyncLister` で渡した `AsyncFileLister`（`file_explorer.h`）が専用スレッドで行い、`FILE_LISTED` で受けた結果を `ApplyListing` で差し替える（届くまで一覧は前のまま）。同じフォルダの列挙が走っている間の要求は 1 つにまとめ、終わってから最新の要求で 1 回だけ列挙し直す（切断されたネットワークドライブのように列挙が止まるフォルダで更新を繰り返しても、止まったスレッドが溜まらない）。ほかのフォルダは止まった列挙を待たせないよう別のスレッドで列挙する。`GetEntries` は副作用の無い accessor。列挙し直すたびに世代 (`GetGeneration`) が進み、ツールチップは項目 index と世代の組で対象を識別する。
 
 ---
 

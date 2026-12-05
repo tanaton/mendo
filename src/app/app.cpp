@@ -53,7 +53,6 @@ ZoomLevel& ZoomOf(AppState& state, std::optional<PaneTarget> pane) noexcept
 }
 
 // ワーカーが仕事の終わりを知らせる関数。msg を窓に投げ、UI スレッドの OnAppMessage で受け取る。
-// コピーできるように、move_only_function にせずラムダのまま返す (列挙のたびに作るスレッドへ渡す)。
 auto PostTo(HWND hwnd, UINT msg)
 {
     return [hwnd, msg] { ::PostMessageW(hwnd, msg, 0, 0); };
@@ -120,20 +119,8 @@ bool App::Init(HWND hwnd)
     session::LoadPanes(config_, state_.view.panes);
 
     // フォルダの列挙はネットワークドライブなどで数百 ms かかるので、描画を待たせずに別スレッドで行う。
-    // 共有 scheduler の画像デコード待ちの後ろに並ばないよう専用スレッドにする。
-    state_.file_explorer.SetAsyncLister([wake = PostTo(hwnd_, app_msg::FILE_LISTED), slot = file_listing_](std::wstring dir, uint32_t request) {
-        std::thread([wake, slot, dir = std::move(dir), request] {
-            auto entries = FileExplorer::List(dir);
-            {
-                // 先に始めた遅い列挙が、まだ受け取っていない新しい結果を上書きしないようにする。
-                const std::lock_guard lock(slot->mutex);
-                if (!slot->result || slot->result->first < request) {
-                    slot->result.emplace(request, std::move(entries));
-                }
-            }
-            wake();
-        }).detach();
-    });
+    file_lister_ = std::make_shared<AsyncFileLister>(PostTo(hwnd_, app_msg::FILE_LISTED));
+    state_.file_explorer.SetAsyncLister([lister = file_lister_](std::wstring dir, uint32_t request) { lister->Request(std::move(dir), request); });
     // 起動時に表示するなら、D3D デバイスの作成と並行して列挙を始めておく。
     if (state_.view.panes.IsSidePaneVisible(PaneTarget::File)) {
         state_.file_explorer.EnsureListed();
@@ -546,11 +533,7 @@ void App::ForgetInlineMath()
 
 void App::OnFileListed()
 {
-    std::optional<std::pair<uint32_t, std::vector<FileEntry>>> listed;
-    {
-        const std::lock_guard lock(file_listing_->mutex);
-        listed.swap(file_listing_->result);
-    }
+    auto listed = file_lister_->Take();
     if (!listed || !state_.file_explorer.ApplyListing(listed->first, std::move(listed->second))) {
         return;
     }

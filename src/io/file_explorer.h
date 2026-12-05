@@ -1,7 +1,11 @@
 #pragma once
 #include "ui_types.h"
+#include "worker_latch.h"
 #include <cstdint>
 #include <functional>
+#include <memory>
+#include <mutex>
+#include <optional>
 #include <string>
 #include <string_view>
 #include <utility>
@@ -74,4 +78,41 @@ private:
     bool listing_ = false;
     bool reveal_deferred_ = false;
     AsyncLister lister_;
+};
+
+// FileExplorer の列挙を別スレッドで行い、結果を UI スレッドへ渡す。同じフォルダの列挙が走っている間の要求は
+// 1 つにまとめ、終わってから最新の要求で 1 回だけ列挙し直す。切断されたネットワークドライブのように列挙が止まる
+// フォルダで更新を繰り返しても、止まったスレッドが溜まらない。ほかのフォルダは止まった列挙を待たせないよう別の
+// スレッドで列挙する。スレッドは持ち主より長生きしうるので、make_shared で作って共有で持つ。
+class AsyncFileLister : public std::enable_shared_from_this<AsyncFileLister> {
+public:
+    // 別のフォルダの列挙スレッドから同時に呼ぶ。
+    using ListFn = std::move_only_function<std::vector<FileEntry>(std::wstring_view dir) const>;
+    using Result = std::pair<uint32_t, std::vector<FileEntry>>;
+
+    // wake は結果を出すたびに列挙のスレッドで呼ぶ。list はテストが列挙を止めるための差し替え口。
+    explicit AsyncFileLister(WorkerWake wake, ListFn list = &FileExplorer::List) : wake_(std::move(wake)), list_(std::move(list))
+    {}
+
+    // dir を列挙し、結果を request と組にして出す (FileExplorer::AsyncLister)。
+    void Request(std::wstring dir, uint32_t request);
+    // 出ている結果を取り出す。先に始めた遅い列挙は、まだ取り出していない新しい要求の結果を上書きしない。
+    std::optional<Result> Take();
+
+private:
+    void Run(std::wstring dir, uint32_t request);
+
+    struct Running {
+        std::wstring dir;
+        // 列挙している間に届いた同じフォルダの要求。終わったらこの要求で列挙し直す。
+        std::optional<uint32_t> again;
+    };
+    // mutex_ を持って呼ぶ。
+    std::vector<Running>::iterator FindRunning(std::wstring_view dir);
+
+    WorkerWake wake_;
+    ListFn list_;
+    std::mutex mutex_;
+    std::vector<Running> running_;
+    std::optional<Result> result_;
 };
