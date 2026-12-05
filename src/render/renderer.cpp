@@ -199,9 +199,7 @@ void Renderer::DecodeAppIcon()
     }
 
     ComPtr<IWICBitmap> wic_bitmap;
-    HRESULT hr = wic->CreateBitmapFromHICON(hIcon, &wic_bitmap);
-    if (FAILED(hr)) {
-        LogHrFailure("DecodeAppIcon: CreateBitmapFromHICON", hr);
+    if (!SucceededOrLog("DecodeAppIcon: CreateBitmapFromHICON", wic->CreateBitmapFromHICON(hIcon, &wic_bitmap))) {
         return;
     }
 
@@ -212,10 +210,7 @@ void Renderer::DecodeAppIcon()
     }
 
     // 変換をここで確定させ、デバイス作成後の処理を D2D ビットマップへの転送だけにする。
-    hr = wic->CreateBitmapFromSource(converter.Get(), WICBitmapCacheOnLoad, &app_icon_wic_);
-    if (FAILED(hr)) {
-        LogHrFailure("DecodeAppIcon: CreateBitmapFromSource", hr);
-    }
+    LogHrFailure("DecodeAppIcon: CreateBitmapFromSource", wic->CreateBitmapFromSource(converter.Get(), WICBitmapCacheOnLoad, &app_icon_wic_));
 }
 
 void Renderer::LoadAppIconBitmap()
@@ -224,10 +219,7 @@ void Renderer::LoadAppIconBitmap()
     if (!app_icon_wic_) {
         return;
     }
-    const HRESULT hr = rt()->CreateBitmapFromWicBitmap(app_icon_wic_.Get(), nullptr, &app_icon_bitmap_);
-    if (FAILED(hr)) {
-        LogHrFailure("LoadAppIconBitmap: CreateBitmapFromWicBitmap", hr);
-    }
+    LogHrFailure("LoadAppIconBitmap: CreateBitmapFromWicBitmap", rt()->CreateBitmapFromWicBitmap(app_icon_wic_.Get(), nullptr, &app_icon_bitmap_));
 }
 
 void Renderer::OnThemeColorsChanged()
@@ -283,17 +275,13 @@ void Renderer::CreateTextFormats(bool zoomed_only)
     const wchar_t* const body_font = theme_->font_family.c_str();
     const wchar_t* const icon_font = theme_->icon_font.c_str();
 
-    // i18n::TextLocale の文書から来る文字は Doc、UI の決まった文言は Ui のロケールで組む。アイコンは En。
-    enum class Loc : uint8_t {
-        Doc,
-        Ui,
-        En,
-    };
+    // i18n::TextLocale の文書から来る文字は doc、UI の決まった文言は ui のロケールで組む。アイコンは en。
+    const wchar_t* const doc = theme_->text_locale;
+    const wchar_t* const ui = i18n::S().lang_locale;
+    const wchar_t* const en = L"en-us";
     struct FormatSpec {
         // ComPtr の & は中身を解放するので、参照で持つ。
         ComPtr<IDWriteTextFormat>& target;
-        Loc loc;
-        // locale は loc から決める。
         TextFormatSpec spec;
         // 大きさがズームに従う。
         bool zoomed = false;
@@ -301,44 +289,31 @@ void Renderer::CreateTextFormats(bool zoomed_only)
 
     // clang-format off
     const FormatSpec specs[] = {
-        { fmt_.md.checkbox,          Loc::Doc,  { body_font, W,                       theme_->font_size_body,        nullptr, TA_LEAD, PA_TOP, false, BODY_LINE_HEIGHT_FACTOR }, true },
-        { fmt_.md.overlay_btn_icon,  Loc::En,   { icon_font, W,                       OVERLAY_BUTTON_ICON_FONT_SIZE, nullptr, TA_CTR,  PA_CTR, true  } },
-        { fmt_.md.list_number,       Loc::Doc,  { body_font, W,                       theme_->font_size_body,        nullptr, TA_TAIL, PA_TOP, true,  BODY_LINE_HEIGHT_FACTOR }, true },
-        { fmt_.md.placeholder_text,  Loc::Ui,   { body_font, W,                       theme_->font_size_body,        nullptr, TA_CTR,  PA_CTR, false, 0.0f, true }, true },
-        { fmt_.titlebar_text,        Loc::Doc,  { body_font, W,                       TITLEBAR_TEXT_FONT_SIZE,       nullptr, TA_CTR,  PA_CTR, true, 0.0f, true } },
-        { fmt_.ui_icon,              Loc::En,   { icon_font, W,                       UI_ICON_FONT_SIZE,             nullptr, TA_CTR,  PA_CTR, true  } },
-        { fmt_.pane_icon,            Loc::En,   { icon_font, W,                       theme_->pane_font_size,        nullptr, TA_CTR,  PA_CTR, true  } },
-        { fmt_.pane_header,          Loc::Ui,   { body_font, SEMI,                    theme_->pane_font_size,        nullptr, TA_LEAD, PA_CTR, true  } },
-        { fmt_.nav_button,           Loc::Doc,  { body_font, W,                       theme_->pane_font_size,        nullptr, TA_CTR,  PA_CTR, true  } },
-        { fmt_.gesture_overlay,      Loc::Ui,   { body_font, DWRITE_FONT_WEIGHT_BOLD, GESTURE_OVERLAY_FONT_SIZE,     nullptr, TA_CTR,  PA_CTR, false } },
-        { fmt_.toast_text,           Loc::Ui,   { body_font, SEMI,                    theme_->pane_font_size * 1.1f, nullptr, TA_CTR,  PA_CTR, true  } },
-        { fmt_.search_input,         Loc::Doc,  { body_font, W,                       SEARCH_INPUT_FONT_SIZE,        nullptr, TA_LEAD, PA_CTR, true  } },
-        { fmt_.search_count,         Loc::Doc,  { body_font, W,                       SEARCH_COUNT_FONT_SIZE,        nullptr, TA_CTR,  PA_CTR, true  } },
+        { fmt_.md.checkbox,           { body_font, W,                       theme_->font_size_body,        doc, TA_LEAD, PA_TOP, false, BODY_LINE_HEIGHT_FACTOR }, true },
+        { fmt_.md.overlay_btn_icon,   { icon_font, W,                       OVERLAY_BUTTON_ICON_FONT_SIZE, en, TA_CTR,  PA_CTR, true  } },
+        { fmt_.md.list_number,        { body_font, W,                       theme_->font_size_body,        doc, TA_TAIL, PA_TOP, true,  BODY_LINE_HEIGHT_FACTOR }, true },
+        { fmt_.md.placeholder_text,   { body_font, W,                       theme_->font_size_body,        ui, TA_CTR,  PA_CTR, false, 0.0f, true }, true },
+        { fmt_.titlebar_text,         { body_font, W,                       TITLEBAR_TEXT_FONT_SIZE,       doc, TA_CTR,  PA_CTR, true, 0.0f, true } },
+        { fmt_.ui_icon,               { icon_font, W,                       UI_ICON_FONT_SIZE,             en, TA_CTR,  PA_CTR, true  } },
+        { fmt_.pane_icon,             { icon_font, W,                       theme_->pane_font_size,        en, TA_CTR,  PA_CTR, true  } },
+        { fmt_.pane_header,           { body_font, SEMI,                    theme_->pane_font_size,        ui, TA_LEAD, PA_CTR, true  } },
+        { fmt_.nav_button,            { body_font, W,                       theme_->pane_font_size,        doc, TA_CTR,  PA_CTR, true  } },
+        { fmt_.gesture_overlay,       { body_font, DWRITE_FONT_WEIGHT_BOLD, GESTURE_OVERLAY_FONT_SIZE,     ui, TA_CTR,  PA_CTR, false } },
+        { fmt_.toast_text,            { body_font, SEMI,                    theme_->pane_font_size * 1.1f, ui, TA_CTR,  PA_CTR, true  } },
+        { fmt_.search_input,          { body_font, W,                       SEARCH_INPUT_FONT_SIZE,        doc, TA_LEAD, PA_CTR, true  } },
+        { fmt_.search_count,          { body_font, W,                       SEARCH_COUNT_FONT_SIZE,        doc, TA_CTR,  PA_CTR, true  } },
         // 長いパスはファイル名を残して手前を省く。
-        { fmt_.link_status,          Loc::Doc,  { body_font, W,                       theme_->pane_font_size,        nullptr, TA_LEAD, PA_CTR, true, 0.0f, true, L'\\' } },
+        { fmt_.link_status,           { body_font, W,                       theme_->pane_font_size,        doc, TA_LEAD, PA_CTR, true, 0.0f, true, L'\\' } },
     };
     // clang-format on
 
-    const auto locale_of = [this](Loc loc) noexcept {
-        switch (loc) {
-        case Loc::Doc:
-            return theme_->text_locale;
-        case Loc::Ui:
-            return i18n::S().lang_locale;
-        case Loc::En:
-            break;
-        }
-        return L"en-us";
-    };
     auto* const dw = dwrite_factory_.Get();
     for (const auto& s : specs) {
         if (zoomed_only && !s.zoomed) {
             continue;
         }
-        auto spec = s.spec;
-        spec.locale = locale_of(s.loc);
         // ズームのたびに見えているリスト番号などの分が残り続けないよう、古い書式のレイアウトを捨てる。
         text_layouts_.Forget(s.target.Get());
-        s.target = CreateTextFormat(dw, spec);
+        s.target = CreateTextFormat(dw, s.spec);
     }
 }

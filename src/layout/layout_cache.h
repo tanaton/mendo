@@ -625,13 +625,9 @@ public:
         return entries_.size();
     }
 
-    constexpr NodeLayoutEntry& operator[](size_t i) noexcept
+    constexpr auto& operator[](this auto& self, size_t i) noexcept
     {
-        return entries_[i];
-    }
-    constexpr const NodeLayoutEntry& operator[](size_t i) const noexcept
-    {
-        return entries_[i];
+        return self.entries_[i];
     }
 
     // ノード Y 位置の唯一の真実。WRITE 経路は layout_computer の RecomputeYPositions / EstimateNodeHeights /

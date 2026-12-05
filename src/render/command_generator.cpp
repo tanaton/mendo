@@ -254,11 +254,6 @@ std::wstring_view FormatListNumber(std::span<wchar_t, kListNumberMaxLen> buf, in
     return { buf.data(), len };
 }
 
-std::optional<FillRoundedRectCmd> VScrollThumb(const PaneRect& pane, float header_height, float scroll_y, float total_content_height, bool may_grow) noexcept
-{
-    return VScrollThumb(pane, ComputeScrollInfo(pane, header_height, total_content_height), scroll_y, may_grow);
-}
-
 std::optional<FillRoundedRectCmd> VScrollThumb(const PaneRect& pane, const PaneScrollInfo& info, double scroll_y, bool may_grow) noexcept
 {
     if (!ShowsVScrollbar(info, may_grow)) {
@@ -696,7 +691,7 @@ void EmitSidePane(CmdWriter w, const SidePaneFormats& fmts, float header_h, cons
     }
 
     out.push_back(PopClipCmd{});
-    if (const auto thumb = VScrollThumb(r, header_h, scroll_y, SidePaneContentHeight(item_count, item_h))) {
+    if (const auto thumb = VScrollThumb(r, ComputeScrollInfo(r, header_h, SidePaneContentHeight(item_count, item_h)), scroll_y)) {
         out.push_back(*thumb);
     }
 }

@@ -192,18 +192,6 @@ float FinishTextMeasure(const Node& node, NodeLayoutEntry& entry, const DWRITE_T
     return metrics.height;
 }
 
-// テキストレイアウトを持たないノード (HR / 空テキスト) の高さ。それ以外は nullopt。
-std::optional<float> MeasureWithoutTextLayout(const Node& node, const Theme& theme) noexcept
-{
-    if (node.type == NodeType::HorizontalRule) {
-        return layout::HorizontalRuleHeight(theme);
-    }
-    if (!node.HasText()) {
-        return layout::EmptyTextNodeHeight(node, theme);
-    }
-    return std::nullopt;
-}
-
 // 既存の text_layout を SetMaxWidth で再計測する。中身が変わる経路は text_layout を捨てるので、残っていれば中身は一致し、
 // 装飾を付け直さずに済む。
 float RemeasureExistingLayout(const Node& node, NodeLayoutEntry& entry, float layout_width, const Theme& theme)
@@ -503,8 +491,12 @@ std::optional<float> DWriteTextMeasurer::MeasureNode(const Node& node, NodeLayou
     if (node.type == NodeType::Table) {
         return MeasureTable(node, entry, max_width);
     }
-    if (const auto height = MeasureWithoutTextLayout(node, *theme_)) {
-        return height;
+    // テキストレイアウトを持たないノード。
+    if (node.type == NodeType::HorizontalRule) {
+        return layout::HorizontalRuleHeight(*theme_);
+    }
+    if (!node.HasText()) {
+        return layout::EmptyTextNodeHeight(node, *theme_);
     }
 
     const float layout_width = layout::NodeLayoutWidth(node, max_width);

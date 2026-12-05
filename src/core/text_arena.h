@@ -85,31 +85,19 @@ public:
     {
         return data_;
     }
-    T* begin() noexcept
+    // const の付き方は data() に合わせる (data_ は T* なので直に使うと const でも T& になる)。
+    auto* begin(this auto& self) noexcept
     {
-        return data_;
+        return self.data();
     }
-    T* end() noexcept
+    auto* end(this auto& self) noexcept
     {
-        return data_ + size_;
+        return self.data() + self.size_;
     }
-    const T* begin() const noexcept
+    auto& operator[](this auto& self, size_t i) noexcept
     {
-        return data_;
-    }
-    const T* end() const noexcept
-    {
-        return data_ + size_;
-    }
-    T& operator[](size_t i) noexcept
-    {
-        assert(i < size_);
-        return data_[i];
-    }
-    const T& operator[](size_t i) const noexcept
-    {
-        assert(i < size_);
-        return data_[i];
+        assert(i < self.size_);
+        return self.data()[i];
     }
 
     template <class... Args>
