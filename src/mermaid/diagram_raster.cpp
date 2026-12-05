@@ -4065,8 +4065,8 @@ IDWriteFontFace* KatexAssets::Face(size_t file, uint32_t simulations)
         return face.Get();
     }
     if (!m.files[file]) {
-        // 展開したストリームを持ち主として渡し、DirectWrite に写させない。ReleaseFileFragment の後も data を使うのは、
-        // UnpackFontFile のストリームが中身を自分で持ち、ReleaseFileFragment が何もしないことに頼る (決まりでは保証されない)。
+        // 断片は ReleaseFileFragment までしか使えないので、持ち主を渡さずに DirectWrite に写させてから手放す。ストリームの中身は
+        // ここで消えるので、残るのは写しだけになる。
         ComPtr<IDWriteFontFileStream> stream;
         UINT64 size = 0;
         const void* data = nullptr;
@@ -4076,7 +4076,7 @@ IDWriteFontFace* KatexAssets::Face(size_t file, uint32_t simulations)
             FAILED(stream->GetFileSize(&size)) || FAILED(stream->ReadFileFragment(&data, 0, size, &context))) {
             return nullptr;
         }
-        const HRESULT hr = m.loader->CreateInMemoryFontFileReference(m.dw.Get(), data, static_cast<UINT32>(size), stream.Get(), &m.files[file]);
+        const HRESULT hr = m.loader->CreateInMemoryFontFileReference(m.dw.Get(), data, static_cast<UINT32>(size), nullptr, &m.files[file]);
         stream->ReleaseFileFragment(context);
         if (FAILED(hr)) {
             return nullptr;
