@@ -98,11 +98,13 @@ TEST(AnchorId, SkippedSymbolRangeEdges)
 // CJK 帯 [U+3000, U+A640) は表を引かずに返すので、その帯に大文字が入ると小文字化を取りこぼす。
 TEST(AnchorId, LowerTableKeepsUtf8LengthAndSkipsCjkBand)
 {
-    for (const auto& m : kUnicodeLowerMappings) {
-        char upper[4];
-        char lower[4];
-        EXPECT_LE(utf8_codec::EncodeCp(m.lower, lower), utf8_codec::EncodeCp(m.upper, upper)) << std::hex << m.upper;
-        EXPECT_FALSE(m.upper >= 0x3000 && m.upper < 0xA640) << std::hex << m.upper;
+    for (const auto& r : kUnicodeLowerRanges) {
+        for (uint32_t cp = r.first; cp <= r.last; cp += r.step) {
+            char upper[4];
+            char lower[4];
+            EXPECT_LE(utf8_codec::EncodeCp(cp + r.delta, lower), utf8_codec::EncodeCp(cp, upper)) << std::hex << cp;
+            EXPECT_FALSE(cp >= 0x3000 && cp < 0xA640) << std::hex << cp;
+        }
     }
     // 帯の上端 U+A640 は表を引く側 (Ꙁ → ꙁ)
     EXPECT_EQ(GenerateAnchorId("\xEA\x99\x80"), "\xEA\x99\x81");

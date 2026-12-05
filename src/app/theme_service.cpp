@@ -48,11 +48,8 @@ void ThemeService::Init(bool dark, ZoomLevel zoom)
     // 共有ファクトリはプロセスで 1 つなので、描画側 (Renderer) が作るものと同じになる。
     Microsoft::WRL::ComPtr<IDWriteFactory> dw;
     Microsoft::WRL::ComPtr<IDWriteFontCollection> collection;
-    if (const HRESULT hr = DWriteCreateFactory(DWRITE_FACTORY_TYPE_SHARED, __uuidof(IDWriteFactory), reinterpret_cast<IUnknown**>(dw.GetAddressOf()));
-        FAILED(hr)) {
-        LogHrFailure("ThemeService DWriteCreateFactory", hr);
-    }
-    else {
+    if (SucceededOrLog("ThemeService DWriteCreateFactory",
+                       DWriteCreateFactory(DWRITE_FACTORY_TYPE_SHARED, __uuidof(IDWriteFactory), reinterpret_cast<IUnknown**>(dw.GetAddressOf())))) {
         dw->GetSystemFontCollection(&collection, FALSE);
     }
     theme_.monospace_font = ResolveFontFamily(collection.Get(), theme_palette::kMonospaceFontCandidates);

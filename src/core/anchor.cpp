@@ -32,11 +32,18 @@ constexpr uint32_t ToLowerNonAscii(uint32_t cp) noexcept
     if (cp >= 0x3000 && cp < 0xA640) {
         return cp;
     }
-    const auto it = std::ranges::lower_bound(kUnicodeLowerMappings, cp, {}, &UnicodeLowerMapping::upper);
-    return it != std::ranges::end(kUnicodeLowerMappings) && it->upper == cp ? it->lower : cp;
+    const auto it = std::ranges::upper_bound(kUnicodeLowerRanges, cp, {}, &UnicodeLowerRange::first);
+    if (it == std::ranges::begin(kUnicodeLowerRanges)) {
+        return cp;
+    }
+    const UnicodeLowerRange& r = *std::prev(it);
+    return cp <= r.last && (cp - r.first) % r.step == 0 ? static_cast<uint32_t>(static_cast<int32_t>(cp) + r.delta) : cp;
 }
 
-static_assert(std::ranges::is_sorted(kUnicodeLowerMappings, {}, &UnicodeLowerMapping::upper));
+// 範囲は先頭の順に並び、重ならない。
+static_assert(std::ranges::adjacent_find(kUnicodeLowerRanges, [](const UnicodeLowerRange& a, const UnicodeLowerRange& b) {
+                  return b.first <= a.last;
+              }) == std::ranges::end(kUnicodeLowerRanges));
 
 // 非 ASCII の 1 コードポイントを小文字にして dst に書き、書いたバイト数を返す (decoded.len 以下)。
 size_t WriteLowerNonAscii(utf8_codec::DecodedCp decoded, const char* src, char* dst) noexcept

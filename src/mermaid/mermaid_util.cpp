@@ -1,5 +1,4 @@
 #include "mermaid_util.h"
-#include "document_types.h"
 #include "utf8_codec.h"
 #include "utility.h"
 #include <algorithm>
@@ -165,11 +164,6 @@ std::wstring mermaid_util::SanitizeErrorMessage(std::wstring_view msg, size_t ma
         result += L'…';
     }
     return result;
-}
-
-uint64_t mermaid_util::DiagramCodeHash(const Node& node) noexcept
-{
-    return DiagramCodeHash(node.GetText());
 }
 
 uint64_t mermaid_util::DiagramCodeHash(std::string_view code) noexcept

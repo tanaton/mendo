@@ -27,15 +27,11 @@ struct KeywordTable {
     std::span<const std::string_view> entries;
     std::span<const uint16_t> slots; // 大きさは 2 のべき乗
 
-    [[nodiscard]] constexpr bool contains(std::string_view word) const noexcept
+    // ignore_case なら、小文字で格納した表を大文字小文字を問わずに引く。
+    [[nodiscard]] constexpr bool contains(std::string_view word, bool ignore_case = false) const noexcept
     {
-        return Probe(word, [word](std::string_view entry) { return entry == word; });
-    }
-
-    // 小文字で格納した表を引く。
-    [[nodiscard]] constexpr bool contains_ignore_case(std::string_view word) const noexcept
-    {
-        return Probe(word, [word](std::string_view entry) { return std::ranges::equal(word, entry, {}, ascii_util::ToLowerAscii); });
+        return ignore_case ? Probe(word, [word](std::string_view entry) { return std::ranges::equal(word, entry, {}, ascii_util::ToLowerAscii); })
+                           : Probe(word, [word](std::string_view entry) { return entry == word; });
     }
 
 private:
@@ -72,14 +68,9 @@ struct WordTable {
         };
     }
 
-    [[nodiscard]] constexpr bool contains(std::string_view word) const noexcept
+    [[nodiscard]] constexpr bool contains(std::string_view word, bool ignore_case = false) const noexcept
     {
-        return KeywordTable(*this).contains(word);
-    }
-
-    [[nodiscard]] constexpr bool contains_ignore_case(std::string_view word) const noexcept
-    {
-        return KeywordTable(*this).contains_ignore_case(word);
+        return KeywordTable(*this).contains(word, ignore_case);
     }
 };
 

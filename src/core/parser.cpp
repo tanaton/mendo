@@ -21,7 +21,6 @@
 #include <stop_token>
 #include <string>
 #include <string_view>
-#include <tuple>
 #include <utility>
 
 namespace {
@@ -198,7 +197,7 @@ struct ParseContext : NodeStorage {
                 // 原文とバイト一致するノードは arena にコピーせず DocumentData::raw を指す。span の記号や文字参照、
                 // BR/SOFTBR を含むノードは一致しないが、比較は最初の違いで止まる。
                 const std::string_view raw = source_offset_recorded ? markdown.substr(current_node->SourceOffset(), current_text.size()) : std::string_view{};
-                current_node->SetText(raw == current_text ? raw : arena.CopyText(current_text));
+                current_node->SetText(raw == current_text.view() ? raw : arena.CopyText(current_text.view()));
                 current_node->line_count = static_cast<int32_t>(std::ranges::count(current_text, '\n'));
             }
             if (std::ranges::any_of(current_runs, &TextRun::math)) {
@@ -461,7 +460,7 @@ struct ParseContext : NodeStorage {
         // コードの字下げは静的な空白で届くので、1 行目が字下げされたコードでは本文が原文と突き合わず
         // arena へコピーになる。先に積んだ字下げが直前の原文と同じなら、そこから記録する。
         const size_t pending = active_text_buffer == &current_text ? current_text.size() : 0;
-        if (pending > 0 && offset >= last_source_offset + pending && markdown.compare(offset - pending, pending, current_text) == 0) {
+        if (pending > 0 && offset >= last_source_offset + pending && markdown.compare(offset - pending, pending, current_text.view()) == 0) {
             offset -= pending;
         }
         if (offset < last_source_offset) {
@@ -936,13 +935,8 @@ void DetectAlert(ParseContext* ctx)
     }
 }
 
-int OnEnterBlock(MD_BLOCKTYPE type, void* detail, void* userdata)
+int OnEnterBlock(ParseContext* ctx, MD_BLOCKTYPE type, void* detail)
 {
-    auto* const ctx = static_cast<ParseContext*>(userdata);
-    if (ctx->ShouldCancel()) {
-        return 1;
-    }
-
     switch (type) {
     case MD_BLOCK_H: {
         auto* const h = static_cast<MD_BLOCK_H_DETAIL*>(detail);
@@ -1034,13 +1028,8 @@ int OnEnterBlock(MD_BLOCKTYPE type, void* detail, void* userdata)
 
 // md4c は enter/leave が常にバランスするので、enter で積んだ深さやスタックは無条件に戻す。
 // キャンセル後は enter も leave も何もしないので、途中で止めても釣り合いは崩れない。
-int OnLeaveBlock(MD_BLOCKTYPE type, void* /*detail*/, void* userdata)
+int OnLeaveBlock(ParseContext* ctx, MD_BLOCKTYPE type, void* /*detail*/)
 {
-    auto* const ctx = static_cast<ParseContext*>(userdata);
-    if (ctx->ShouldCancel()) {
-        return 1;
-    }
-
     ctx->FlushPendingRun();
 
     switch (type) {
@@ -1114,7 +1103,7 @@ bool IsAlertMarkerOnlyHead(const ParseContext* ctx)
     if (!ctx->current_node || !IsAlertHeadCandidate(*ctx, ctx->CurrentNodeIndex())) {
         return false;
     }
-    const auto [type, end] = DetectAlertMarker(ctx->current_text);
+    const auto [type, end] = DetectAlertMarker(ctx->current_text.view());
     return type != AlertType::None && end == ctx->current_text.size();
 }
 
@@ -1125,13 +1114,8 @@ constexpr std::string_view MathDelimiterOf(MD_SPANTYPE type) noexcept
                                                                                : "";
 }
 
-int OnEnterSpan(MD_SPANTYPE type, void* detail, void* userdata)
+int OnEnterSpan(ParseContext* ctx, MD_SPANTYPE type, void* detail)
 {
-    auto* const ctx = static_cast<ParseContext*>(userdata);
-    if (ctx->ShouldCancel()) {
-        return 1;
-    }
-
     ctx->EnsureNodeForListItemText();
     // 入れ子の画像は alt の文字になるので深さだけ数える。
     const bool enters_image = type == MD_SPAN_IMG && ctx->image_span_depth++ == 0;
@@ -1176,13 +1160,8 @@ int OnEnterSpan(MD_SPANTYPE type, void* detail, void* userdata)
     return 0;
 }
 
-int OnLeaveSpan(MD_SPANTYPE type, void* /*detail*/, void* userdata)
+int OnLeaveSpan(ParseContext* ctx, MD_SPANTYPE type, void* /*detail*/)
 {
-    auto* const ctx = static_cast<ParseContext*>(userdata);
-    if (ctx->ShouldCancel()) {
-        return 1;
-    }
-
     const bool leaves_image = type == MD_SPAN_IMG && --ctx->image_span_depth == 0;
     if (ctx->InImageRun() && !leaves_image) {
         return 0;
@@ -1216,13 +1195,8 @@ int OnLeaveSpan(MD_SPANTYPE type, void* /*detail*/, void* userdata)
     return 0;
 }
 
-int OnText(MD_TEXTTYPE type, const MD_CHAR* text, MD_SIZE size, void* userdata)
+int OnText(ParseContext* ctx, MD_TEXTTYPE type, const MD_CHAR* text, MD_SIZE size)
 {
-    auto* const ctx = static_cast<ParseContext*>(userdata);
-    if (ctx->ShouldCancel()) {
-        return 1;
-    }
-
     if (!ctx->current_node) [[unlikely]] {
         if (type == MD_TEXT_HTML || type == MD_TEXT_NULLCHAR) {
             return 0;
@@ -1298,19 +1272,19 @@ void ReserveForInput(ParseContext& ctx)
     ctx.list_counter.reserve(8);
 }
 
-// コールバックの例外 (ノードやテキストの置き場の確保の失敗など) を md4c の C のフレームに通さない
+// md4c のコールバック (userdata は最後の引数) を、ParseContext を先頭で受ける関数につなぐ。取り消されていれば呼ばずに止め、
+// コールバックの例外 (ノードやテキストの置き場の確保の失敗など) は md4c の C のフレームに通さない。
 template <auto Callback>
 struct NoThrowCallback;
 
-template <class... Args, int (*Callback)(Args...)>
+template <class... Args, int (*Callback)(ParseContext*, Args...)>
 struct NoThrowCallback<Callback> {
-    static int Call(Args... args) noexcept
+    static int Call(Args... args, void* userdata) noexcept
     {
+        auto* const ctx = static_cast<ParseContext*>(userdata);
         try {
-            return Callback(args...);
+            return ctx->ShouldCancel() ? 1 : Callback(ctx, args...);
         } catch (...) {
-            // userdata はどのコールバックでも最後の引数。
-            auto* const ctx = static_cast<ParseContext*>(std::get<sizeof...(Args) - 1>(std::tie(args...)));
             ctx->callback_error = std::current_exception();
             return 1;
         }

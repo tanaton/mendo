@@ -8,7 +8,7 @@ namespace {
 
 constexpr std::string_view EntityName(const HtmlNamedEntity& e) noexcept
 {
-    return { kHtmlEntityData + e.offset, e.name_len };
+    return { kHtmlEntityData.data() + e.offset, e.name_len };
 }
 
 static_assert(std::ranges::is_sorted(kHtmlNamedEntities, {}, EntityName));
@@ -36,7 +36,7 @@ std::string_view ResolveHtmlEntity(std::string_view entity, char (&buffer)[4])
         if (it == std::ranges::end(kHtmlNamedEntities) || EntityName(*it) != name) {
             return entity;
         }
-        return { kHtmlEntityData + it->offset + it->name_len, it->utf8_len };
+        return { kHtmlEntityData.data() + it->offset + it->name_len, it->utf8_len };
     }
 
     // "&#" / "&#x" と末尾 ';' を除いた数字部分。

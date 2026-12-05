@@ -232,11 +232,6 @@ void AppendInlineHtml(
     close();
 }
 
-void AppendNodeInlineHtml(std::string& out, const Node& node, uint32_t start, uint32_t end)
-{
-    AppendInlineHtml(out, node, node.GetText(), node.runs(), start, end);
-}
-
 // 添字は SyntaxTokenType。Plain は span を付けない。
 using theme_palette::SharedColors;
 constexpr uint32_t SharedColors::* kSyntaxColors[]{
@@ -345,15 +340,8 @@ void AppendTableCellStyle(std::string& out, TableAlign align, bool dark_mode)
     out.append(" style=\"border:1px solid ");
     ascii_util::AppendHexColor(out, PaletteFor(dark_mode).rule);
     out.append(";padding:6px 13px");
-    switch (align) {
-    case TableAlign::Center:
-        out.append(";text-align:center");
-        break;
-    case TableAlign::Right:
-        out.append(";text-align:right");
-        break;
-    default:
-        break;
+    if (align == TableAlign::Center || align == TableAlign::Right) {
+        out.append(align == TableAlign::Center ? ";text-align:center" : ";text-align:right");
     }
     out.append(";\"");
 }
@@ -652,7 +640,7 @@ std::string ExtractSelectedTextAsHtml(std::span<const Node> nodes, const TextSel
             else if (newline_before) {
                 out.append("<br>");
             }
-            AppendNodeInlineHtml(out, node, start, end);
+            AppendInlineHtml(out, node, node.GetText(), node.runs(), start, end);
             if (closes) {
                 out.append(close);
             }
@@ -661,7 +649,7 @@ std::string ExtractSelectedTextAsHtml(std::span<const Node> nodes, const TextSel
         case NodeType::Heading: {
             const int level = node.heading_level;
             std::format_to(std::back_inserter(out), "<h{}>", level);
-            AppendNodeInlineHtml(out, node, start, end);
+            AppendInlineHtml(out, node, node.GetText(), node.runs(), start, end);
             std::format_to(std::back_inserter(out), "</h{}>", level);
             break;
         }

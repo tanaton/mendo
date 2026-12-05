@@ -6,7 +6,6 @@
 #include <vector>
 #include <cstdint>
 
-struct Node;
 struct MathDrawing;
 
 namespace mermaid_util {
@@ -14,7 +13,6 @@ namespace mermaid_util {
 // 図のキーのうちノードのテキストだけで決まる部分。幅とテーマは DiagramRequestHash で混ぜる。
 // 結果を待つ図を要求し直すたびに計算し直す。DiagramEntry に覚えておくのは #434 でやめた。test.md の図 28 個 (29KB) を
 // 全部引いても軽く、コードを替えたら覚えた値を捨てるという約束のほうが重い。
-uint64_t DiagramCodeHash(const Node& node) noexcept;
 uint64_t DiagramCodeHash(std::string_view code) noexcept;
 uint64_t DiagramRequestHash(uint64_t code_hash, float max_width, bool dark_mode) noexcept;
 // pele は幅の上限より狭く描けた図をどの幅でも同じに描く (mermaid の文書の例と test.md の 559 図で確かめた)。

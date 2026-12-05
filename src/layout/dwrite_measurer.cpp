@@ -37,16 +37,9 @@ bool IsBlank(std::string_view s) noexcept
 // 改行も空白とみなし、`\` の改行で縦に並べた画像も画像だけの段落にする。
 bool IsImagesOnly(std::string_view text, std::span<const TextRun> runs) noexcept
 {
-    size_t pos = 0;
-    for (const auto& r : runs) {
-        if (r.image()) {
-            if (!IsBlank(text.substr(pos, r.start - pos))) {
-                return false;
-            }
-            pos = r.start + r.length;
-        }
-    }
-    return IsBlank(text.substr(pos));
+    bool blank = true;
+    ForEachTextOutsideImages(text, runs, [&](std::string_view part) { blank = blank && IsBlank(part); });
+    return blank;
 }
 
 // セルに列幅を適用して高さを返す。揃えはセルを作るときに付けてある。
@@ -197,18 +190,6 @@ float FinishTextMeasure(const Node& node, NodeLayoutEntry& entry, const DWRITE_T
         entry.ensure_inline_code_bgs().push_back(rect);
     });
     return metrics.height;
-}
-
-// テキストレイアウトを持たないノード (HR / 空テキスト) の高さ。それ以外は nullopt。
-std::optional<float> MeasureWithoutTextLayout(const Node& node, const Theme& theme) noexcept
-{
-    if (node.type == NodeType::HorizontalRule) {
-        return layout::HorizontalRuleHeight(theme);
-    }
-    if (!node.HasText()) {
-        return layout::EmptyTextNodeHeight(node, theme);
-    }
-    return std::nullopt;
 }
 
 // 既存の text_layout を SetMaxWidth で再計測する。中身が変わる経路は text_layout を捨てるので、残っていれば中身は一致し、
@@ -510,8 +491,12 @@ std::optional<float> DWriteTextMeasurer::MeasureNode(const Node& node, NodeLayou
     if (node.type == NodeType::Table) {
         return MeasureTable(node, entry, max_width);
     }
-    if (const auto height = MeasureWithoutTextLayout(node, *theme_)) {
-        return height;
+    // テキストレイアウトを持たないノード。
+    if (node.type == NodeType::HorizontalRule) {
+        return layout::HorizontalRuleHeight(*theme_);
+    }
+    if (!node.HasText()) {
+        return layout::EmptyTextNodeHeight(node, *theme_);
     }
 
     const float layout_width = layout::NodeLayoutWidth(node, max_width);
