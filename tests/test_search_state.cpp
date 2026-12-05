@@ -202,6 +202,48 @@ TEST(SearchStateTest, SetCurrentMatchNearUsesTableRowY)
     EXPECT_EQ(s.GetCurrentMatchIndex(), 0);
 }
 
+// ちょうど上限の件数なら全部集めているので打ち切りとは見せず、見ている位置より下に無ければ先頭へ回る。
+TEST(SearchStateTest, ExactlyMaxMatchesIsNotTruncated)
+{
+    constexpr int kPerNode = 1000;
+    constexpr int kNodes = static_cast<int>(SearchState::MAX_MATCHES / kPerNode);
+    static_assert(kNodes * kPerNode == SearchState::MAX_MATCHES);
+    const std::string text(kPerNode, 'x');
+    const auto nodes = RepeatedTextNodes(text.c_str(), kNodes);
+    auto s = Searched(nodes, "x");
+    ASSERT_EQ(s.GetMatchCount(), static_cast<int>(SearchState::MAX_MATCHES));
+    EXPECT_FALSE(s.IsTruncated());
+
+    s.SetCurrentMatchNear(kNodes * 100.0 + 50.0, MakeUniformCache(kNodes));
+    EXPECT_EQ(s.GetCurrentMatchIndex(), 0);
+}
+
+// 上限で打ち切ったら、見ている位置より下のマッチは集めていないだけなので、先頭へ回らずに集めた最後のマッチを選ぶ。
+TEST(SearchStateTest, TruncatedResultPicksLastMatchInsteadOfWrapping)
+{
+    constexpr int kPerNode = 1000;
+    constexpr int kNodes = static_cast<int>(SearchState::MAX_MATCHES / kPerNode) + 1;
+    const std::string text(kPerNode, 'x');
+    const auto nodes = RepeatedTextNodes(text.c_str(), kNodes);
+    auto s = Searched(nodes, "x");
+    ASSERT_EQ(s.GetMatchCount(), static_cast<int>(SearchState::MAX_MATCHES));
+    EXPECT_TRUE(s.IsTruncated());
+    EXPECT_EQ(s.GetMatches().back().node_index, kNodes - 2) << "最後のノードは集めていない";
+
+    const LayoutCache cache = MakeUniformCache(kNodes);
+    s.SetCurrentMatchNear((kNodes - 1) * 100.0 + 50.0, cache);
+    EXPECT_EQ(s.GetCurrentMatchIndex(), s.GetMatchCount() - 1);
+    // 集めた範囲を見ているなら今までどおり、見ている位置の次のマッチ。
+    s.SetCurrentMatchNear(150.0, cache);
+    EXPECT_EQ(s.GetCurrentMatchIndex(), 2 * kPerNode);
+
+    // 調べ直して全部集めたら、打ち切りの印は消える。
+    RunSearchToEnd(s, std::span{ nodes }.first(2), "xx");
+    EXPECT_FALSE(s.IsTruncated());
+    s.Hide();
+    EXPECT_FALSE(s.IsTruncated());
+}
+
 // ═══════════════════════════════════════════════
 // 再検索（クエリ変更後の再実行）
 // ═══════════════════════════════════════════════

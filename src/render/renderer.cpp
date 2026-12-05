@@ -25,7 +25,6 @@ constexpr float TITLEBAR_TEXT_FONT_SIZE = 13.0f;
 constexpr float UI_ICON_FONT_SIZE = 14.0f;
 constexpr float OVERLAY_BUTTON_ICON_FONT_SIZE = 16.0f;
 constexpr float GESTURE_OVERLAY_FONT_SIZE = 32.0f;
-constexpr float SEARCH_COUNT_FONT_SIZE = SEARCH_INPUT_FONT_SIZE * 0.9f;
 constexpr float GESTURE_TRAIL_STROKE_WIDTH = 4.0f;
 
 } // namespace
@@ -136,7 +135,8 @@ void Renderer::GenOverlays(const RenderParams& p)
     }
     if (p.search_bar.visible) {
         const auto sbl = ComputeSearchBarLayout(md_pane_rect, !p.search_bar.query.empty());
-        const auto input = MeasureSearchInput(text_layouts_, fmt_.search_input.Get(), p.search_bar, sbl.text_width());
+        const auto input = MeasureSearchInput(text_layouts_, fmt_.search_input.Get(), p.search_bar, sbl.text_width(), search_scroll_x_);
+        search_scroll_x_ = input.scroll_x;
         overlay::EmitSearchBar({ frame_cmds_, text_layouts_ }, fmt_.ui_icon.Get(), fmt_.search_count.Get(), sbl, p.search_bar, input);
     }
     const auto bar = MdPaneScrollbar(p.md.cache, md_pane_rect, theme_->margin_bottom);

@@ -174,10 +174,11 @@ private:
     void InitSystemMenu();
     void ResetWindowPlacement();
     void SaveWindowPlacement();
-    bool RestoreWindowPlacement(int nCmdShow);
+    bool RestoreWindowPlacement(int nCmdShow);   // 起動の指定 (ショートカットの最小化・最大化) は保存した状態より優先する (PlacementShowFor)
     static LRESULT CALLBACK SearchEditProc(HWND, UINT, WPARAM, LPARAM, UINT_PTR, DWORD_PTR);
     LRESULT OnSearchEditKeyDown(HWND edit, UINT msg, WPARAM wParam, LPARAM lParam);
     void OnSearchEditChanged();
+    void CopySearchEditSelection(HWND edit, bool cut);   // 欄の選択のコピー・切り取り。EDIT に任せず開き直して書く
     bool EnsureSearchEdit();
     void RepositionSearchEdit();   // 開くとき・WM_SIZE・IME の変換開始で置き直す
     void SyncSearchCaretFromEdit(std::optional<bool> backward = std::nullopt);   // 向きが分からなければ reducer に推定させる
@@ -336,7 +337,7 @@ private:
 | `reducer.h / .cpp` | `Reduce(state, action, layout, resource)`（in-place 更新、副作用リストを返す。計測は `NodeLayoutAccess` で App に頼む）と、アクションごとの処理 `On(ReduceContext&, const XxxAction&)`（`std::visit` で振り分ける）。`On` と補助関数は無名名前空間に置き、キャプチャの取得・解放は `Reduce` が前後の状態（`CaptureRequired`）を比べて積む |
 | `side_effect.h` | `SideEffect`（`effect::*` の variant）と `SideEffectList`。実行は `App::Execute` |
 | `resource_manager.h` / `.cpp` | 画像・Mermaid 図の要求と取り込み、画面外の画像・図・レイアウトを捨てる整理（`ScheduleResourceManage`）、本文中の画像のフォルダの監視と、App に頼むことの抽象インターフェース `ResourceManagerHost` |
-| `async_load_coordinator.h / .cpp` | `AsyncLoadCoordinator`（読み込みとパースを worker で行い結果を受け渡す）、`PlanParseComplete`（非同期ロード完了時の分岐判定。リロードの判定（変わらない `ReloadUnchanged`・保存途中 `DeferPrefixShrink`・差し替え `ApplyReload`）まで決める純粋関数）、`ReloadScheduler`（表示中のファイルの読み直しの状態機械） |
+| `async_load_coordinator.h / .cpp` | `AsyncLoadCoordinator`（読み込みとパースを worker で行い結果を受け渡す）、`PlanParseComplete`（非同期ロード完了時の分岐判定。リロードの判定（変わらない `ReloadUnchanged`・保存途中 `DeferPrefixShrink`・伸び続けている `RetryGrowing`・差し替え `ApplyReload`）まで決める純粋関数）、`ReloadScheduler`（表示中のファイルの読み直しの状態機械） |
 | `startup_plan.h / .cpp` | `DecideStartupPlan`（起動引数・前回ファイル・カレントディレクトリから初期表示を決める） |
 | `theme_service.h / .cpp` | `ThemeService`（今のテーマの管理、3.9.2） |
 
@@ -802,7 +803,7 @@ void App::Dispatch(const AppAction& action)
 | `Reload` | ファイルのある文書なら `ReloadScheduler::OnReloadRequested` の指示を `RunReloadCommand` で実行 |
 | `NewWindow` | `App::OpenInNewWindow` が `LaunchSelfInNewWindow`（`win32_util.h`。元のウィンドウのタイトルバーが隠れないだけずらして、自分の exe を起動する）を呼ぶ。引数は `app_controller::NewWindowArgs`（開く先が空なら表示中の文書、ファイルが無ければファイル一覧のフォルダ。見出しは `--anchor` で渡す） |
 | `ToggleDarkMode` | `App::ToggleDarkMode` |
-| `Copy` / `CopyFormatted` | 選択があれば `ClipboardManager::CopySelection` が `WriteClipboardHtml`（`clipboard_util.h`。HTML が空なら CF_UNICODETEXT だけを書く。UTF-16 変換もここで行う）を呼ぶ |
+| `Copy` / `CopyFormatted` | 選択があれば `ClipboardManager::CopySelection` が `WriteClipboardHtml`（`clipboard_util.h`。HTML が空なら CF_UNICODETEXT だけを書く。UTF-16 変換もここで行う）を呼ぶ。載らなければ（ほかのプロセスがクリップボードを開いたままなど）`toast_copy_failed` で知らせる |
 | `SearchSelectAll` | `Win32Window::FocusSearchEdit(0, -1)`（入力欄の中の全選択） |
 
 ---
@@ -1270,7 +1271,7 @@ private:
 
 - **サイドペインの項目テキスト**: 可視項目は数十個なのでオフスクリーンに溜めず毎フレームコマンドに積む。目次の項目は UTF-16 の文字列を持たず、描く項目だけ毎フレーム変換する（40 行で約 4µs）。左寄せ NO_WRAP の項目名・見出しはレイアウト幅を固定して `TextLayoutCache` に載せ、はみ出しはクリップで切るため、スプリッタのドラッグ中もレイアウトを作り直さない。
 - **短い文字列**: `DrawText` は呼び出しごとに内部でテキストレイアウトを作るため使わない。アイコン・リスト番号・プレースホルダ・タイトル・ナビボタン・ジェスチャー・トースト・検索バーのラベルや件数は、(書式, フォントの対応, 文字列, 箱の大きさ, 下線) ごとに `TextLayoutCache`（`command_generator.h`。`text_layouts_`、`CommandGenerator` と共有）に作り置き、文字列と書式が同じ間は使い回す。中央に置くものは中央揃え書式のレイアウトを幅/高さ 0 で作って矩形中心に置き（`CmdWriter::Centered`）、固定サイズの箱が必要なものは箱サイズで作って左上に置く（`CmdWriter::Text`）。`Renderer`、`CommandGenerator`、`overlay` / `chrome` の関数がこれで積む。項目数が `kMaxEntries`（512）を超えたら `BeginFrame` で直前のフレームに使わなかったものを捨てる。言語の切り替えで書式を全部作り直す `RecreateAllTextFormats` はまとめて破棄し、別のアプリへ切り替わったとき（`Renderer::TrimForInactive`）も全部捨てる。ズームでは大きさがズームに従う書式（本文の記号・番号・プレースホルダ）だけを作り直し、作り直した書式のレイアウトだけを `TextLayoutCache::Forget` で捨てる（キーが書式を参照で持つので古い書式のレイアウトを引くことはないが、上限まで残ると 1 個 commit 約 20KB）。タイトルバーやサイドペインのレイアウトを作り直さずに済む（80 個ほどで約 2.7ms）。
-- **検索入力欄**: 文字列と幅が同じ間は `TextLayoutCache` のレイアウトを使い回す。ドラッグ選択中のヒットテストも同じレイアウトを引く。IME の合成中は下線の範囲もキーに含めて同じキャッシュに置く。
+- **検索入力欄**: 文字列と幅が同じ間は `TextLayoutCache` のレイアウトを使い回す。ドラッグ選択中のヒットテストも同じレイアウトを引く。IME の合成中は下線の範囲もキーに含めて同じキャッシュに置く。欄に収まらない文字列は、最後に描いたずらし量（`Renderer::search_scroll_x_`）を次の `MeasureSearchInput` に渡し、キャレットが欄の外に出るときだけずらし直す（EDIT と同じく、キャレットを動かすたびに文字列が動かない）。文字・選択範囲・キャレットは文字の領域で切り取り（件数やボタンに重ねない）、クリック位置はずらし量を足して引く。
 - **スクロール中の図**: 図は毎フレームベクタで描くと 1 個 0.25ms（重い図は 1ms 超）かかるので、スクロールの間だけ、見えている図を装置の画素のビットマップに描いておき、次のフレームからはそれを写す（数十 µs。`DiagramBitmapCache`、`draw_command.h` / `command_executor.cpp`）。ビットマップは見えている部分の上下に 1/4 画面ずつ足した帯だけを持ち、帯から出たか倍率が変わったら描き直す。持つのは描いたフレームで見えていた図の分だけで（描かなかった図の分は `EndFrame` が捨てる）、合計は画面の約 1.5 倍まで。帯は本体の context が描いている最中に描くので、別の device context で描く。描いたときから動いた分は画素単位でずらして写す（半画素未満のずれはスクロールの間だけ）。拡大と平行移動だけの変換でないときと、帯が GPU のビットマップの最大辺を超えるときはベクタで描く。スクロールのたびに App の `effect::ResourceManage` のハンドラが `Renderer::SetScrollingDiagrams(true)` を呼んで `SCROLL_SETTLE` タイマー（500ms）を掛け直し、`Renderer::Render` はその間だけ `ExecuteDrawCommands` にビットマップを渡す。タイマーが満了したら `SetScrollingDiagrams(false)` が `Clear` で捨て、捨てたものがあれば描き直してくっきりしたベクタに戻す（静止中は持たない）。最小化（`TrimForMinimize`）でも捨て、デバイスの作り直しでは `Reset` で新しいデバイスに付け替える。全部の図をビットマップで持つ案は GPU +161MB / private +125MB で見送り、見えている分だけをスクロールの間だけ持つ形を選んだ。帯の大きさが変わるたびにビットマップを作り直す。帯の最大（図の高さか 1.5 画面）で確保して使い回すと、作り直しが 96 → 27 回、1 フレームが 7〜10% 速くなるが、図を積んだ文書で同時に持つ最大が 8.4 → 10.0MB（+19%）になって上の合計が崩れるので、今のままを選んだ。
 
 ---
@@ -1545,13 +1546,18 @@ public:
 
 読み直しの進み方は `ReloadScheduler`（`async_load_coordinator.h`）の状態（`Idle` / `Waiting` / `Reloading` / `LoadingOther`）で表し、変更の通知・`FILE_RELOAD` タイマー・読み込みの開始と結果ごとに、App が行うこと（`ReloadCommand`。タイマーの掛け直し・読み直しの開始・結果の適用など）を返す。読み直しの間に届いた変更は `Reloading::changed` に溜め、読み終えたら最初の通知として待ち直す。別ファイルのロード中に届いた変更と、別ファイルを開き始めて取り消した読み直しは `LoadingOther::changed` に残し、そのロードが文書を差し替えずに終わったとき（取り消し・失敗）に読み直させる。書き込みの途中（読み終えた後もファイルが伸びている `StillGrowing`、truncate→rewrite の前半の `DeferPrefixShrink`）を読んだら `FILE_RELOAD_RETRY_MS` で読み直す（prefix shrink の defer は `kMaxPrefixShrinkDefers` = 10 回まで）。共有を許さずに開かれていて読めない（`Locked`）間も読み直し、`kLockedRetriesBeforeNotice` = 50 回（約 3 秒）続いたら一度知らせ、以後は `FILE_RELOAD_LOCKED_RETRY_MS` の間隔にする。
 
+`StillGrowing` が `kGrowingRetriesBeforeFollow` = 3 回続いたら書き続けられている（ログの追記など）とみなし、揃うのを待たずに読めたところまでで差し替える（`ReloadBase::accept_growing`。待ち続けると表示が更新されないまま読み直しを続ける）。追っている間は、読んでいる間に書き込みが来ていれば、前の読み直しにかかった時間（`App::OnParseComplete` が読み始めからの時間を渡す）の `kGrowingIntervalPerReadTime` = 9 倍だけ空けて（下限 `FILE_RELOAD_GROWING_MS`）次を読む。読み直しのたびに全体を読んでパースし直すので、大きなログを追い続けても読み直しを全体の 1 割ほどに抑える。来ていなければ窓（`Wait::WriteGap`）の間だけ次の書き込みを待ち、来れば追い続け、来なければ書き終えたとみなして普段の読み直しに戻る。窓は、書き込みが続くのを一度確かめるまでは `FILE_RELOAD_GAP_FIRST_MS` と短くして書き終えたファイルを早く戻し、確かめた後は `FILE_RELOAD_GAP_MS` にする。開いたまま追記し続ける書き手は、閉じるまで変更の通知が来ないので追わない（大きさを定期的に問い合わせる形は採らなかった）。
+
 | 定数 | 値 | 用途 |
 |:-----|:---|:-----|
 | `FILE_RELOAD_DEBOUNCE_MS` | 200ms | ファイル変更通知のデバウンス（文書と本文中の画像） |
 | `FILE_RELOAD_RETRY_MS` | 50ms | truncate→rewrite 検出後の短縮リトライ |
 | `FILE_RELOAD_LOCKED_RETRY_MS` | 1000ms | 共有なしで開かれたまま長引いているファイルの読み直し間隔 |
+| `FILE_RELOAD_GROWING_MS` | 1000ms | 書き続けられているファイルを読めたところまでで差し替える間隔の下限 |
+| `FILE_RELOAD_GAP_FIRST_MS` | 50ms | 追っているファイルの書き込みが途切れたとき、次を待つ最初の窓 |
+| `FILE_RELOAD_GAP_MS` | 500ms | 書き込みが続くのを一度確かめた後に、次を待つ窓 |
 
-テキスト選択のドラッグ中はリロードを始めず、`ReloadScheduler::OnTimer` が同じ `FILE_RELOAD_RETRY_MS` の再試行で待つ（読み始めた後にドラッグが始まったら、結果を適用せずに同じく待って読み直す）。ドラッグが終わると次の再試行で読み直す。
+テキスト選択のドラッグ中はリロードを始めず、`ReloadScheduler::OnTimer` が同じ `FILE_RELOAD_RETRY_MS` の再試行で待つ（読み始めた後にドラッグが始まったら、結果を適用せずに同じく待って読み直す。追っているファイルは追ったまま読み直す）。ドラッグが終わると次の再試行で読み直す。
 
 ReadDirectoryChangesW の通知バッファは 64KB（ネットワーク越しで許される上限）。溢れると貯まった通知が捨てられて 0 バイトで返るので、変更として扱う（大きく取るのは、無関係な変更の多いフォルダで読み直しを増やさないため）。
 
@@ -1571,6 +1577,7 @@ ReadDirectoryChangesW の通知バッファは 64KB（ネットワーク越し�
 struct ReloadBase {
     std::shared_ptr<const DocumentData> data;   // Document::ShareData
     bool accept_prefix_shrink = false;          // prefix shrink も defer せずにパースする (defer の上限後)
+    bool accept_growing = false;                // 読み終えた後に伸びていても読めたところまでで差し替える (書き続けられているファイル)
 };
 
 // 同一ファイルのリロードで、worker がパース前に差分判定まで済ませた結果。
@@ -2036,7 +2043,7 @@ graph LR
 | Markdownペイン | 残り全幅 | 200px | Markdownコンテンツ |
 | スプリッタ | テーマ依存（`Theme::splitter_width`） | — | ペイン間の境界線 |
 
-ファイルペインの一覧は `FileExplorer`（`AppState::file_explorer`）が持つ。`SetDirectory` / `Refresh` は一覧を古いと印すだけで、列挙は次の `EnsureListed` まで遅らせる。`EnsureListed` を呼ぶのは表示中のファイルペインの描画（`App::BuildSidePaneState`）・起動時・「現在のファイルを表示」だけなので、非表示の間は列挙しない（起動時やファイルを開くたびの I/O を省く）。列挙は `SetAsyncLister` で渡した専用スレッドで行い、`FILE_LISTED` で受けた結果を `ApplyListing` で差し替える（届くまで一覧は前のまま）。`GetEntries` は副作用の無い accessor。列挙し直すたびに世代 (`GetGeneration`) が進み、ツールチップは項目 index と世代の組で対象を識別する。
+ファイルペインの一覧は `FileExplorer`（`AppState::file_explorer`）が持つ。`SetDirectory` / `Refresh` は一覧を古いと印すだけで、列挙は次の `EnsureListed` まで遅らせる。`EnsureListed` を呼ぶのは表示中のファイルペインの描画（`App::BuildSidePaneState`）・起動時・「現在のファイルを表示」だけなので、非表示の間は列挙しない（起動時やファイルを開くたびの I/O を省く）。列挙は `SetAsyncLister` で渡した `AsyncFileLister`（`file_explorer.h`）が専用スレッドで行い、`FILE_LISTED` で受けた結果を `ApplyListing` で差し替える（届くまで一覧は前のまま）。同じフォルダの列挙が走っている間の要求は 1 つにまとめ、終わってから最新の要求で 1 回だけ列挙し直す（切断されたネットワークドライブのように列挙が止まるフォルダで更新を繰り返しても、止まったスレッドが溜まらない）。ほかのフォルダは止まった列挙を待たせないよう別のスレッドで列挙する。`GetEntries` は副作用の無い accessor。列挙し直すたびに世代 (`GetGeneration`) が進み、ツールチップは項目 index と世代の組で対象を識別する。
 
 ---
 
@@ -2339,7 +2346,7 @@ public:
 };
 ```
 
-一致件数の上限は private 定数 `MAX_MATCHES = 10000`。
+一致件数の上限は `MAX_MATCHES = 100000`。1 件 24B のマッチを見せている結果と調べ中の 2 本に持つ。上限を超えたかを知るため 1 件多く集め、超えていたら上限の件数に戻して打ち切りとする（ちょうど上限の件数は打ち切りと見せない）。打ち切ったら（`IsTruncated`）件数を「N / M+」と出す。打ち切った結果は文書の後ろのマッチを集めていないので、見ている位置より下にマッチが無くても `SetCurrentMatchNear` は先頭へ回らず、集めた中の最後のマッチにする。
 
 マッチ列の世代カウンタは持たない。描画側はハイライトの矩形をキャッシュせず、毎フレーム見えている行にかかるマッチだけを `HitTestTextRange` で引き直す（`CommandGenerator` の `GenSearchHighlights` / `GenCellSearchHighlights`）。
 
@@ -2349,9 +2356,11 @@ public:
 
 #### 3.21.2 検索バー（UI制御）
 
-検索バーの UI 状態（キャレット、選択範囲、IME 組成文字列、入力欄の UTF-16 クエリ）は `SearchGroup`（`app_state.h`）がデータとして持ち、変えるのは reducer だけ（`reducer.cpp` の検索バーの関数群）。再描画・フォーカス・ビープは `effect::InvalidateWindow` / `SearchFocus` / `SearchUnfocus` / `Beep` として積み、`App::Execute` に任せる。表示中は常に入力欄がフォーカスを持つ。そのため本文を選んでもコピーのキー（`Ctrl+C`・`Ctrl+Insert`）は入力欄に届く。`HandleSearchEditKeyDown` は欄に選択が無ければ本文のコピーに回し、本文を選ぶと `Reduce` が前後の本文の選択を比べて欄の選択を畳む（`SearchFocus` でキャレットだけ残す）ので、後から選んだほうがコピーされる。ホバーは `ViewState::hover.search_bar`（`BuildSearchBarRenderState` が `SearchBarRenderState::hovered` に詰める）、入力欄のドラッグ選択は `ViewState::drag`（`left_drag::SearchInput`、起点は `anchor`）が持つ（3.3）。
+検索バーの UI 状態（キャレット、選択範囲、IME 組成文字列、入力欄の UTF-16 クエリ）は `SearchGroup`（`app_state.h`）がデータとして持ち、変えるのは reducer だけ（`reducer.cpp` の検索バーの関数群）。再描画・フォーカス・ビープは `effect::InvalidateWindow` / `SearchFocus` / `SearchUnfocus` / `Beep` として積み、`App::Execute` に任せる。表示中は常に入力欄がフォーカスを持つ。そのため本文を選んでもコピーのキー（`Ctrl+C`・`Ctrl+Insert`）は入力欄に届く。`HandleSearchEditKeyDown` は欄に選択が無ければ本文のコピーに回し、本文を選ぶと `Reduce` が前後の本文の選択を比べて欄の選択を畳む（`SearchFocus` でキャレットだけ残す）ので、後から選んだほうがコピーされる。欄の選択のコピーと切り取り（`Ctrl+C`・`Ctrl+X` の `WM_CHAR` と、`Ctrl+Insert`・`Shift+Delete` の `WM_COPY`・`WM_CUT`）は EDIT に任せず、`Win32Window::CopySearchEditSelection` が `ClipboardManager::CopyPlainText` で書く。EDIT はほかのプロセスがクリップボードを開いていると黙って失敗するので、本文のコピーと同じく開き直して書き、書けなければ知らせる。切り取りは書けたときだけ消す。ホバーは `ViewState::hover.search_bar`（`BuildSearchBarRenderState` が `SearchBarRenderState::hovered` に詰める）、入力欄のドラッグ選択は `ViewState::drag`（`left_drag::SearchInput`、起点は `anchor`）が持つ（3.3）。
 
 マッチへスクロールするときの MD ペイン高さとスクロール上限は `AppState` から求める（`MdScrollInfo(state)` の `content_height` と `max_scroll`）。App に頼むのはマッチのノードの計測だけで、`Reduce` の引数 `NodeLayoutAccess&` で頼む（3.4.1）。タイマーは持たない。キャレットは点滅させず、フォーカス中かつウィンドウがアクティブな間は常時表示する（点滅タイマーが約 530ms ごとに全画面再描画を起こしていたため廃止した）。`SearchBarRenderState::caret_visible` は `BuildSearchBarRenderState` が `WindowState::window_active` から詰める。
+
+IME の変換の窓と候補の窓は、描いている変換の左端（変換していなければキャレット。`App::GetSearchImeX` が次の描画と同じずらし量で求める）の下に置く。EDIT は見えず文字の幅も描いている字形と違うので、EDIT のキャレット（`EM_POSFROMCHAR`）は使わない。変換を始めたとき（`WM_IME_STARTCOMPOSITION`）と、変換の文字列が変わるたび（`WM_IME_COMPOSITION` の EDIT の既定の処理の後）に置き直すので、長い変換で文字列が左へずれても窓が追う。
 
 ```cpp
 struct SearchGroup {
@@ -2386,7 +2395,7 @@ SearchBarRenderState BuildSearchBarRenderState(const AppState& state);   // hove
 - 大文字小文字区別トグル
 - ハイライト切替トグル
 - 閉じるボタン
-- 一致件数表示（`X / Y`）
+- 一致件数表示（`X / Y`。上限で打ち切ったら `X / Y+`）
 
 | 対象 | 色 | アルファ |
 |:-----|:---|:--------|
@@ -2813,12 +2822,12 @@ UniqueGlobalMem AllocGlobalFilled(size_t size, Fill&& fill);
 
 クリップボード関連のユーティリティは `src/util/clipboard_util.h` に分離されている。どの書き込みも、バッファを全部確保してからクリップボードを開く（確保に失敗しても既存の内容を壊さない）:
 
-- `ClipboardSession`: RAII で `OpenClipboard` + `EmptyClipboard` / `CloseClipboard` を扱う
+- `ClipboardSession`: RAII で `OpenClipboard` + `EmptyClipboard` / `CloseClipboard` を扱う。ほかのプロセス（クリップボードの履歴・リモートデスクトップなど）が一瞬開いていると `OpenClipboard` は失敗するので、10ms おきに 5 回まで開き直す（`RetryOpen`）
 - `BuildGlobalZeroTerminated(text)`: 末尾 NUL 付きの `UniqueGlobalMem` を作る
 - `BuildGlobalWideFromUtf8(utf8)`: UTF-8 を GlobalAlloc 先へ直接 UTF-16 変換する（巨大な全選択コピーで中間 wstring を持たない）
 - `BuildGlobalCfHtml(fragment_utf8)`: CF_HTML 形式のペイロードを GlobalAlloc 先に直接組み立てる
 - `CommitClipboardGlobal(format, mem)`: `SetClipboardData` に成功したら所有権を手放す
-- `WriteClipboardHtml(hwnd, fragment_utf8, plain_text_utf8)`: CF_HTML + CF_UNICODETEXT を同時書き込み（`fragment_utf8` が空なら CF_UNICODETEXT だけ）
+- `WriteClipboardHtml(hwnd, fragment_utf8, plain_text_utf8)`: CF_HTML + CF_UNICODETEXT を同時書き込み（`fragment_utf8` が空なら CF_UNICODETEXT だけ）。何も載せられなければ false
 - `WriteClipboardDiagram(hwnd, dib, svg_utf8)`: `image/svg+xml` + `CF_DIB` + `CF_UNICODETEXT` を同時書き込み（Office や Inkscape がベクタ画像として認識）。`DibTotalBytes` / `WriteDibHeader` で 32bpp トップダウンの DIB を組む
 
 #### 3.28.3 TaskScheduler — ワーカースレッドプール
@@ -3595,6 +3604,9 @@ inline constexpr UINT LOADING_SPINNER_DELAY_MS  = 150;  // 読み込みがこれ
 inline constexpr UINT FILE_RELOAD_DEBOUNCE_MS   = 200;  // ファイル変更通知のデバウンス (文書と本文中の画像)
 inline constexpr UINT FILE_RELOAD_RETRY_MS      = 50;   // truncate→rewrite 検出後の短縮リトライ
 inline constexpr UINT FILE_RELOAD_LOCKED_RETRY_MS = 1000; // 共有なしで開かれたまま長引いているファイルの読み直し間隔
+inline constexpr UINT FILE_RELOAD_GROWING_MS    = 1000; // 書き続けられているファイルを読めたところまでで差し替える間隔の下限
+inline constexpr UINT FILE_RELOAD_GAP_FIRST_MS  = 50;   // 追っているファイルの書き込みが途切れたとき、次を待つ最初の窓
+inline constexpr UINT FILE_RELOAD_GAP_MS        = 500;  // 書き込みが続くのを一度確かめた後に、次を待つ窓
 inline constexpr UINT RESOURCE_MANAGE_DELAY_MS  = 150;  // 画面外の整理と範囲内の読み込み (OnResourceManageTimer) までの待ち
 inline constexpr UINT TOAST_DURATION_MS         = 1300; // トースト表示時間
 inline constexpr UINT TOOLTIP_DELAY_MS          = 500;  // ツールチップを出すまでの待ち

@@ -5,6 +5,7 @@
 #include "file_io.h"
 #include "i18n.h"
 #include "selection_html.h"
+#include "string_convert.h"
 #include "wic_util.h"
 #include <objidl.h>
 
@@ -54,7 +55,19 @@ void ClipboardManager::Init(HWND hwnd, IMermaidRenderer* mermaid_renderer, IWICI
 void ClipboardManager::CopySelection(const Document& doc, const TextSelection& selection, bool formatted, bool dark) const
 {
     const auto& nodes = doc.GetNodes();
-    WriteClipboardHtml(hwnd_, formatted ? ExtractSelectedTextAsHtml(nodes, selection, dark) : std::string{}, ExtractSelectedText(nodes, selection));
+    // 載ったときは知らせない (いつもの操作なので)。ほかのプロセスが開いたままなどで載らなかったときだけ知らせる。
+    if (!WriteClipboardHtml(hwnd_, formatted ? ExtractSelectedTextAsHtml(nodes, selection, dark) : std::string{}, ExtractSelectedText(nodes, selection))) {
+        show_toast_(i18n::S().toast_copy_failed);
+    }
+}
+
+bool ClipboardManager::CopyPlainText(std::wstring_view text) const
+{
+    if (!WriteClipboardHtml(hwnd_, {}, string_convert::WideToUtf8(text))) {
+        show_toast_(i18n::S().toast_copy_failed);
+        return false;
+    }
+    return true;
 }
 
 void ClipboardManager::CopyCodeBlock(const Document& doc, int node_index, bool dark) const
@@ -118,5 +131,5 @@ void ClipboardManager::CopyDiagramToClipboard(std::shared_ptr<const mermaid_util
     // SVG は描画命令を書き直すだけで軽いので、画像と同じくその場で作る。
     const auto bitmap = mermaid_renderer_->DiagramBitmap(*drawing, md_width);
     const bool ok = WriteClipboardDiagram(hwnd_, BuildDib(bitmap.Get()), DrawingToSvg(*drawing));
-    show_toast_(ok ? i18n::S().toast_diagram_copied : i18n::S().toast_diagram_copy_failed);
+    show_toast_(ok ? i18n::S().toast_diagram_copied : i18n::S().toast_copy_failed);
 }

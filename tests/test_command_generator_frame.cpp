@@ -288,14 +288,15 @@ TEST(OverlayCommandsTest, SearchBarInputTurnsRedOnNoMatch)
     EXPECT_EQ(FillBrushAt(cmds, sbl.input_rect), BrushId::SearchInputBg);
 }
 
-// キャレットは文字列の左端から caret_x の位置に引き、入力欄の右端を越えない。IME の合成中と非表示のときは引かない。
+// キャレットは文字列の左端から caret_x の位置に引き、文字列をずらしていれば同じ量だけ左へ動かす (欄の外へ出さない
+// ずらし量は MeasureSearchInput が決める)。IME の合成中と非表示のときは引かない。
 TEST(OverlayCommandsTest, SearchBarCaretFollowsMeasuredPosition)
 {
     const auto sbl = ComputeSearchBarLayout(kOverlayPane, true);
-    const auto caret_x = [&](const SearchBarRenderState& sb, float measured) -> std::optional<float> {
+    const auto caret_x = [&](const SearchBarRenderState& sb, float measured, float scroll = 0.0f) -> std::optional<float> {
         TextLayoutCache text_layouts;
         DrawCommandList cmds;
-        overlay::EmitSearchBar({ cmds, text_layouts }, nullptr, nullptr, sbl, sb, { .caret_x = measured });
+        overlay::EmitSearchBar({ cmds, text_layouts }, nullptr, nullptr, sbl, sb, { .caret_x = measured, .scroll_x = scroll });
         const auto lines = CollectCmds<DrawLineCmd>(cmds);
         if (lines.size() < 2) {
             return std::nullopt;
@@ -306,7 +307,7 @@ TEST(OverlayCommandsTest, SearchBarCaretFollowsMeasuredPosition)
     };
     const SearchBarRenderState sb{ .query = L"abc", .total_matches = 1, .visible = true, .caret_visible = true };
     EXPECT_EQ(caret_x(sb, 20.0f), sbl.text_left() + 21.0f);
-    EXPECT_EQ(caret_x(sb, 10000.0f), sbl.text_right());
+    EXPECT_EQ(caret_x(sb, 500.0f, 490.0f), sbl.text_left() + 11.0f);
 
     SearchBarRenderState composing = sb;
     composing.ime_composition = L"か";

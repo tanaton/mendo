@@ -1120,6 +1120,7 @@ SearchBarRenderState BuildSearchBarRenderState(const AppState& state)
         .ime_composition = sg.ime_composition,
         .current_match = ss.GetCurrentMatchIndex(),
         .total_matches = ss.HasResult() ? ss.GetMatchCount() : -1,
+        .matches_truncated = ss.IsTruncated(),
         .caret_pos = sg.caret_pos,
         .selection_start = sg.selection_start,
         .visible = ss.IsVisible(),

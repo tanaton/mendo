@@ -26,9 +26,6 @@ constexpr UINT SC_RESET_WINDOW = 0x0010;
 constexpr int DEFAULT_WINDOW_WIDTH = 1600;
 constexpr int DEFAULT_WINDOW_HEIGHT = 900;
 
-// EM_POSFROMCHAR はキャレットの左端を返すので、フォント幅の半分強を足して検索欄の IME の窓をキャレット直下に出す (px)。
-constexpr LONG IME_CARET_X_OFFSET = 8;
-
 // 自前の枠の太さ (px)。WM_DPICHANGED の中でも新しい DPI の値が要るので、持たずに毎回求める。
 struct FrameMetrics {
     int border;
@@ -80,8 +77,9 @@ void InsetForAutoHideTaskbar(HWND hwnd, RECT& rc) noexcept
     }
 }
 
-// IME 変換候補ウィンドウを入力フィールドの下、キャレット位置に合わせる。
-void PlaceImeWindowsBelowCaret(HWND edit)
+// IME の変換の窓と候補の窓を、入力欄の下の x (edit のクライアント座標) に置く。EDIT は見えず、文字の幅も描いている
+// 字形と違うので、EDIT のキャレット (EM_POSFROMCHAR) ではなく描いている位置 (App::GetSearchImeX) を渡す。
+void PlaceImeWindows(HWND edit, LONG x)
 {
     const HIMC himc = ImmGetContext(edit);
     if (!himc) {
@@ -89,18 +87,7 @@ void PlaceImeWindowsBelowCaret(HWND edit)
     }
     RECT rc{};
     GetClientRect(edit, &rc);
-
-    DWORD sel_end = 0;
-    SendMessageW(edit, EM_GETSEL, 0, reinterpret_cast<LPARAM>(&sel_end));
-    LONG caret_x = 0;
-    if (sel_end > 0) {
-        const LRESULT pos = SendMessageW(edit, EM_POSFROMCHAR, sel_end - 1, 0);
-        if (pos != -1) {
-            caret_x = static_cast<SHORT>(LOWORD(pos)) + IME_CARET_X_OFFSET;
-        }
-    }
-
-    const POINT ime_pos = { caret_x, rc.bottom - rc.top };
+    const POINT ime_pos = { x, rc.bottom - rc.top };
     COMPOSITIONFORM cf{};
     cf.dwStyle = CFS_POINT;
     cf.ptCurrentPos = ime_pos;
@@ -124,6 +111,18 @@ std::wstring GetImeCompositionString(HIMC himc)
     ImmGetCompositionStringW(himc, GCS_COMPSTR, comp.data(), static_cast<DWORD>(bytes));
     return comp;
 }
+
+std::wstring GetEditText(HWND edit)
+{
+    const int len = GetWindowTextLengthW(edit);
+    std::wstring text(static_cast<size_t>(len), L'\0');
+    text.resize(static_cast<size_t>(GetWindowTextW(edit, text.data(), len + 1)));
+    return text;
+}
+
+// Ctrl+C / Ctrl+X を押すと、TranslateMessage が作るこの文字で EDIT がコピーする。
+constexpr WPARAM kCtrlC = 0x03;
+constexpr WPARAM kCtrlX = 0x18;
 
 } // namespace
 
@@ -763,16 +762,9 @@ bool Win32Window::RestoreWindowPlacement(int nCmdShow)
     WINDOWPLACEMENT wp{};
     wp.length = sizeof(wp);
     wp.rcNormalPosition = { saved.x, saved.y, saved.x + saved.width, saved.y + saved.height };
-
-    if (nCmdShow == SW_SHOWMINIMIZED || nCmdShow == SW_MINIMIZE) {
-        wp.showCmd = SW_SHOWMINIMIZED;
-        if (saved.maximized) {
-            wp.flags = WPF_RESTORETOMAXIMIZED;
-        }
-    }
-    else {
-        wp.showCmd = saved.maximized ? SW_SHOWMAXIMIZED : SW_SHOWNORMAL;
-    }
+    const auto show = PlacementShowFor(nCmdShow, saved.maximized);
+    wp.showCmd = show.show_cmd;
+    wp.flags = show.flags;
 
     SetWindowPlacement(hwnd_, &wp);
     return true;
@@ -788,7 +780,16 @@ LRESULT CALLBACK Win32Window::SearchEditProc(HWND hwnd, UINT msg, WPARAM wParam,
         if (wParam == L'\r') {
             return 0;
         }
+        if (wParam == kCtrlC || wParam == kCtrlX) {
+            self->CopySearchEditSelection(hwnd, wParam == kCtrlX);
+            return 0;
+        }
         break;
+
+    case WM_COPY:
+    case WM_CUT:
+        self->CopySearchEditSelection(hwnd, msg == WM_CUT);
+        return 0;
 
     case WM_KEYDOWN:
     case WM_SYSKEYDOWN: // Alt+←/→
@@ -797,18 +798,23 @@ LRESULT CALLBACK Win32Window::SearchEditProc(HWND hwnd, UINT msg, WPARAM wParam,
     case WM_IME_STARTCOMPOSITION:
         // 開いた後のペインの開閉やスプリッタのドラッグで入力欄は動くので、変換を始めるたびに置き直す。
         self->RepositionSearchEdit();
-        PlaceImeWindowsBelowCaret(hwnd);
+        PlaceImeWindows(hwnd, self->app_->GetSearchImeX());
         // DefSubclassProcに渡すと非表示EDITのデフォルト処理で位置が上書きされるため、ここでreturn
         return 0;
 
-    case WM_IME_COMPOSITION:
-        if (lParam & GCS_COMPSTR) {
-            if (const HIMC himc = ImmGetContext(hwnd)) {
-                self->app_->Dispatch(ImeCompositionAction{ GetImeCompositionString(himc) });
-                ImmReleaseContext(hwnd, himc);
-            }
+    case WM_IME_COMPOSITION: {
+        if (!(lParam & GCS_COMPSTR)) {
+            break;
         }
-        break;
+        if (const HIMC himc = ImmGetContext(hwnd)) {
+            self->app_->Dispatch(ImeCompositionAction{ GetImeCompositionString(himc) });
+            ImmReleaseContext(hwnd, himc);
+        }
+        const LRESULT result = DefSubclassProc(hwnd, msg, wParam, lParam);
+        // 長い変換は欄の中で左へずれるので、描いている変換の左端へ置き直す (EDIT の既定の処理の後に上書きする)。
+        PlaceImeWindows(hwnd, self->app_->GetSearchImeX());
+        return result;
+    }
 
     case WM_IME_ENDCOMPOSITION:
         self->app_->Dispatch(ImeCompositionAction{});
@@ -834,12 +840,29 @@ LRESULT Win32Window::OnSearchEditKeyDown(HWND edit, UINT msg, WPARAM wParam, LPA
 
 void Win32Window::OnSearchEditChanged()
 {
-    const int text_len = GetWindowTextLengthW(search_edit_);
-    SearchTextChangedAction changed{ std::wstring(static_cast<size_t>(text_len), L'\0') };
-    const int copied = GetWindowTextW(search_edit_, changed.text.data(), text_len + 1);
-    changed.text.resize(static_cast<size_t>(copied));
-    app_->Dispatch(std::move(changed));
+    app_->Dispatch(SearchTextChangedAction{ GetEditText(search_edit_) });
     SyncSearchCaretFromEdit();
+}
+
+// EDIT に任せると、ほかのプロセスがクリップボードを開いていたときに黙って失敗するので、本文のコピーと同じく開き直して
+// 書き、書けなければ知らせる。切り取りは書けたときだけ消す。
+void Win32Window::CopySearchEditSelection(HWND edit, bool cut)
+{
+    DWORD start = 0;
+    DWORD end = 0;
+    SendMessageW(edit, EM_GETSEL, reinterpret_cast<WPARAM>(&start), reinterpret_cast<LPARAM>(&end));
+    // 欄に選択が無いときの Ctrl+C は本文のコピーなので、EDIT の文字を読まずに戻る。
+    if (start >= end) {
+        return;
+    }
+    const std::wstring text = GetEditText(edit);
+    if (end > text.size()) {
+        return;
+    }
+    if (app_->CopySearchText(std::wstring_view(text).substr(start, end - start)) && cut) {
+        // EN_CHANGE で検索語と描画用のキャレットが追う。
+        SendMessageW(edit, EM_REPLACESEL, TRUE, reinterpret_cast<LPARAM>(L""));
+    }
 }
 
 // IME のため検索の入力は非表示の EDIT で受ける。EDIT は comctl32 を読み込ませるので、初めて検索するときに作る。

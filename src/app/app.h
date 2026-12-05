@@ -25,7 +25,6 @@
 #include <chrono>
 #include <cstdint>
 #include <memory>
-#include <mutex>
 #include <optional>
 #include <span>
 #include <string>
@@ -175,6 +174,13 @@ public:
         return state_.search.search_state.IsVisible();
     }
     RECT GetSearchEditRect();
+    // 検索欄の IME の窓を置く x。描いている変換の左端 (変換していなければキャレット) を、EDIT のクライアント座標 (px) で。
+    int GetSearchImeX();
+    // 検索欄で選んだ文字列のコピー。載らなければ知らせて false。
+    bool CopySearchText(std::wstring_view text) const
+    {
+        return clipboard_manager_.CopyPlainText(text);
+    }
 
     constexpr float GetDpiScale() const noexcept
     {
@@ -411,6 +417,8 @@ private:
     // 数式か画像を待つ表を組み直した時刻と、その間隔 (InvalidatePendingInline)。
     static constexpr std::chrono::milliseconds kInlineTableRelayoutInterval{ 1000 };
     std::chrono::steady_clock::time_point last_inline_table_relayout_{};
+    // 読み込みを始めた時刻。書き続けられているファイルを追う間隔を、読み直しにかかった時間から決める。
+    std::chrono::steady_clock::time_point load_started_{};
     MermaidRenderer mermaid_renderer_;
     ImageLoader image_loader_;
     // 図と画像の拡大表示の窓。図の結果は mermaid_renderer_ から受け取り、画像は scheduler_ で読む。
@@ -435,12 +443,8 @@ private:
     }
     // 表示中のファイルの読み直し。読み込みを始める・取り消す・結果を取り出すたびに知らせる。
     ReloadScheduler reload_;
-    // 列挙スレッドの結果の受け渡し。スレッドは App より長生きしうるので共有で持たせる。
-    struct FileListingSlot {
-        std::mutex mutex;
-        std::optional<std::pair<uint32_t, std::vector<FileEntry>>> result;
-    };
-    std::shared_ptr<FileListingSlot> file_listing_ = std::make_shared<FileListingSlot>();
+    // ファイル一覧の列挙スレッド。スレッドは App より長生きしうるので共有で持つ (Init で作る)。
+    std::shared_ptr<AsyncFileLister> file_lister_;
 
     AppState state_{ .theme = &theme_service_.GetTheme() };
 

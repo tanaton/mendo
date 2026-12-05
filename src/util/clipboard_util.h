@@ -28,10 +28,28 @@ UniqueGlobalMem AllocGlobalFilled(size_t size, Fill&& fill)
     return mem;
 }
 
+// try_open が成功するまで、interval_ms おきに attempts 回まで試す。
+template <class TryOpen, class Wait>
+bool RetryOpen(TryOpen&& try_open, Wait&& wait, int attempts, DWORD interval_ms)
+{
+    for (int i = 1;; ++i) {
+        if (try_open()) {
+            return true;
+        }
+        if (i >= attempts) {
+            return false;
+        }
+        wait(interval_ms);
+    }
+}
+
 class ClipboardSession {
 public:
+    // ほかのプロセス (クリップボードの履歴・リモートデスクトップなど) が一瞬開いていると OpenClipboard は失敗するので、
+    // 10ms おきに 5 回まで開き直す。押したその場で終わるコピーなので、UI を止めるのは開けなかったときの 4 回の Sleep
+    // (タイマーの分解能に切り上がる) だけで済ませる。
     explicit ClipboardSession(HWND hwnd) noexcept
-        : open_(::OpenClipboard(hwnd) != FALSE)
+        : open_(RetryOpen([hwnd] { return ::OpenClipboard(hwnd) != FALSE; }, [](DWORD ms) static { ::Sleep(ms); }, 5, 10))
     {
         if (open_) {
             ::EmptyClipboard();
@@ -202,20 +220,25 @@ inline bool WriteClipboardDiagram(HWND hwnd, UniqueGlobalMem dib, std::string_vi
 }
 
 // plain_text_utf8: 書式付きに対応していないアプリ向けのフォールバック (UTF-8)。
-inline void WriteClipboardHtml(HWND hwnd, std::string_view fragment_utf8, std::string_view plain_text_utf8) noexcept
+// 戻り値: 何も載せられなければ false (載せる物が無いときは true)。
+inline bool WriteClipboardHtml(HWND hwnd, std::string_view fragment_utf8, std::string_view plain_text_utf8) noexcept
 {
+    if (fragment_utf8.empty() && plain_text_utf8.empty()) {
+        return true;
+    }
     // EmptyClipboard で既存内容を破壊しないよう、ペイロードを揃えてからセッションを開く。
     UniqueGlobalMem html = fragment_utf8.empty() ? UniqueGlobalMem{} : BuildGlobalCfHtml(fragment_utf8);
     UniqueGlobalMem plain = BuildGlobalWideFromUtf8(plain_text_utf8);
     if (!html && !plain) {
-        return;
+        return false;
     }
     ClipboardSession session(hwnd);
     if (!session) {
-        return;
+        return false;
     }
 
     static const UINT cf_html = RegisterClipboardFormatW(L"HTML Format");
-    CommitClipboardGlobal(cf_html, std::move(html));
-    CommitClipboardGlobal(CF_UNICODETEXT, std::move(plain));
+    const bool html_committed = CommitClipboardGlobal(cf_html, std::move(html));
+    const bool plain_committed = CommitClipboardGlobal(CF_UNICODETEXT, std::move(plain));
+    return html_committed || plain_committed;
 }

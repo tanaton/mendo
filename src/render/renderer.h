@@ -9,6 +9,7 @@
 #include <dwrite.h>
 #include <windows.h>
 #include <wrl/client.h>
+#include <algorithm>
 #include <memory>
 #include <string_view>
 #include <variant>
@@ -187,9 +188,17 @@ public:
         device_.MarkFrameAcquired();
     }
 
+    // local_x は欄の文字の領域の左端から。見えている位置で選べるよう、最後に描いたずらし量を足す。
     int HitTestSearchInput(std::wstring_view query, float local_x, float max_width)
     {
-        return ::HitTestSearchInput(text_layouts_, fmt_.search_input.Get(), query, local_x, max_width);
+        return ::HitTestSearchInput(text_layouts_, fmt_.search_input.Get(), query, local_x + search_scroll_x_, max_width);
+    }
+    // 欄の文字の領域の左端から、描いている IME の変換の左端 (変換していなければキャレット) まで。次の描画と同じ
+    // ずらし量で求める。長い変換で左端が欄の外へずれたら、欄の左端にする。
+    float SearchImeX(const SearchBarRenderState& sb, float max_width)
+    {
+        const auto input = ::MeasureSearchInput(text_layouts_, fmt_.search_input.Get(), sb, max_width, search_scroll_x_);
+        return std::max(0.0f, input.composition_x - input.scroll_x);
     }
 
     // タイトルバーとサイドペインの描画コマンドを組み立てる。デバイスに依存しないので、
@@ -286,6 +295,8 @@ private:
     DrawCommandList frame_cmds_;
     // frame_cmds_ が指すジェスチャーの軌跡。次のフレームまで持つ。
     Microsoft::WRL::ComPtr<ID2D1PathGeometry> gesture_trail_;
+    // 最後に描いた検索欄の文字列のずらし量 (SearchInputMetrics::scroll_x)。次の描画とクリック位置の換算に使う。
+    float search_scroll_x_ = 0.0f;
 
     // デバイスに依存しない PBGRA 変換済みのアイコン。デバイスロスト後もここから作り直す。
     Microsoft::WRL::ComPtr<IWICBitmap> app_icon_wic_;

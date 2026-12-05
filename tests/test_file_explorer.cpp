@@ -2,6 +2,11 @@
 #include <string>
 #include <string_view>
 #include <vector>
+#include <chrono>
+#include <condition_variable>
+#include <memory>
+#include <mutex>
+#include <utility>
 #include "file_explorer.h"
 #include "test_helpers.h"
 #include <algorithm>
@@ -228,4 +233,102 @@ TEST_F(FileExplorerTest, SetDirectoryThenSetDirectoryAgainSwitches)
     explorer_.SetDirectory(other_dir.wstring());
     EXPECT_EQ(std::wstring_view{ explorer_.GetDirectory() }, other_dir.wstring());
     EXPECT_EQ(ListedNames(), (std::vector<std::wstring>{ L"other.md" }));
+}
+
+// ---- AsyncFileLister ----
+
+namespace {
+
+// 列挙を "blocked" のフォルダで止め、呼ばれた順と結果の通知を記録する。スレッドがテストより長生きしても触れるよう共有で持つ。
+struct ListerProbe {
+    std::mutex mutex;
+    std::condition_variable cv;
+    std::vector<std::wstring> calls;
+    int wakes = 0;
+    bool released = false;
+
+    // pred が成り立つまで待つ。成り立たないまま時間切れなら false。
+    template <class Pred>
+    bool WaitFor(Pred pred)
+    {
+        std::unique_lock lock(mutex);
+        return cv.wait_for(lock, std::chrono::seconds(10), pred);
+    }
+    void Release()
+    {
+        const std::lock_guard lock(mutex);
+        released = true;
+        cv.notify_all();
+    }
+};
+
+std::shared_ptr<AsyncFileLister> MakeLister(const std::shared_ptr<ListerProbe>& probe)
+{
+    auto wake = [probe] {
+        const std::lock_guard lock(probe->mutex);
+        ++probe->wakes;
+        probe->cv.notify_all();
+    };
+    auto list = [probe](std::wstring_view dir) {
+        std::unique_lock lock(probe->mutex);
+        probe->calls.emplace_back(dir);
+        probe->cv.notify_all();
+        if (dir == L"blocked") {
+            probe->cv.wait(lock, [&] { return probe->released; });
+        }
+        return std::vector<FileEntry>{ FileEntry{ .full_path = std::wstring(dir) } };
+    };
+    return std::make_shared<AsyncFileLister>(std::move(wake), std::move(list));
+}
+
+} // namespace
+
+// 同じフォルダの列挙が止まっている間に更新を繰り返しても、スレッドを増やさず、終わってから最新の要求で 1 回だけ列挙し直す。
+TEST(AsyncFileListerTest, CoalescesRequestsForRunningDirectory)
+{
+    const auto probe = std::make_shared<ListerProbe>();
+    const auto lister = MakeLister(probe);
+    lister->Request(L"blocked", 1);
+    ASSERT_TRUE(probe->WaitFor([&] { return probe->calls.size() == 1; }));
+    // 大文字小文字だけ違うパスも同じフォルダ。
+    lister->Request(L"BLOCKED", 2);
+    lister->Request(L"blocked", 3);
+
+    probe->Release();
+    ASSERT_TRUE(probe->WaitFor([&] { return probe->wakes == 1; }));
+    const auto result = lister->Take();
+    ASSERT_TRUE(result.has_value());
+    EXPECT_EQ(result->first, 3u) << "止まっていた間の古い結果は出さない";
+    const std::lock_guard lock(probe->mutex);
+    EXPECT_EQ(probe->calls, (std::vector<std::wstring>{ L"blocked", L"blocked" }));
+}
+
+// ほかのフォルダは止まった列挙を待たずに列挙する。終わったフォルダはまた頼めば列挙し直す。
+TEST(AsyncFileListerTest, OtherDirectoryDoesNotWaitForStalledListing)
+{
+    const auto probe = std::make_shared<ListerProbe>();
+    const auto lister = MakeLister(probe);
+    lister->Request(L"blocked", 1);
+    ASSERT_TRUE(probe->WaitFor([&] { return probe->calls.size() == 1; }));
+
+    lister->Request(L"local", 2);
+    ASSERT_TRUE(probe->WaitFor([&] { return probe->wakes == 1; }));
+    auto result = lister->Take();
+    ASSERT_TRUE(result.has_value());
+    EXPECT_EQ(result->first, 2u);
+    ASSERT_EQ(result->second.size(), 1u);
+    EXPECT_EQ(result->second[0].full_path, L"local");
+
+    lister->Request(L"local", 3);
+    ASSERT_TRUE(probe->WaitFor([&] { return probe->wakes == 2; }));
+    result = lister->Take();
+    ASSERT_TRUE(result.has_value());
+    EXPECT_EQ(result->first, 3u);
+
+    // 止まっていた列挙は、新しい結果を取り出した後に終われば出す (古い要求なので FileExplorer::ApplyListing が捨てる)。
+    probe->Release();
+    ASSERT_TRUE(probe->WaitFor([&] { return probe->wakes == 3; }));
+    result = lister->Take();
+    ASSERT_TRUE(result.has_value());
+    EXPECT_EQ(result->first, 1u);
 }

@@ -173,6 +173,24 @@ TEST_F(AsyncLoadCoordinatorTest, ReloadWhileFileStillGrowingSkipsParse)
     EXPECT_TRUE(result.doc.IsEmpty());
 }
 
+// 書き続けられているファイル (accept_growing) は、伸びていても読めたところまでで差し替える。
+TEST_F(AsyncLoadCoordinatorTest, ReloadAcceptingGrowthReplacesWithReadPart)
+{
+    const auto tmp = WriteTempFile(L"aload_reload_follow", std::string(256, 'x'));
+    std::shared_ptr<const DocumentData> base = Document::FromMarkdown(std::string("# Title\n\nbody\n"), L"old.md").ShareData();
+    AsyncLoadCoordinator c(scheduler_, [](const std::wstring&, const std::stop_token&) static -> std::expected<LoadedFileDoc, FileLoadError> {
+        return LoadedFileDoc{ std::string("# Title\n\nchanged\n"), 17 };
+    });
+    c.Start(tmp.native(), GetLightTheme(), 0.0f, ReloadBase{ .data = base, .accept_growing = true });
+    const auto outcome = WaitForOutcome(scheduler_, c);
+    ASSERT_TRUE(outcome.has_value());
+    ASSERT_TRUE(outcome->has_value());
+    const auto& result = **outcome;
+    ASSERT_TRUE(result.reload.has_value());
+    EXPECT_EQ(result.reload->decision.op, ReloadOp::Replace);
+    EXPECT_EQ(result.doc.GetRawText(), "# Title\n\nchanged\n");
+}
+
 // 表示中のファイルが共有を許さずに開かれていれば、失敗にせず読み直させる。表示中でないファイルは失敗として返す。
 TEST_F(AsyncLoadCoordinatorTest, LockedFileIsRetriedOnlyForReload)
 {
@@ -221,7 +239,7 @@ TEST_F(AsyncLoadCoordinatorTest, ReopeningShownFileIsJudgedOnWorker)
     for (const bool accept : { false, true }) {
         SCOPED_TRACE(accept ? "accept" : "defer");
         AsyncLoadCoordinator c{ scheduler_ };
-        c.Start(tmp.native(), GetLightTheme(), 0.0f, ReloadBaseFor(current, tmp.native(), accept));
+        c.Start(tmp.native(), GetLightTheme(), 0.0f, ReloadBaseFor(current, tmp.native(), accept, false));
         const auto outcome = WaitForOutcome(scheduler_, c);
         ASSERT_EQ(PlanParseComplete(outcome, current), accept ? ParseCompleteStep::ApplyReload : ParseCompleteStep::DeferPrefixShrink);
         const auto& decision = (*outcome)->reload->decision;
@@ -237,7 +255,7 @@ TEST_F(AsyncLoadCoordinatorTest, ReopeningShownFileIsJudgedOnWorker)
     // 別のファイルはリロードとして扱わない。
     const auto other = WriteTempFile(L"aload_reopen_other", "# Title\n");
     AsyncLoadCoordinator c{ scheduler_ };
-    c.Start(other.native(), GetLightTheme(), 0.0f, ReloadBaseFor(current, other.native(), false));
+    c.Start(other.native(), GetLightTheme(), 0.0f, ReloadBaseFor(current, other.native(), false, false));
     EXPECT_EQ(PlanParseComplete(WaitForOutcome(scheduler_, c), current), ParseCompleteStep::ReplaceWithResult);
 }
 

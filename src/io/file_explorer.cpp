@@ -3,6 +3,7 @@
 #include "win_handle.h"
 #include <algorithm>
 #include <filesystem>
+#include <thread>
 
 namespace {
 bool IsDirectory(const WIN32_FIND_DATAW& fd) noexcept
@@ -130,4 +131,51 @@ void FileExplorer::ApplyCurrentFile()
     for (auto& entry : entries_) {
         entry.is_current = !entry.is_directory && path_util::iequal(entry.full_path, current_file_);
     }
+}
+
+void AsyncFileLister::Request(std::wstring dir, uint32_t request)
+{
+    {
+        const std::lock_guard lock(mutex_);
+        if (const auto it = FindRunning(dir); it != running_.end()) {
+            it->again = request;
+            return;
+        }
+        running_.push_back({ dir });
+    }
+    // 共有 scheduler の画像デコード待ちの後ろに並ばないよう専用スレッドにする。
+    std::thread(&AsyncFileLister::Run, shared_from_this(), std::move(dir), request).detach();
+}
+
+std::vector<AsyncFileLister::Running>::iterator AsyncFileLister::FindRunning(std::wstring_view dir)
+{
+    return std::ranges::find_if(running_, [dir](const Running& r) { return path_util::iequal(r.dir, dir); });
+}
+
+void AsyncFileLister::Run(std::wstring dir, uint32_t request)
+{
+    for (;;) {
+        auto entries = list_(dir);
+        std::unique_lock lock(mutex_);
+        const auto it = FindRunning(dir);
+        if (it->again) {
+            // 列挙している間に頼み直された。この結果は古いので出さずに列挙し直す。
+            request = *std::exchange(it->again, std::nullopt);
+            continue;
+        }
+        running_.erase(it);
+        if (result_ && result_->first >= request) {
+            return;
+        }
+        result_.emplace(request, std::move(entries));
+        lock.unlock();
+        wake_();
+        return;
+    }
+}
+
+std::optional<AsyncFileLister::Result> AsyncFileLister::Take()
+{
+    const std::lock_guard lock(mutex_);
+    return std::exchange(result_, std::nullopt);
 }

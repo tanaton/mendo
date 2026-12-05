@@ -59,7 +59,7 @@ constexpr std::wstring_view i18n::Strings::* kStringFields[] = {
     &i18n::Strings::toast_image_saved,
     &i18n::Strings::toast_image_save_failed,
     &i18n::Strings::toast_diagram_copied,
-    &i18n::Strings::toast_diagram_copy_failed,
+    &i18n::Strings::toast_copy_failed,
     &i18n::Strings::toast_diagram_view_failed,
     &i18n::Strings::toast_image_view_failed,
     &i18n::Strings::loading,

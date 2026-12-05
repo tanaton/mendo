@@ -4,6 +4,7 @@
 #include <cstdint>
 #include <string>
 #include <string_view>
+#include <vector>
 
 namespace {
 
@@ -100,4 +101,31 @@ TEST(BuildGlobalCfHtml, MatchesBuildCfHtmlPayload)
     const auto mem = BuildGlobalCfHtml(fragment);
     ASSERT_TRUE(mem);
     EXPECT_EQ(ReadGlobal<char>(mem), BuildCfHtmlPayload(fragment));
+}
+
+// ほかのプロセスが一瞬開いているだけなら、間を空けて開き直す。開けないまま上限に達したら諦める (待つのは試す間だけ)。
+TEST(RetryOpen, RetriesWithIntervalUntilLimit)
+{
+    struct Case {
+        const char* name;
+        int succeed_on; // この回で開ける。0 なら開けない
+        bool opened;
+        int tries;
+        int waits;
+    };
+    constexpr Case kCases[] = {
+        { "FirstTry",   1, true,  1, 0 },
+        { "ThirdTry",   3, true,  3, 2 },
+        { "LastTry",    5, true,  5, 4 },
+        { "NeverOpens", 0, false, 5, 4 },
+    };
+    for (const auto& c : kCases) {
+        SCOPED_TRACE(c.name);
+        int tries = 0;
+        std::vector<DWORD> waits;
+        const bool opened = RetryOpen([&] { return ++tries == c.succeed_on; }, [&](DWORD ms) { waits.push_back(ms); }, 5, 10);
+        EXPECT_EQ(opened, c.opened);
+        EXPECT_EQ(tries, c.tries);
+        EXPECT_EQ(waits, std::vector<DWORD>(static_cast<size_t>(c.waits), 10));
+    }
 }

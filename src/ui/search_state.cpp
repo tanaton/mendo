@@ -55,7 +55,7 @@ bool SearchState::ContinueSearch(std::span<const Node> nodes, std::chrono::stead
     const size_t end = narrowing_ ? candidate_nodes_.size() : nodes.size();
     size_t scanned_bytes = 0;
     size_t scanned_nodes = 0;
-    while (next_node_ < end && pending_.size() < MAX_MATCHES) {
+    while (next_node_ < end && pending_.size() < kCollectLimit) {
         const int i = narrowing_ ? candidate_nodes_[next_node_++] : static_cast<int>(next_node_++);
         const auto& node = nodes[i];
         if (node.has_table()) {
@@ -78,16 +78,20 @@ bool SearchState::ContinueSearch(std::span<const Node> nodes, std::chrono::stead
             }
         }
     }
-    const bool truncated = pending_.size() >= MAX_MATCHES;
+    const bool truncated = pending_.size() > MAX_MATCHES;
     searching_ = next_node_ < end && !truncated;
     if (searching_) {
         return false;
+    }
+    if (truncated) {
+        pending_.resize(MAX_MATCHES);
     }
     matches_.swap(pending_);
     pending_.clear();
     current_match_ = -1;
     std::swap(matched_, active_);
     completed_ = !truncated;
+    truncated_ = truncated;
     has_result_ = true;
     return true;
 }
@@ -166,7 +170,7 @@ size_t SearchState::FindTextMatches(const Node& node, std::string_view next, siz
     ClusterBoundsCheck on_bounds{ node, node.runs(), query };
     size_t pos = from;
     size_t found;
-    while (pending_.size() < MAX_MATCHES && (found = ascii_util::Find(text, query, pos, fold)) != ascii_util::npos) {
+    while (pending_.size() < kCollectLimit && (found = ascii_util::Find(text, query, pos, fold)) != ascii_util::npos) {
         const auto w = cursor.WideRange(static_cast<uint32_t>(found), query_len);
         pos = found + query_len;
         pending_.emplace_back(SearchMatch{
@@ -178,7 +182,7 @@ size_t SearchState::FindTextMatches(const Node& node, std::string_view next, siz
     }
     // 継ぎ目をまたぐのは text の末尾 query_len - 1 バイトから始まるマッチだけなので、その前後だけをつないで探す。
     // どれも継ぎ目を含んで重なるので、拾うのは最初の 1 つだけ。
-    if (next.empty() || query_len < 2 || pending_.size() >= MAX_MATCHES) {
+    if (next.empty() || query_len < 2 || pending_.size() >= kCollectLimit) {
         return 0;
     }
     const size_t tail_begin = std::max(pos, text.size() - std::min<size_t>(text.size(), query_len - 1));
@@ -221,7 +225,7 @@ void SearchState::FindTableMatches(const Node& node, std::string_view query, boo
     // セルの区切り ('\t' / '\n') も ASCII なので、直後のバイトは concat_text で見てよい。
     ClusterBoundsCheck on_bounds{ node, tbl.all_runs, query };
     size_t pos = 0;
-    while (pending_.size() < MAX_MATCHES && (pos = ascii_util::Find(concat, query, pos, fold)) != ascii_util::npos) {
+    while (pending_.size() < kCollectLimit && (pos = ascii_util::Find(concat, query, pos, fold)) != ascii_util::npos) {
         const size_t cell = tbl.CellIndexAt(static_cast<uint32_t>(pos));
         if (cell >= cell_limit) {
             break;
@@ -301,5 +305,12 @@ void SearchState::SetCurrentMatchNear(double scroll_y, const LayoutCache& cache)
     const auto it = std::ranges::find_if_not(boundary, matches_.end(), [&](const SearchMatch& m) noexcept {
         return match_y(m) < scroll_y;
     });
-    current_match_ = (it != matches_.end()) ? static_cast<int>(it - matches_.begin()) : 0;
+    if (it != matches_.end()) {
+        current_match_ = static_cast<int>(it - matches_.begin());
+    }
+    else {
+        // 見ている位置より下に無ければ先頭へ回る。打ち切ったときは下のマッチを集めていないだけなので、
+        // 先頭へ飛ばさずに集めた中でいちばん近い最後のマッチにする。
+        current_match_ = truncated_ ? static_cast<int>(matches_.size()) - 1 : 0;
+    }
 }

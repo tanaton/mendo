@@ -106,6 +106,10 @@ TEST(SanitizeErrorMessage, CollapsesTrimsAndTruncates)
         { L"abcde"sv, 5, L"abcde"sv },
         // max_len 到達後の残りが空白のみなら実質切り詰め無しで省略記号を付けない
         { L"abcde \n\t "sv, 5, L"abcde"sv },
+        // 切る位置がサロゲートペアの後半なら、前半だけを残さずペアごと省く (U+1F600)
+        { L"abc\xD83D\xDE00xyz"sv, 5, L"abc…"sv },
+        { L"abcd\xD83D\xDE00xyz"sv, 5, L"abcd…"sv },
+        { L"ab\xD83D\xDE00xyz"sv, 5, L"ab\xD83D\xDE00…"sv },
     };
     for (const auto& c : kCases) {
         SCOPED_TRACE(::testing::PrintToString(std::wstring{ c.msg }) + " max_len=" + std::to_string(c.max_len));
