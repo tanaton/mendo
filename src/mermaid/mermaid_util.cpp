@@ -1,5 +1,6 @@
 #include "mermaid_util.h"
 #include "document_types.h"
+#include "utf8_codec.h"
 #include "utility.h"
 #include <algorithm>
 #include <cmath>
@@ -159,7 +160,9 @@ std::wstring mermaid_util::SanitizeErrorMessage(std::wstring_view msg, size_t ma
         result.pop_back();
     }
     if (truncated && !result.empty()) {
-        result.back() = L'…';
+        // サロゲートペアの後半だけを置き換えると前半が孤立して豆腐になるので、ペアごと省く。
+        result.resize(utf8_codec::SnapToCpStart(result, static_cast<uint32_t>(result.size() - 1)));
+        result += L'…';
     }
     return result;
 }
