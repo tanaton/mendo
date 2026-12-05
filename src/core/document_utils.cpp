@@ -130,21 +130,6 @@ const TextRun* RunContaining(std::span<const TextRun> runs, uint32_t pos) noexce
     return pos < run.start + run.length ? &run : nullptr;
 }
 
-// heading の文字を画像の範囲で区切り、画像でない部分を順に append へ渡す。
-template <class Append>
-void ForEachTextOutsideImages(const Node& heading, Append&& append)
-{
-    const std::string_view text = heading.GetText();
-    uint32_t pos = 0;
-    for (const auto& r : heading.runs()) {
-        if (r.image()) {
-            append(text.substr(pos, r.start - pos));
-            pos = r.start + r.length;
-        }
-    }
-    append(text.substr(pos));
-}
-
 } // namespace
 
 std::string_view TextWithoutImages(const Node& heading, std::string& scratch)
@@ -153,7 +138,7 @@ std::string_view TextWithoutImages(const Node& heading, std::string& scratch)
         return heading.GetText();
     }
     scratch.clear();
-    ForEachTextOutsideImages(heading, [&](std::string_view part) { scratch.append(part); });
+    ForEachTextOutsideImages(heading.GetText(), heading.runs(), [&](std::string_view part) { scratch.append(part); });
     return scratch;
 }
 
@@ -163,7 +148,7 @@ std::string_view TocHeadingText(const Node& heading, std::string& scratch)
         return heading.GetText();
     }
     scratch.clear();
-    ForEachTextOutsideImages(heading, [&](std::string_view part) {
+    ForEachTextOutsideImages(heading.GetText(), heading.runs(), [&](std::string_view part) {
         if (scratch.empty() || scratch.back() == ' ') {
             part.remove_prefix(std::min(part.find_first_not_of(' '), part.size()));
         }

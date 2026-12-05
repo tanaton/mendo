@@ -79,6 +79,20 @@ struct ImageHit {
 };
 [[nodiscard]] std::optional<ImageHit> FindImageHitAtPosition(const Node& node, uint32_t text_pos);
 
+// text を runs の画像の範囲で区切り、画像でない部分を順に append へ渡す。
+template <class Append>
+void ForEachTextOutsideImages(std::string_view text, std::span<const TextRun> runs, Append&& append)
+{
+    uint32_t pos = 0;
+    for (const auto& r : runs) {
+        if (r.image()) {
+            append(text.substr(pos, r.start - pos));
+            pos = r.start + r.length;
+        }
+    }
+    append(text.substr(pos));
+}
+
 // 見出しの文字から画像 (alt) を除いたもの。GitHub はアンカーも目次も見出しの文字 (textContent) から作り、alt は属性なので入らない。
 // 画像が無ければ GetText() をそのまま返し、あれば scratch に組んで返す。アンカーは除いた跡の空白もそのまま使う (GitHub と同じ)。
 std::string_view TextWithoutImages(const Node& heading, std::string& scratch);

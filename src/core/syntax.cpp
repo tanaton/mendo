@@ -450,12 +450,8 @@ inline constexpr CharSet kTokenStartSet{ [](char c) static noexcept {
 template <LexerConfig Cfg>
 inline constexpr CharSet kPlainChars{ [](char c) static noexcept { return !IsIdentChar(c) && c != '.' && !kTokenStartSet<Cfg>.contains(c); } };
 
-// シェルの単語を区切る文字 (空白とメタ文字) か。
-constexpr bool IsShellWordBoundary(char c) noexcept
-{
-    static constexpr CharSet kBoundaries{ " \t\n;&|()<>" };
-    return kBoundaries.contains(c);
-}
+// シェルの単語を区切る文字 (空白とメタ文字)。
+constexpr CharSet kShellWordBoundaries{ " \t\n;&|()<>" };
 
 // MATLAB で、直後の ' を転置の演算子にする値の終わりの文字。.' の . も含む。
 inline constexpr CharSet kTransposeOperandEnds{ [](char c) static noexcept { return IsIdentChar(c) || std::string_view{ ")]}.'\"" }.contains(c); } };
@@ -565,7 +561,7 @@ void TokenizeRange(
         }
 
         if constexpr (Cfg.hash_comment) {
-            if (c == '#' && (!Cfg.hash_comment_word_start || i == 0 || IsShellWordBoundary(text[i - 1])) &&
+            if (c == '#' && (!Cfg.hash_comment_word_start || i == 0 || kShellWordBoundaries.contains(text[i - 1])) &&
                 (!Cfg.hash_attribute_bracket || i + 1 >= text.size() || text[i + 1] != '[')) {
                 emit_until(SkipToEol(text, i), SyntaxTokenType::Comment);
                 continue;
@@ -708,14 +704,11 @@ void TokenizeRange(
                 }
             }
 
-            const auto in_table = [word](kw::KeywordTable table) {
-                return Cfg.case_insensitive ? table.contains_ignore_case(word) : table.contains(word);
-            };
             SyntaxTokenType tt = SyntaxTokenType::Plain;
-            if (in_table(keywords)) {
+            if (keywords.contains(word, Cfg.case_insensitive)) {
                 tt = SyntaxTokenType::Keyword;
             }
-            else if (in_table(types)) {
+            else if (types.contains(word, Cfg.case_insensitive)) {
                 tt = SyntaxTokenType::Type;
             }
             else if (IsFollowedByParen(text, i)) {
@@ -881,6 +874,22 @@ void NoteLineInterior(SyntaxStateTrace* trace, std::string_view text, size_t beg
     }
 }
 
+// trace が pos の状態を求めていれば残す。
+void NoteState(SyntaxStateTrace* trace, size_t pos, SyntaxLexState state)
+{
+    if (trace && trace->Wants(pos)) {
+        trace->Set(pos, state);
+    }
+}
+
+// テキストの終わりや lexer の区切りのように、求めた位置かどうかを問わず残す状態。
+void NoteStop(SyntaxStateTrace* trace, size_t pos, SyntaxLexState state)
+{
+    if (trace) {
+        trace->Set(pos, state);
+    }
+}
+
 // 値全体が数値リテラル（符号・基数接頭辞・小数・指数・'_' 区切り・inf / nan）か。
 constexpr bool IsNumberWord(std::string_view w) noexcept
 {
@@ -1003,9 +1012,7 @@ void TokenizeDiff(std::string_view text, size_t begin, SyntaxLexState state, std
     }
     while (pos < text.size()) {
         const SyntaxLexState head = packed();
-        if (trace && trace->Wants(pos)) {
-            trace->Set(pos, head);
-        }
+        NoteState(trace, pos, head);
         const size_t eol = SkipToEol(text, pos);
         const auto line = text.substr(pos, eol - pos);
         auto type = DiffLineType(line);
@@ -1023,9 +1030,7 @@ void TokenizeDiff(std::string_view text, size_t begin, SyntaxLexState state, std
         NoteLineInterior(trace, text, pos, eol, head, packed() | kMidLine);
         pos = eol + 1;
     }
-    if (trace) {
-        trace->Set(text.size(), packed());
-    }
+    NoteStop(trace, text.size(), packed());
 }
 
 // ---------- YAML ----------
@@ -1111,9 +1116,7 @@ bool ScanYamlValue(std::string_view text, size_t i, size_t eol, std::vector<Synt
     int flow_depth = at.flow_depth;
     for (bool first = at.first;; first = false) {
         i = SkipBlanks(text, i, eol);
-        if (trace && trace->Wants(i)) {
-            trace->Set(i, YamlValueResume{ first, flow_depth, at.indent }.State());
-        }
+        NoteState(trace, i, YamlValueResume{ first, flow_depth, at.indent }.State());
         if (i >= eol) {
             return false;
         }
@@ -1174,9 +1177,7 @@ bool ScanYamlValue(std::string_view text, size_t i, size_t eol, std::vector<Synt
 size_t ScanYamlBlockScalar(std::string_view text, size_t pos, size_t parent_indent, std::vector<SyntaxToken>& tokens, SyntaxStateTrace* trace)
 {
     while (pos < text.size()) {
-        if (trace && trace->Wants(pos)) {
-            trace->Set(pos, YamlBlockScalarState(parent_indent));
-        }
+        NoteState(trace, pos, YamlBlockScalarState(parent_indent));
         const size_t eol = SkipToEol(text, pos);
         const size_t first = SkipBlanks(text, pos, eol);
         const size_t end = TrimEnd(text, first, eol);
@@ -1224,9 +1225,7 @@ void TokenizeYaml(std::string_view text, size_t begin, SyntaxLexState state, std
         scan_block_scalar(state - 1);
     }
     while (pos < text.size()) {
-        if (trace && trace->Wants(pos)) {
-            trace->Set(pos, 0);
-        }
+        NoteState(trace, pos, 0);
         tail = 0;
         const size_t eol = SkipToEol(text, pos);
         const auto line = text.substr(pos, eol - pos);
@@ -1255,9 +1254,7 @@ void TokenizeYaml(std::string_view text, size_t begin, SyntaxLexState state, std
         }
         end_line(eol, 0, ScanYamlValue(until_eol, i, eol, tokens, { .indent = indent }, trace), indent);
     }
-    if (trace) {
-        trace->Set(text.size(), tail);
-    }
+    NoteStop(trace, text.size(), tail);
 }
 
 // ---------- TOML ----------
@@ -1431,9 +1428,7 @@ void TokenizeToml(std::string_view text, size_t begin, SyntaxLexState state, std
             }
             i = EmitRange(tokens, i, e, ClassifyScalar(text.substr(i, e - i)));
         }
-        if (trace) {
-            trace->Set(i, PackDepth(depth, inline_tables) | (expect_key ? 0 : kTomlNoKey) | (line_start ? 0 : kTomlMidLine));
-        }
+        NoteStop(trace, i, PackDepth(depth, inline_tables) | (expect_key ? 0 : kTomlNoKey) | (line_start ? 0 : kTomlMidLine));
         if (i >= n) {
             break;
         }
@@ -1480,9 +1475,7 @@ void TokenizeIni(std::string_view text, size_t begin, SyntaxLexState state, std:
         pos = eol + 1;
     }
     for (size_t eol = 0; pos < text.size(); pos = eol + 1) {
-        if (trace && trace->Wants(pos)) {
-            trace->Set(pos, 0);
-        }
+        NoteState(trace, pos, 0);
         eol = SkipToEol(text, pos);
         const size_t i = SkipBlanks(text, pos, eol);
         const size_t end = TrimEnd(text, i, eol);
@@ -1511,9 +1504,7 @@ void TokenizeIni(std::string_view text, size_t begin, SyntaxLexState state, std:
         EmitRange(tokens, i, TrimEnd(text, i, sep), SyntaxTokenType::Type);
         note_line(pos, eol, 0, sep + 1, scan_value(sep + 1, end) + 1);
     }
-    if (trace) {
-        trace->Set(text.size(), 0);
-    }
+    NoteStop(trace, text.size(), 0);
 }
 
 // ---------- CSS / SCSS ----------
@@ -1723,9 +1714,7 @@ void TokenizeCssRange(std::string_view text, size_t begin, SyntaxLexState state,
                 break;
             }
         }
-        if (trace) {
-            trace->Set(i, packed(depth, stmt_start, mode));
-        }
+        NoteStop(trace, i, packed(depth, stmt_start, mode));
         if (i >= n) {
             break;
         }
@@ -1964,9 +1953,7 @@ void TokenizeDockerfile(std::string_view text, size_t begin, SyntaxLexState stat
         pos = end + 1;
     }
     while (pos < text.size()) {
-        if (trace && trace->Wants(pos)) {
-            trace->Set(pos, 0);
-        }
+        NoteState(trace, pos, 0);
         const size_t i = SkipBlanks(text, pos, text.size());
         if (i < text.size() && text[i] == '#') {
             const size_t eol = SkipToEol(text, i);
@@ -1978,7 +1965,7 @@ void TokenizeDockerfile(std::string_view text, size_t begin, SyntaxLexState stat
         const size_t j = SkipWhile(text, i, end, IsIdentChar);
         const auto word = text.substr(i, j - i);
         size_t rest = i;
-        if (kw::DOCKER_KEYWORDS.contains_ignore_case(word)) {
+        if (kw::DOCKER_KEYWORDS.contains(word, /*ignore_case*/ true)) {
             rest = EmitRange(tokens, i, j, SyntaxTokenType::Keyword);
             // FROM image AS stage の AS
             if (ascii_util::iequal(word, "from")) {
@@ -1997,9 +1984,7 @@ void TokenizeDockerfile(std::string_view text, size_t begin, SyntaxLexState stat
         NoteLineInterior(trace, text, pos, end, 0, kShellRest);
         pos = end + 1;
     }
-    if (trace) {
-        trace->Set(text.size(), 0);
-    }
+    NoteStop(trace, text.size(), 0);
 }
 
 // ---------- Makefile ----------
@@ -2028,54 +2013,43 @@ constexpr size_t ScanMakeVarRef(std::string_view text, size_t pos, size_t end) n
     return u > ' ' && u < 0x80 ? pos + 2 : pos + 1;
 }
 
-// [begin, end) の変数参照を Type、'#' 以降を Comment、残りを type として出す。
-void TokenizeMakeText(std::string_view text, size_t begin, size_t end, SyntaxTokenType type, std::vector<SyntaxToken>& tokens)
-{
-    size_t seg = begin;
-    size_t i = begin;
-    while (i < end) {
-        const char c = text[i];
-        if (c == '#') {
-            EmitRange(tokens, seg, TrimEnd(text, seg, i), type);
-            EmitRange(tokens, i, end, SyntaxTokenType::Comment);
-            return;
-        }
-        if (c == '$') {
-            if (i + 1 < end && text[i + 1] == '$') {
-                i += 2;
-                continue;
-            }
-            const size_t e = ScanMakeVarRef(text, i, end);
-            if (e > i + 1) {
-                EmitRange(tokens, seg, TrimEnd(text, seg, i), type);
-                seg = EmitRange(tokens, i, e, SyntaxTokenType::Type);
-            }
-            i = e;
-            continue;
-        }
-        i++;
-    }
-    EmitRange(tokens, seg, TrimEnd(text, seg, end), type);
-}
-
-// レシピ行はシェルとして色付けし、make の変数参照だけを Type で上書きする。
-void TokenizeMakeRecipe(std::string_view text, size_t begin, size_t end, std::vector<SyntaxToken>& tokens)
+// [begin, end) の変数参照 ($$ は除く) を Type で出し、参照の間は gap(from, to) に任せる。kComment なら '#' 以降はコメント。
+template <bool kComment, class Gap>
+void TokenizeMakeRefs(std::string_view text, size_t begin, size_t end, std::vector<SyntaxToken>& tokens, Gap gap)
 {
     size_t seg = begin;
     const auto line = text.substr(0, end);
-    for (size_t i = line.find('$', begin); i != npos; i = line.find('$', i)) {
+    const auto next = [line](size_t from) { return kComment ? line.find_first_of("$#", from) : line.find('$', from); };
+    for (size_t i = next(begin); i != npos; i = next(i)) {
+        if (text[i] == '#') {
+            gap(seg, i);
+            EmitRange(tokens, i, end, SyntaxTokenType::Comment);
+            return;
+        }
         if (i + 1 < end && text[i + 1] == '$') {
             i += 2;
             continue;
         }
         const size_t e = ScanMakeVarRef(text, i, end);
         if (e > i + 1) {
-            TokenizeShellRange(text, seg, i, tokens);
+            gap(seg, i);
             seg = EmitRange(tokens, i, e, SyntaxTokenType::Type);
         }
         i = e;
     }
-    TokenizeShellRange(text, seg, end, tokens);
+    gap(seg, end);
+}
+
+// [begin, end) の変数参照を Type、'#' 以降を Comment、残りを type として出す。
+void TokenizeMakeText(std::string_view text, size_t begin, size_t end, SyntaxTokenType type, std::vector<SyntaxToken>& tokens)
+{
+    TokenizeMakeRefs<true>(text, begin, end, tokens, [&](size_t from, size_t to) { EmitRange(tokens, from, TrimEnd(text, from, to), type); });
+}
+
+// レシピ行はシェルとして色付けし、make の変数参照だけを Type で上書きする。
+void TokenizeMakeRecipe(std::string_view text, size_t begin, size_t end, std::vector<SyntaxToken>& tokens)
+{
+    TokenizeMakeRefs<false>(text, begin, end, tokens, [&](size_t from, size_t to) { TokenizeShellRange(text, from, to, tokens); });
 }
 
 // 代入演算子（= := ::= ?= += !=）の先頭かルールの ':' の位置。どちらも無ければ npos。
@@ -2166,17 +2140,13 @@ void TokenizeMakefile(std::string_view text, size_t begin, SyntaxLexState state,
     }
     while (pos < text.size()) {
         const SyntaxLexState head = in_rule ? kInRule : 0;
-        if (trace && trace->Wants(pos)) {
-            trace->Set(pos, head);
-        }
+        NoteState(trace, pos, head);
         const size_t end = SkipToLogicalEol(text, pos);
         const bool recipe = TokenizeMakeLine(text, pos, end, in_rule, tokens);
         NoteLineInterior(trace, text, pos, end, head, (in_rule ? kInRule : 0) | (recipe ? kRecipeRest : kTextRest));
         pos = end + 1;
     }
-    if (trace) {
-        trace->Set(text.size(), in_rule ? kInRule : 0);
-    }
+    NoteStop(trace, text.size(), in_rule ? kInRule : 0);
 }
 
 // ---------- Haskell / Lisp 共通 ----------
@@ -2214,11 +2184,7 @@ constexpr size_t ScanNestedComment(std::string_view text, size_t pos, std::strin
 
 // ---------- Haskell ----------
 
-constexpr bool IsHaskellSymbolChar(char c) noexcept
-{
-    static constexpr CharSet kSymbols{ "!#$%&*+./<=>?@\\^|-~:" };
-    return kSymbols.contains(c);
-}
+constexpr CharSet kHaskellSymbolChars{ "!#$%&*+./<=>?@\\^|-~:" };
 
 // 文字リテラル 'a' / '\n' / '\'' の終端。' が識別子の一部 (foldl') や型レベルの昇格 ('True) なら npos。
 constexpr size_t ScanHaskellChar(std::string_view text, size_t pos) noexcept
@@ -2266,7 +2232,7 @@ void TokenizeHaskell(std::string_view text, size_t begin, std::vector<SyntaxToke
         // 記号と隣り合う -- は演算子 (-->, |-- 等) の一部でコメントではない
         if (c == '-' && next == '-') {
             const size_t dashes_end = SkipChars(text, i, "-");
-            if ((dashes_end < n && IsHaskellSymbolChar(text[dashes_end])) || (i > 0 && IsHaskellSymbolChar(text[i - 1]))) {
+            if ((dashes_end < n && kHaskellSymbolChars.contains(text[dashes_end])) || (i > 0 && kHaskellSymbolChars.contains(text[i - 1]))) {
                 i = dashes_end;
                 continue;
             }
@@ -2321,15 +2287,11 @@ struct LispDialect {
     bool clojure_char = false;     // \a / \newline
 };
 
-constexpr bool IsLispDelimiter(char c) noexcept
-{
-    static constexpr CharSet kDelimiters{ " \t\n()[]{}\"';`," };
-    return kDelimiters.contains(c);
-}
+constexpr CharSet kLispDelimiters{ " \t\n()[]{}\"';`," };
 
 constexpr size_t SkipLispSymbol(std::string_view text, size_t pos) noexcept
 {
-    return SkipWhile(text, pos, [](char c) static noexcept { return !IsLispDelimiter(c); });
+    return SkipWhile(text, pos, [](char c) static noexcept { return !kLispDelimiters.contains(c); });
 }
 
 // 文字リテラル (#\a / \newline / ?\C-x) の本体の終端。英字で始まれば名前付き文字として英数字と - を続けて読む。
@@ -2399,11 +2361,6 @@ constexpr bool IsLispNumber(std::string_view w) noexcept
     const char last = w.back();
     return (IsAsciiDigit(last) || last == '.' || last == 'N' || last == 'M') &&
            w.find_first_not_of("0123456789abcdefABCDEFxXoObB._/+-eENMrR", i) == npos;
-}
-
-bool LispContains(const LispDialect& d, kw::KeywordTable table, std::string_view sym) noexcept
-{
-    return d.case_insensitive ? table.contains_ignore_case(sym) : table.contains(sym);
 }
 
 // # で始まるディスパッチ記法を読み、次の位置を返す。
@@ -2543,7 +2500,7 @@ void TokenizeLisp(std::string_view text, const LispDialect& d, size_t begin, Syn
                 call_head = false;
                 continue;
             }
-            if (d.elisp_char && c == '?' && (i == 0 || IsLispDelimiter(text[i - 1]))) {
+            if (d.elisp_char && c == '?' && (i == 0 || kLispDelimiters.contains(text[i - 1]))) {
                 const size_t body = i + 1;
                 const size_t e = body < n && text[body] == '\\' ? ScanLispCharBody(text, body + 1)
                                  : body < n                     ? NextCodePoint(text, body)
@@ -2565,16 +2522,16 @@ void TokenizeLisp(std::string_view text, const LispDialect& d, size_t begin, Syn
                 plain_list_next = true;
             }
             else if (call_head) {
-                type = LispContains(d, d.special, sym) ? SyntaxTokenType::Keyword
-                       : IsLispNumber(sym)             ? SyntaxTokenType::Number
-                                                       : SyntaxTokenType::Function;
-                define_name = LispContains(d, kw::LISP_DEFINERS, sym);
-                plain_list_next = LispContains(d, kw::LISP_PLAIN_LIST_FORMS, sym);
+                type = d.special.contains(sym, d.case_insensitive) ? SyntaxTokenType::Keyword
+                       : IsLispNumber(sym)                         ? SyntaxTokenType::Number
+                                                                   : SyntaxTokenType::Function;
+                define_name = kw::LISP_DEFINERS.contains(sym, d.case_insensitive);
+                plain_list_next = kw::LISP_PLAIN_LIST_FORMS.contains(sym, d.case_insensitive);
                 if (d.cond_clauses && ascii_util::iequal(sym, "cond")) {
                     plain_children.set(depth, true);
                 }
             }
-            else if (LispContains(d, d.constants, sym)) {
+            else if (d.constants.contains(sym, d.case_insensitive)) {
                 type = SyntaxTokenType::Keyword;
             }
             else if (IsLispNumber(sym)) {
@@ -2584,9 +2541,7 @@ void TokenizeLisp(std::string_view text, const LispDialect& d, size_t begin, Syn
             EmitRange(tokens, i, e, type);
             i = std::max(e, i + 1);
         }
-        if (trace) {
-            trace->Set(i, LispState(depth, plain_children, call_head, define_name, plain_list_next));
-        }
+        NoteStop(trace, i, LispState(depth, plain_children, call_head, define_name, plain_list_next));
         if (i >= n) {
             break;
         }
@@ -2964,18 +2919,14 @@ void TokenizeVim(std::string_view text, bool vim9_language, size_t begin, Syntax
         scan_heredoc(entry_kind, (state & kTrim) != 0, state & ~kMidLine, [hash](std::string_view line) { return VimMarkerHash(line) == hash; });
     }
     while (pos < n) {
-        if (trace && trace->Wants(pos)) {
-            trace->Set(pos, line_state);
-        }
+        NoteState(trace, pos, line_state);
         const size_t eol = SkipToEol(text, pos);
         const size_t i = SkipBlanks(text, pos, eol);
         // 行頭の \ は前の行の続き。コマンド位置ではない
         const bool continuation = i < eol && text[i] == '\\';
         scan_line(eol, continuation ? i + 1 : i, !continuation, line_state);
     }
-    if (trace) {
-        trace->Set(n, tail);
-    }
+    NoteStop(trace, n, tail);
 }
 
 } // namespace

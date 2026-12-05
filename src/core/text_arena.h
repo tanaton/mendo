@@ -170,11 +170,6 @@ public:
     }
 
     // 文字の並びとして見る。
-    operator std::string_view() const noexcept
-        requires std::same_as<T, char>
-    {
-        return { data_, size_ };
-    }
     std::string_view view() const noexcept
         requires std::same_as<T, char>
     {
@@ -307,7 +302,7 @@ public:
     // arena と同じ寿命の間有効。
     std::string_view Adopt(ReservedArray<char>&& text)
     {
-        return adopted_.emplace_back(std::move(text));
+        return adopted_.emplace_back(std::move(text)).view();
     }
     // 組んだ run の置き場を写さずに引き取る (大きな表の run)。
     std::span<const TextRun> Adopt(ReservedArray<TextRun>&& runs)
