@@ -750,16 +750,9 @@ bool Win32Window::RestoreWindowPlacement(int nCmdShow)
     WINDOWPLACEMENT wp{};
     wp.length = sizeof(wp);
     wp.rcNormalPosition = { saved.x, saved.y, saved.x + saved.width, saved.y + saved.height };
-
-    if (nCmdShow == SW_SHOWMINIMIZED || nCmdShow == SW_MINIMIZE) {
-        wp.showCmd = SW_SHOWMINIMIZED;
-        if (saved.maximized) {
-            wp.flags = WPF_RESTORETOMAXIMIZED;
-        }
-    }
-    else {
-        wp.showCmd = saved.maximized ? SW_SHOWMAXIMIZED : SW_SHOWNORMAL;
-    }
+    const auto show = PlacementShowFor(nCmdShow, saved.maximized);
+    wp.showCmd = show.show_cmd;
+    wp.flags = show.flags;
 
     SetWindowPlacement(hwnd_, &wp);
     return true;

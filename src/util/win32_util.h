@@ -114,3 +114,29 @@ RECT CascadeRect(const RECT& rect, const RECT& work, int step, std::span<const P
 void LaunchSelfInNewWindow(HWND origin, std::span<const std::wstring_view> args, int step);
 // LaunchSelfInNewWindow から起動され、位置と大きさを受け取った。
 bool HasStartupPlacement();
+
+// 保存した配置で窓を出すときの WINDOWPLACEMENT の showCmd と flags。起動の指定 (ショートカットの「実行時の大きさ」の
+// 最小化 SW_SHOWMINNOACTIVE・最大化 SW_SHOWMAXIMIZED など) は保存した状態より優先し、それ以外は保存した状態で出す。
+struct PlacementShow {
+    UINT show_cmd;
+    UINT flags = 0;
+};
+constexpr PlacementShow PlacementShowFor(int n_cmd_show, bool saved_maximized) noexcept
+{
+    switch (n_cmd_show) {
+    case SW_SHOWMINIMIZED:
+    case SW_MINIMIZE:
+    case SW_SHOWMINNOACTIVE:
+    case SW_FORCEMINIMIZE:
+        // 元に戻したときに最大化させる WPF_RESTORETOMAXIMIZED は SW_SHOWMINIMIZED でしか効かないので、保存が最大化なら
+        // 活性にしてでもそれで出す (戻すたびに通常の大きさになるほうが目立つ)。SW_FORCEMINIMIZE は showCmd に渡せない。
+        if (saved_maximized) {
+            return { SW_SHOWMINIMIZED, WPF_RESTORETOMAXIMIZED };
+        }
+        return { static_cast<UINT>(n_cmd_show == SW_FORCEMINIMIZE ? SW_MINIMIZE : n_cmd_show) };
+    case SW_SHOWMAXIMIZED:
+        return { SW_SHOWMAXIMIZED };
+    default:
+        return { static_cast<UINT>(saved_maximized ? SW_SHOWMAXIMIZED : SW_SHOWNORMAL) };
+    }
+}

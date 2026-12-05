@@ -174,10 +174,11 @@ private:
     void InitSystemMenu();
     void ResetWindowPlacement();
     void SaveWindowPlacement();
-    bool RestoreWindowPlacement(int nCmdShow);
+    bool RestoreWindowPlacement(int nCmdShow);   // 起動の指定 (ショートカットの最小化・最大化) は保存した状態より優先する (PlacementShowFor)
     static LRESULT CALLBACK SearchEditProc(HWND, UINT, WPARAM, LPARAM, UINT_PTR, DWORD_PTR);
     LRESULT OnSearchEditKeyDown(HWND edit, UINT msg, WPARAM wParam, LPARAM lParam);
     void OnSearchEditChanged();
+    void CopySearchEditSelection(HWND edit, bool cut);   // 欄の選択のコピー・切り取り。EDIT に任せず開き直して書く
     bool EnsureSearchEdit();
     void RepositionSearchEdit();   // 開くとき・WM_SIZE・IME の変換開始で置き直す
     void SyncSearchCaretFromEdit(std::optional<bool> backward = std::nullopt);   // 向きが分からなければ reducer に推定させる

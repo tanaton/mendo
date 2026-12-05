@@ -81,3 +81,33 @@ TEST(Win32UtilTest, CascadeRect)
         EXPECT_EQ(Tie(CascadeRect(c.rect, c.work, 32, c.occupied)), Tie(c.expected));
     }
 }
+
+// ショートカットの「実行時の大きさ」の最小化 (SW_SHOWMINNOACTIVE) と最大化は、保存した配置より優先する。
+TEST(Win32UtilTest, PlacementShowFor)
+{
+    struct Case {
+        const char* name;
+        int n_cmd_show;
+        bool saved_maximized;
+        UINT show_cmd;
+        UINT flags;
+    };
+    constexpr Case kCases[] = {
+        { "NormalUsesSaved",                   SW_SHOWNORMAL,      false, SW_SHOWNORMAL,      0                      },
+        { "NormalUsesSavedMaximized",          SW_SHOWNORMAL,      true,  SW_SHOWMAXIMIZED,   0                      },
+        { "DefaultUsesSaved",                  SW_SHOWDEFAULT,     true,  SW_SHOWMAXIMIZED,   0                      },
+        { "ShortcutMinimizedStaysInactive",    SW_SHOWMINNOACTIVE, false, SW_SHOWMINNOACTIVE, 0                      },
+        { "Minimized",                         SW_SHOWMINIMIZED,   false, SW_SHOWMINIMIZED,   0                      },
+        { "Minimize",                          SW_MINIMIZE,        false, SW_MINIMIZE,        0                      },
+        { "ForceMinimizeIsNotAShowCmd",        SW_FORCEMINIMIZE,   false, SW_MINIMIZE,        0                      },
+        // 元に戻したときに最大化させる指定は SW_SHOWMINIMIZED でしか効かない。
+        { "MinimizedRestoresToSavedMaximized", SW_SHOWMINNOACTIVE, true,  SW_SHOWMINIMIZED,   WPF_RESTORETOMAXIMIZED },
+        { "ShortcutMaximized",                 SW_SHOWMAXIMIZED,   false, SW_SHOWMAXIMIZED,   0                      },
+    };
+    for (const auto& c : kCases) {
+        SCOPED_TRACE(c.name);
+        const auto show = PlacementShowFor(c.n_cmd_show, c.saved_maximized);
+        EXPECT_EQ(show.show_cmd, c.show_cmd);
+        EXPECT_EQ(show.flags, c.flags);
+    }
+}
