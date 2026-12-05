@@ -26,9 +26,6 @@ constexpr UINT SC_RESET_WINDOW = 0x0010;
 constexpr int DEFAULT_WINDOW_WIDTH = 1600;
 constexpr int DEFAULT_WINDOW_HEIGHT = 900;
 
-// EM_POSFROMCHAR はキャレットの左端を返すので、フォント幅の半分強を足して検索欄の IME の窓をキャレット直下に出す (px)。
-constexpr LONG IME_CARET_X_OFFSET = 8;
-
 // 自前の枠の太さ (px)。WM_DPICHANGED の中でも新しい DPI の値が要るので、持たずに毎回求める。
 struct FrameMetrics {
     int border;
@@ -80,8 +77,9 @@ void InsetForAutoHideTaskbar(HWND hwnd, RECT& rc) noexcept
     }
 }
 
-// IME 変換候補ウィンドウを入力フィールドの下、キャレット位置に合わせる。
-void PlaceImeWindowsBelowCaret(HWND edit)
+// IME の変換の窓と候補の窓を、入力欄の下の x (edit のクライアント座標) に置く。EDIT は見えず、文字の幅も描いている
+// 字形と違うので、EDIT のキャレット (EM_POSFROMCHAR) ではなく描いている位置 (App::GetSearchImeX) を渡す。
+void PlaceImeWindows(HWND edit, LONG x)
 {
     const HIMC himc = ImmGetContext(edit);
     if (!himc) {
@@ -89,18 +87,7 @@ void PlaceImeWindowsBelowCaret(HWND edit)
     }
     RECT rc{};
     GetClientRect(edit, &rc);
-
-    DWORD sel_end = 0;
-    SendMessageW(edit, EM_GETSEL, 0, reinterpret_cast<LPARAM>(&sel_end));
-    LONG caret_x = 0;
-    if (sel_end > 0) {
-        const LRESULT pos = SendMessageW(edit, EM_POSFROMCHAR, sel_end - 1, 0);
-        if (pos != -1) {
-            caret_x = static_cast<SHORT>(LOWORD(pos)) + IME_CARET_X_OFFSET;
-        }
-    }
-
-    const POINT ime_pos = { caret_x, rc.bottom - rc.top };
+    const POINT ime_pos = { x, rc.bottom - rc.top };
     COMPOSITIONFORM cf{};
     cf.dwStyle = CFS_POINT;
     cf.ptCurrentPos = ime_pos;
@@ -797,18 +784,23 @@ LRESULT CALLBACK Win32Window::SearchEditProc(HWND hwnd, UINT msg, WPARAM wParam,
     case WM_IME_STARTCOMPOSITION:
         // 開いた後のペインの開閉やスプリッタのドラッグで入力欄は動くので、変換を始めるたびに置き直す。
         self->RepositionSearchEdit();
-        PlaceImeWindowsBelowCaret(hwnd);
+        PlaceImeWindows(hwnd, self->app_->GetSearchImeX());
         // DefSubclassProcに渡すと非表示EDITのデフォルト処理で位置が上書きされるため、ここでreturn
         return 0;
 
-    case WM_IME_COMPOSITION:
-        if (lParam & GCS_COMPSTR) {
-            if (const HIMC himc = ImmGetContext(hwnd)) {
-                self->app_->Dispatch(ImeCompositionAction{ GetImeCompositionString(himc) });
-                ImmReleaseContext(hwnd, himc);
-            }
+    case WM_IME_COMPOSITION: {
+        if (!(lParam & GCS_COMPSTR)) {
+            break;
         }
-        break;
+        if (const HIMC himc = ImmGetContext(hwnd)) {
+            self->app_->Dispatch(ImeCompositionAction{ GetImeCompositionString(himc) });
+            ImmReleaseContext(hwnd, himc);
+        }
+        const LRESULT result = DefSubclassProc(hwnd, msg, wParam, lParam);
+        // 長い変換は欄の中で左へずれるので、描いている変換の左端へ置き直す (EDIT の既定の処理の後に上書きする)。
+        PlaceImeWindows(hwnd, self->app_->GetSearchImeX());
+        return result;
+    }
 
     case WM_IME_ENDCOMPOSITION:
         self->app_->Dispatch(ImeCompositionAction{});

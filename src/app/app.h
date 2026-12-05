@@ -175,6 +175,8 @@ public:
         return state_.search.search_state.IsVisible();
     }
     RECT GetSearchEditRect();
+    // 検索欄の IME の窓を置く x。描いている変換の左端 (変換していなければキャレット) を、EDIT のクライアント座標 (px) で。
+    int GetSearchImeX();
 
     constexpr float GetDpiScale() const noexcept
     {

@@ -210,13 +210,21 @@ std::wstring_view FormatListNumber(std::span<wchar_t, kListNumberMaxLen> buf, in
 struct SearchInputMetrics {
     IDWriteTextLayout* layout = nullptr; // null なら文字列も選択範囲も描かない
     float caret_x = 0.0f;
+    // IME の変換中の文字列の左端。変換していなければ caret_x。IME の候補の窓をここに合わせる。
+    float composition_x = 0.0f;
     float selection_x = 0.0f;
     float selection_width = 0.0f; // 0 なら選択なし
+    // 欄に収まらない文字列を左へずらした量。欄の左端に見えるのは文字列の scroll_x の位置。
+    float scroll_x = 0.0f;
 };
 
 // 検索欄の文字列のレイアウトを text_layouts から引き、選択範囲とキャレットの位置を測る。
-SearchInputMetrics MeasureSearchInput(TextLayoutCache& text_layouts, IDWriteTextFormat* fmt, const SearchBarRenderState& sb, float width);
+// scroll_x は前に描いたときのずらし量。EDIT と同じく、キャレットが欄の外に出るときだけずらし直す
+// (キャレットを動かすたびに文字列が動かない)。
+SearchInputMetrics MeasureSearchInput(TextLayoutCache& text_layouts, IDWriteTextFormat* fmt, const SearchBarRenderState& sb, float width,
+                                      float scroll_x = 0.0f);
 // 文字列の左端から local_x の位置に置くキャレットの文字位置。ドラッグ選択中は WM_MOUSEMOVE ごとに呼ばれるので、描画と同じレイアウトを引く。
+// 欄をずらしているときは、欄の左端からの位置にずらし量を足して渡す。
 int HitTestSearchInput(TextLayoutCache& text_layouts, IDWriteTextFormat* fmt, std::wstring_view query, float local_x, float width);
 
 // 本文ペインに重ねるもの (変換は恒等、クリップ無しで描く)。

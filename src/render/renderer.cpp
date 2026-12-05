@@ -136,7 +136,8 @@ void Renderer::GenOverlays(const RenderParams& p)
     }
     if (p.search_bar.visible) {
         const auto sbl = ComputeSearchBarLayout(md_pane_rect, !p.search_bar.query.empty());
-        const auto input = MeasureSearchInput(text_layouts_, fmt_.search_input.Get(), p.search_bar, sbl.text_width());
+        const auto input = MeasureSearchInput(text_layouts_, fmt_.search_input.Get(), p.search_bar, sbl.text_width(), search_scroll_x_);
+        search_scroll_x_ = input.scroll_x;
         overlay::EmitSearchBar({ frame_cmds_, text_layouts_ }, fmt_.ui_icon.Get(), fmt_.search_count.Get(), sbl, p.search_bar, input);
     }
     const auto bar = MdPaneScrollbar(p.md.cache, md_pane_rect, theme_->margin_bottom);

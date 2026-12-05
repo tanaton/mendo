@@ -193,6 +193,10 @@ constexpr int kListNumberStyles = 3;
 // 菱形は描画命令を足す必要があるので入れない。
 constexpr int kListBulletStyles = 4;
 
+// 検索欄のキャレットは位置の 1 DIP 右に幅 1 DIP で描く。
+constexpr float kSearchCaretOffset = 1.0f;
+constexpr float kSearchCaretWidth = 1.0f;
+
 } // namespace
 
 void CmdWriter::Button(IDWriteTextFormat* fmt, const D2D1_RECT_F& rect, std::wstring_view label, ButtonBg bg, BrushId fg, float fg_opacity) const
@@ -267,7 +271,7 @@ std::optional<FillRoundedRectCmd> VScrollThumb(const PaneRect& pane, const PaneS
     };
 }
 
-SearchInputMetrics MeasureSearchInput(TextLayoutCache& text_layouts, IDWriteTextFormat* fmt, const SearchBarRenderState& sb, float width)
+SearchInputMetrics MeasureSearchInput(TextLayoutCache& text_layouts, IDWriteTextFormat* fmt, const SearchBarRenderState& sb, float width, float scroll_x)
 {
     const bool has_comp = !sb.ime_composition.empty();
     const D2D1_SIZE_F box{ width, SEARCH_INPUT_HEIGHT };
@@ -313,6 +317,24 @@ SearchInputMetrics MeasureSearchInput(TextLayoutCache& text_layouts, IDWriteText
     DWRITE_HIT_TEST_METRICS htm{};
     layout->HitTestTextPosition(static_cast<UINT32>(caret + comp_len), false, &px, &py, &htm);
     m.caret_x = px;
+    m.composition_x = px;
+    if (has_comp) {
+        px = 0.0f;
+        layout->HitTestTextPosition(static_cast<UINT32>(caret), false, &px, &py, &htm);
+        m.composition_x = px;
+    }
+
+    // 右端のキャレットが切れないよう、描く分を残す。
+    const float visible = std::max(0.0f, width - (kSearchCaretOffset + kSearchCaretWidth));
+    float scroll = 0.0f;
+    if (scroll_x > 0.0f) {
+        // 文字を消して短くなったら、右に空きを作らないよう戻す。
+        DWRITE_TEXT_METRICS tm{};
+        layout->GetMetrics(&tm);
+        scroll = std::clamp(scroll_x, 0.0f, MaxScroll(tm.widthIncludingTrailingWhitespace, visible));
+    }
+    // キャレットが見えている間はずらさない。
+    m.scroll_x = std::clamp(scroll, m.caret_x - visible, m.caret_x);
     return m;
 }
 
@@ -459,7 +481,9 @@ void EmitSearchBar(CmdWriter w, IDWriteTextFormat* icon_fmt, IDWriteTextFormat* 
     // 表示中は入力欄が常にフォーカスを持つので、フォーカス枠で描く。
     out.push_back(DrawRoundedRectCmd{ .rect = sbl.input_rect, .radius = SEARCH_BAR_CORNER, .stroke_width = 1.5f, .brush_id = BrushId::Link });
 
-    const float text_left = sbl.text_left();
+    // 欄に収まらない文字列は scroll_x だけ左へずらし、文字の領域の外は描かない (件数やボタンに重ねない)。
+    const float text_left = sbl.text_left() - input.scroll_x;
+    out.push_back(PushClipCmd{ D2D1::RectF(sbl.text_left(), sbl.input_rect.top, sbl.text_right(), sbl.input_rect.bottom) });
     if (input.layout) {
         // 文字を隠さないよう、選択範囲はテキストより先に塗る。
         if (input.selection_width > 0.0f) {
@@ -479,14 +503,15 @@ void EmitSearchBar(CmdWriter w, IDWriteTextFormat* icon_fmt, IDWriteTextFormat* 
 
     // コンポジション中はIME側がキャレットを表示するため非表示
     if (sb.caret_visible && sb.ime_composition.empty()) {
-        const float x = std::min(text_left + input.caret_x + 1.0f, sbl.text_right());
+        const float x = text_left + input.caret_x + kSearchCaretOffset;
         out.push_back(DrawLineCmd{
             .p0 = D2D1::Point2F(x, sbl.input_rect.top + 3.0f),
             .p1 = D2D1::Point2F(x, sbl.input_rect.bottom - 3.0f),
-            .stroke_width = 1.0f,
+            .stroke_width = kSearchCaretWidth,
             .brush_id = BrushId::SearchInputText,
         });
     }
+    out.push_back(PopClipCmd{});
 
     const auto draw_icon_btn = [&](const D2D1_RECT_F& r, std::wstring_view icon, bool hovered, float alpha = 1.0f) {
         const ButtonBg bg{ hovered ? BrushId::TitleBarButtonHover : BrushId::None, SEARCH_BAR_CORNER };

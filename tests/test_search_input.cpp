@@ -27,6 +27,8 @@ protected:
         DWriteTestBase::SetUp();
         fmt_ = CreateThemeFormat(SEARCH_INPUT_FONT_SIZE);
         ASSERT_NE(fmt_, nullptr);
+        // 本番の検索欄の書式と同じく折り返さない (長い文字列が欄の外へ伸びる)。
+        fmt_->SetWordWrapping(DWRITE_WORD_WRAPPING_NO_WRAP);
         text_layouts_.SetFactory(dwrite_factory_.Get());
     }
 
@@ -117,7 +119,26 @@ TEST_F(SearchInputTest, CompositionIsInsertedAtCaretWithUnderline)
     m.layout->GetUnderline(3, &underline);
     EXPECT_FALSE(underline);
     EXPECT_FLOAT_EQ(m.caret_x, XOf(m.layout, 3));
+    EXPECT_FLOAT_EQ(m.composition_x, XOf(m.layout, 1));
     EXPECT_EQ(m.selection_width, 0.0f);
+
+    // 変換していなければ、変換の左端はキャレット。
+    const auto plain = Measure({ .query = L"ab", .caret_pos = 1 }, kWidth);
+    EXPECT_FLOAT_EQ(plain.composition_x, plain.caret_x);
+}
+
+// 欄の右端で長く変換すると、変換の末尾 (キャレット) が見えるよう文字列をずらし、変換の左端も同じだけ左へ動く。
+TEST_F(SearchInputTest, LongCompositionScrollsItsStartLeft)
+{
+    constexpr float kNarrow = 100.0f;
+    const std::wstring query(30, L'W');
+    const auto before = Measure({ .query = query }, kNarrow);
+    const float start_before = before.composition_x - before.scroll_x;
+
+    const auto composing = MeasureSearchInput(text_layouts_, fmt_.Get(), { .query = query, .ime_composition = std::wstring(10, L'W') }, kNarrow, before.scroll_x);
+    EXPECT_FLOAT_EQ(composing.composition_x, XOf(composing.layout, static_cast<int>(query.size())));
+    EXPECT_LE(composing.caret_x - composing.scroll_x, kNarrow);
+    EXPECT_LT(composing.composition_x - composing.scroll_x, start_before - 50.0f);
 }
 
 // 文字列と幅が同じ間はレイアウトを作り直さない。IME の合成中は下線の範囲もキーなので、同じ文字列の確定後とは別になる。
@@ -131,6 +152,77 @@ TEST_F(SearchInputTest, ReusesLayoutWhileTextAndWidthUnchanged)
     auto* const composing = Measure({ .query = L"a", .ime_composition = L"b", .caret_pos = 1 }, kWidth).layout;
     EXPECT_NE(composing, plain);
     EXPECT_EQ(Measure({ .query = L"a", .ime_composition = L"b", .caret_pos = 1 }, kWidth).layout, composing);
+}
+
+// 欄に収まらない文字列は、キャレットが欄の外に出るときだけずらす。キャレットが見えている間は前のずらし量を保つ。
+TEST_F(SearchInputTest, LongQueryScrollsOnlyToKeepCaretVisible)
+{
+    constexpr float kNarrow = 100.0f;
+    const std::wstring query(80, L'W');
+    const auto end = Measure({ .query = query }, kNarrow);
+    ASSERT_NE(end.layout, nullptr);
+    ASSERT_GT(end.caret_x, kNarrow);
+    // 末尾のキャレットは欄の右端に見え、それより左へはずらさない。
+    EXPECT_GT(end.scroll_x, 0.0f);
+    EXPECT_LE(end.caret_x - end.scroll_x, kNarrow);
+    EXPECT_GT(end.caret_x - end.scroll_x, kNarrow - 5.0f);
+
+    // 見えている範囲でキャレットを動かしても文字列は動かない。
+    const int visible_pos = static_cast<int>(query.size()) - 3;
+    const auto still = MeasureSearchInput(text_layouts_, fmt_.Get(), { .query = query, .caret_pos = visible_pos }, kNarrow, end.scroll_x);
+    EXPECT_FLOAT_EQ(still.scroll_x, end.scroll_x);
+
+    // 左端より前へ動かすと、キャレットが左端に来るまで戻す。
+    const auto head = MeasureSearchInput(text_layouts_, fmt_.Get(), { .query = query, .caret_pos = 10 }, kNarrow, end.scroll_x);
+    EXPECT_FLOAT_EQ(head.scroll_x, XOf(head.layout, 10));
+    EXPECT_FLOAT_EQ(MeasureSearchInput(text_layouts_, fmt_.Get(), { .query = query, .caret_pos = 0 }, kNarrow, end.scroll_x).scroll_x, 0.0f);
+
+    // 収まる文字列は前のずらし量があってもずらさない (消して短くなったとき)。
+    EXPECT_FLOAT_EQ(MeasureSearchInput(text_layouts_, fmt_.Get(), { .query = L"abc" }, kNarrow, end.scroll_x).scroll_x, 0.0f);
+}
+
+// ずらした文字列・選択範囲・キャレットは同じ量だけ左へ動かし、文字の領域で切り取って件数やボタンに重ねない。
+TEST_F(SearchInputTest, ScrolledInputIsClippedToTextArea)
+{
+    const auto sbl = ComputeSearchBarLayout(kPane, true);
+    const std::wstring query(120, L'W');
+    const SearchBarRenderState sb{ .query = query, .total_matches = 1, .caret_pos = 118, .selection_start = 116, .visible = true, .caret_visible = true };
+    const auto m = Measure(sb, sbl.text_width());
+    ASSERT_GT(m.scroll_x, 0.0f);
+    ASSERT_GT(m.selection_width, 0.0f);
+
+    DrawCommandList cmds;
+    overlay::EmitSearchBar({ cmds, text_layouts_ }, nullptr, nullptr, sbl, sb, m);
+    const auto at = [&](auto pred) { return std::ranges::find_if(cmds, pred); };
+    const auto push = at([](const DrawCommand& c) { return std::holds_alternative<PushClipCmd>(c); });
+    const auto pop = at([](const DrawCommand& c) { return std::holds_alternative<PopClipCmd>(c); });
+    const auto sel = at([](const DrawCommand& c) {
+        const auto* f = std::get_if<FillRectCmd>(&c);
+        return f && f->brush_id == BrushId::Selection;
+    });
+    const auto text = at([&](const DrawCommand& c) {
+        const auto* t = std::get_if<DrawTextLayoutCmd>(&c);
+        return t && t->layout == m.layout;
+    });
+    const auto caret = at([](const DrawCommand& c) { return std::holds_alternative<DrawLineCmd>(c) && std::get<DrawLineCmd>(c).brush_id == BrushId::SearchInputText; });
+    ASSERT_NE(push, cmds.end());
+    ASSERT_NE(pop, cmds.end());
+    for (const auto it : { sel, text, caret }) {
+        ASSERT_NE(it, cmds.end());
+        EXPECT_LT(push, it);
+        EXPECT_LT(it, pop);
+    }
+
+    const auto& clip = std::get<PushClipCmd>(*push).rect;
+    EXPECT_FLOAT_EQ(clip.left, sbl.text_left());
+    EXPECT_FLOAT_EQ(clip.right, sbl.text_right());
+    const float origin = sbl.text_left() - m.scroll_x;
+    EXPECT_FLOAT_EQ(std::get<DrawTextLayoutCmd>(*text).origin.x, origin);
+    EXPECT_FLOAT_EQ(std::get<FillRectCmd>(*sel).rect.left, origin + m.selection_x);
+    const float caret_x = std::get<DrawLineCmd>(*caret).p0.x;
+    EXPECT_FLOAT_EQ(caret_x, origin + m.caret_x + 1.0f);
+    EXPECT_LT(caret_x, sbl.text_right());
+    EXPECT_GT(caret_x, sbl.text_left());
 }
 
 TEST_F(SearchInputTest, HitTestFindsNearestBoundary)

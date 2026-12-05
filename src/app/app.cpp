@@ -1199,6 +1199,15 @@ int App::SearchInputPosAt(float dip_x)
     return renderer_.HitTestSearchInput(state_.search.query_wide, dip_x - sbl.text_left(), sbl.text_width());
 }
 
+int App::GetSearchImeX()
+{
+    const auto sbl = SearchBarLayoutFor(state_, ComputePaneLayout(state_).md_rect);
+    const float x = sbl.text_left() + renderer_.SearchImeX(BuildSearchBarRenderState(state_), sbl.text_width());
+    const float s = state_.window.cached_dpi_scale;
+    // EDIT は GetSearchEditRect に置くので、同じ丸めの左端から数える。
+    return DipToPixel(x, s) - DipToPixel(sbl.input_rect.left, s);
+}
+
 RECT App::GetSearchEditRect()
 {
     const auto sbl = SearchBarLayoutFor(state_, ComputePaneLayout(state_).md_rect);
