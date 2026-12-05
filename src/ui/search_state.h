@@ -153,6 +153,9 @@ private:
         bool fold = false;
     };
 
+    // 上限を超えたかを知るため 1 件多く集め、終えたら上限の件数に戻す。ちょうど上限の件数を打ち切りと見せない。
+    static constexpr size_t kCollectLimit = MAX_MATCHES + 1;
+
     QueryKey active_;
     bool searching_ = false;
     // 進行中 (または直前) の検索が調べるノード。narrowing_ なら candidate_nodes_ の番号、でなければ全ノード。

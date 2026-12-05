@@ -202,6 +202,22 @@ TEST(SearchStateTest, SetCurrentMatchNearUsesTableRowY)
     EXPECT_EQ(s.GetCurrentMatchIndex(), 0);
 }
 
+// ちょうど上限の件数なら全部集めているので打ち切りとは見せず、見ている位置より下に無ければ先頭へ回る。
+TEST(SearchStateTest, ExactlyMaxMatchesIsNotTruncated)
+{
+    constexpr int kPerNode = 1000;
+    constexpr int kNodes = static_cast<int>(SearchState::MAX_MATCHES / kPerNode);
+    static_assert(kNodes * kPerNode == SearchState::MAX_MATCHES);
+    const std::string text(kPerNode, 'x');
+    const auto nodes = RepeatedTextNodes(text.c_str(), kNodes);
+    auto s = Searched(nodes, "x");
+    ASSERT_EQ(s.GetMatchCount(), static_cast<int>(SearchState::MAX_MATCHES));
+    EXPECT_FALSE(s.IsTruncated());
+
+    s.SetCurrentMatchNear(kNodes * 100.0 + 50.0, MakeUniformCache(kNodes));
+    EXPECT_EQ(s.GetCurrentMatchIndex(), 0);
+}
+
 // 上限で打ち切ったら、見ている位置より下のマッチは集めていないだけなので、先頭へ回らずに集めた最後のマッチを選ぶ。
 TEST(SearchStateTest, TruncatedResultPicksLastMatchInsteadOfWrapping)
 {
