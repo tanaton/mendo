@@ -1150,7 +1150,7 @@ void BM_InlineMathDrawingFind(benchmark::State& state)
 }
 BENCHMARK(BM_InlineMathDrawingFind)->Unit(benchmark::kMicrosecond);
 
-// 全マッチのハイライトを描く 1 フレーム分のコマンド生成。上限 (10000 件) までのマッチが見えるよう文書の先頭で測る。
+// 全マッチのハイライトを描く 1 フレーム分のコマンド生成。集めたマッチが見えるよう文書の先頭で測る。
 // step が 0 なら同じ位置、それ以外はその px ずつスクロールする。
 void BM_SearchFrame(benchmark::State& state, std::string md, std::string_view query, float step)
 {
@@ -1187,6 +1187,27 @@ BENCHMARK_CAPTURE(BM_SearchFrame, english_e_scroll, RepeatedParagraphs(kEnglishU
 // 2 文字に 1 回現れる、1 文字検索でも実際の文書には無い密度の上限。
 BENCHMARK_CAPTURE(BM_SearchFrame, dense_static, RepeatedParagraphs("a "), "a", 0.0f)->Unit(benchmark::kMicrosecond);
 BENCHMARK_CAPTURE(BM_SearchFrame, dense_scroll, RepeatedParagraphs("a "), "a", 3.0f)->Unit(benchmark::kMicrosecond);
+
+// 検索を終わりまで (マッチが上限に達したらそこまで) 進める時間。区切らずに測るので、結果が出るまでの合計になる。
+void BM_SearchRun(benchmark::State& state, std::string md, std::string_view query)
+{
+    const auto doc = Document::FromMarkdown(std::move(md), L"bench.md");
+    SearchState search;
+    for (auto _ : state) {
+        RunSearchToEnd(search, doc.GetNodes(), query);
+        benchmark::DoNotOptimize(search.GetMatchCount());
+    }
+    state.counters["matches"] = search.GetMatchCount();
+}
+// 6MB の英文。e は 100 万個余りあって上限で打ち切り、the は約 22 万個、zzz は無い (走査だけの時間)。
+std::string LargeEnglish()
+{
+    const std::string unit = RepeatedParagraphs(kEnglishUnit);
+    return RepeatTo(unit, 10 * unit.size());
+}
+BENCHMARK_CAPTURE(BM_SearchRun, english6mb_e, LargeEnglish(), "e")->Unit(benchmark::kMillisecond);
+BENCHMARK_CAPTURE(BM_SearchRun, english6mb_the, LargeEnglish(), "the")->Unit(benchmark::kMillisecond);
+BENCHMARK_CAPTURE(BM_SearchRun, english6mb_none, LargeEnglish(), "zzz")->Unit(benchmark::kMillisecond);
 
 // 描画先だけのデバイス。ExecuteDrawCommands の CPU 時間を実際の D2D で測る。
 struct OffscreenTarget {

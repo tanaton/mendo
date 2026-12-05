@@ -529,12 +529,12 @@ void EmitSearchBar(CmdWriter w, IDWriteTextFormat* icon_fmt, IDWriteTextFormat* 
     draw_icon_btn(sbl.down_btn, L"\uE70D", sb.hovered == SearchBarHitZone::Down, nav_alpha);
 
     if (!sb.query.empty() && sb.total_matches >= 0) {
-        // 「N / M」形式で表示。M は実用上 4-5 桁に収まる (md 内 hit 数) ので 32 wchar_t は十分な余裕。
+        // 「N / M」形式で表示し、上限で打ち切ったら「N / M+」。M は上限 (SearchState::MAX_MATCHES) の桁までなので 32 wchar_t で足りる。
         constexpr size_t kCountBufLen = 32;
         wchar_t buf[kCountBufLen];
         std::wstring_view count_text = L"0";
         if (sb.total_matches > 0) {
-            const auto r = std::format_to_n(buf, kCountBufLen - 1, L"{} / {}", sb.current_match + 1, sb.total_matches);
+            const auto r = std::format_to_n(buf, kCountBufLen - 1, L"{} / {}{}", sb.current_match + 1, sb.total_matches, sb.matches_truncated ? L"+" : L"");
             count_text = { buf, static_cast<size_t>(r.out - buf) };
         }
         w.Centered(count_text, count_fmt, sbl.count_rect, BrushId::SearchInputText, 0.7f);

@@ -25,7 +25,6 @@ constexpr float TITLEBAR_TEXT_FONT_SIZE = 13.0f;
 constexpr float UI_ICON_FONT_SIZE = 14.0f;
 constexpr float OVERLAY_BUTTON_ICON_FONT_SIZE = 16.0f;
 constexpr float GESTURE_OVERLAY_FONT_SIZE = 32.0f;
-constexpr float SEARCH_COUNT_FONT_SIZE = SEARCH_INPUT_FONT_SIZE * 0.9f;
 constexpr float GESTURE_TRAIL_STROKE_WIDTH = 4.0f;
 
 } // namespace

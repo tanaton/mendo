@@ -2345,7 +2345,7 @@ public:
 };
 ```
 
-一致件数の上限は private 定数 `MAX_MATCHES = 10000`。
+一致件数の上限は `MAX_MATCHES = 100000`。1 件 24B のマッチを見せている結果と調べ中の 2 本に持つ。上限で打ち切ったら（`IsTruncated`）件数を「N / M+」と出す。打ち切った結果は文書の後ろのマッチを集めていないので、見ている位置より下にマッチが無くても `SetCurrentMatchNear` は先頭へ回らず、集めた中の最後のマッチにする。
 
 マッチ列の世代カウンタは持たない。描画側はハイライトの矩形をキャッシュせず、毎フレーム見えている行にかかるマッチだけを `HitTestTextRange` で引き直す（`CommandGenerator` の `GenSearchHighlights` / `GenCellSearchHighlights`）。
 
@@ -2394,7 +2394,7 @@ SearchBarRenderState BuildSearchBarRenderState(const AppState& state);   // hove
 - 大文字小文字区別トグル
 - ハイライト切替トグル
 - 閉じるボタン
-- 一致件数表示（`X / Y`）
+- 一致件数表示（`X / Y`。上限で打ち切ったら `X / Y+`）
 
 | 対象 | 色 | アルファ |
 |:-----|:---|:--------|

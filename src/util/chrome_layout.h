@@ -37,10 +37,12 @@ inline constexpr float SEARCH_BAR_GAP = 4.0f;
 inline constexpr float SEARCH_INPUT_HEIGHT = 24.0f;
 inline constexpr float SEARCH_INPUT_TEXT_PAD_LEFT = 6.0f;
 inline constexpr float SEARCH_INPUT_TEXT_PAD_RIGHT = 4.0f;
-inline constexpr float SEARCH_MATCH_COUNT_WIDTH = 80.0f;
+// 上限まで集めて打ち切ったときのいちばん長い件数「100000 / 100000+」が収まる幅。
+inline constexpr float SEARCH_MATCH_COUNT_WIDTH = 100.0f;
 
 // 枠の寸法は本文ズームに追従しないので、文字も固定値 (DIP) にして枠からのはみ出しを防ぐ。
 inline constexpr float SEARCH_INPUT_FONT_SIZE = 13.0f;
+inline constexpr float SEARCH_COUNT_FONT_SIZE = SEARCH_INPUT_FONT_SIZE * 0.9f;
 
 // 描画・ヒットテスト・ホバー判定の3箇所で共有し、レイアウト計算の重複を防ぐ。
 struct SearchBarLayout {

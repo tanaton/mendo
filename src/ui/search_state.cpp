@@ -88,6 +88,7 @@ bool SearchState::ContinueSearch(std::span<const Node> nodes, std::chrono::stead
     current_match_ = -1;
     std::swap(matched_, active_);
     completed_ = !truncated;
+    truncated_ = truncated;
     has_result_ = true;
     return true;
 }
@@ -301,5 +302,12 @@ void SearchState::SetCurrentMatchNear(double scroll_y, const LayoutCache& cache)
     const auto it = std::ranges::find_if_not(boundary, matches_.end(), [&](const SearchMatch& m) noexcept {
         return match_y(m) < scroll_y;
     });
-    current_match_ = (it != matches_.end()) ? static_cast<int>(it - matches_.begin()) : 0;
+    if (it != matches_.end()) {
+        current_match_ = static_cast<int>(it - matches_.begin());
+    }
+    else {
+        // 見ている位置より下に無ければ先頭へ回る。打ち切ったときは下のマッチを集めていないだけなので、
+        // 先頭へ飛ばさずに集めた中でいちばん近い最後のマッチにする。
+        current_match_ = truncated_ ? static_cast<int>(matches_.size()) - 1 : 0;
+    }
 }

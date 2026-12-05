@@ -6,7 +6,9 @@
 #include "render_params.h"
 #include "test_helpers.h"
 #include "chrome_layout.h"
+#include "search_state.h"
 #include <algorithm>
+#include <format>
 #include <string>
 #include <utility>
 #include <variant>
@@ -242,9 +244,25 @@ TEST_F(SearchInputTest, MatchCountShowsCurrentOfTotal)
 {
     using Texts = std::vector<std::wstring>;
     EXPECT_EQ(BarTexts({ .query = L"a", .current_match = 1, .total_matches = 5, .visible = true }), (Texts{ L"2 / 5", L"Aa" }));
+    // 上限で打ち切ったら、全件はもっと多いと分かるように「+」を付ける。
+    EXPECT_EQ(BarTexts({ .query = L"a", .current_match = 1, .total_matches = 5, .matches_truncated = true, .visible = true }), (Texts{ L"2 / 5+", L"Aa" }));
     EXPECT_EQ(BarTexts({ .query = L"a", .total_matches = 0, .visible = true }), (Texts{ L"0", L"Aa" }));
     EXPECT_EQ(BarTexts({ .query = L"a", .total_matches = -1, .visible = true }), (Texts{ L"Aa" }));
     EXPECT_EQ(BarTexts({ .total_matches = 5, .visible = true }), (Texts{ L"Aa" }));
+}
+
+// 件数の欄は、上限まで集めて打ち切ったいちばん長い件数も収める (はみ出すと前後のボタンに重なる)。
+TEST_F(SearchInputTest, WidestMatchCountFitsCountArea)
+{
+    const auto fmt = CreateThemeFormat(SEARCH_COUNT_FONT_SIZE);
+    ASSERT_NE(fmt, nullptr);
+    fmt->SetWordWrapping(DWRITE_WORD_WRAPPING_NO_WRAP);
+    const std::wstring widest = std::format(L"{} / {}+", SearchState::MAX_MATCHES, SearchState::MAX_MATCHES);
+    auto* const layout = text_layouts_.Get(fmt.Get(), widest, { SEARCH_MATCH_COUNT_WIDTH, SEARCH_BAR_HEIGHT });
+    ASSERT_NE(layout, nullptr);
+    DWRITE_TEXT_METRICS m{};
+    ASSERT_HRESULT_SUCCEEDED(layout->GetMetrics(&m));
+    EXPECT_LE(m.widthIncludingTrailingWhitespace, SEARCH_MATCH_COUNT_WIDTH);
 }
 
 TEST_F(SearchInputTest, TocRowsDrawHeadingText)

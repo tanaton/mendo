@@ -36,6 +36,10 @@ constexpr uint32_t SpillLengthInto(std::span<const SearchMatch> matches, size_t 
 // 検索状態の管理。start_w / length_w 算出のため doc_dwrite_bridge (UTF-8↔UTF-16) に依存する。
 class SearchState {
 public:
+    // 1 件 24B を見せている結果と調べ中の 2 本に持つ。BM_SearchRun の english6mb_e で 10 万件を集めて 1.5ms と軽いので
+    // 1 万から上げた。100 万も 15.6ms だが、確保が 50MB 近くになるので見送った。
+    static constexpr size_t MAX_MATCHES = 100000;
+
     constexpr bool IsVisible() const noexcept
     {
         return visible_;
@@ -66,6 +70,11 @@ public:
     constexpr int GetMatchCount() const noexcept
     {
         return static_cast<int>(matches_.size());
+    }
+    // 見せている結果は MAX_MATCHES で打ち切ったもの (文書の後ろのマッチを集めていない)。
+    constexpr bool IsTruncated() const noexcept
+    {
+        return truncated_;
     }
     // 見せる結果があるか。初めての検索を調べ終えるまでは無く、0 件を「見つからない」と見せない。
     constexpr bool HasResult() const noexcept
@@ -134,10 +143,9 @@ private:
         matches_.clear();
         current_match_ = -1;
         completed_ = false;
+        truncated_ = false;
         has_result_ = false;
     }
-
-    static constexpr size_t MAX_MATCHES = 10000;
 
     // 検索に使うクエリ (fold 時は ASCII 小文字化済み) と比べ方。
     struct QueryKey {
@@ -157,6 +165,7 @@ private:
     // matches_ を出した検索。completed_ なら matches_ はその全マッチ (上限で打ち切っていない)。
     QueryKey matched_;
     bool completed_ = false;
+    bool truncated_ = false;
     bool has_result_ = false;
     // 見せている結果。進行中の検索は pending_ に貯め、終わったら入れ替える。
     std::vector<SearchMatch> matches_;
