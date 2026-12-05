@@ -128,7 +128,7 @@ Node ParseSingleCodeBlock(std::string_view md)
 
 uint64_t RequestHash(const Node& node, float max_width, bool dark_mode)
 {
-    return mermaid_util::DiagramRequestHash(mermaid_util::DiagramCodeHash(node), max_width, dark_mode);
+    return mermaid_util::DiagramRequestHash(mermaid_util::DiagramCodeHash(node.GetText()), max_width, dark_mode);
 }
 
 } // namespace
@@ -175,7 +175,7 @@ TEST(FittedDiagramSize, KeepsFittingSizeAndFloorsShrunkSizeTo64ths)
 TEST(DiagramWidthFreeHash, DistinctFromWidthKeys)
 {
     const auto a = ParseSingleCodeBlock("```mermaid\ngraph TD; A-->B\n```");
-    const uint64_t code = mermaid_util::DiagramCodeHash(a);
+    const uint64_t code = mermaid_util::DiagramCodeHash(a.GetText());
     const uint64_t free_light = mermaid_util::DiagramWidthFreeHash(code, false);
     EXPECT_NE(mermaid_util::DiagramWidthFreeHash(code, true), free_light);
     for (const float w : { 0.0f, 1.0f, 32.0f, 600.0f, 4000.0f }) {

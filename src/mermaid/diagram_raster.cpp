@@ -17,7 +17,9 @@
 #include <cmath>
 #include <cstdint>
 #include <deque>
+#include <format>
 #include <functional>
+#include <iterator>
 #include <limits>
 #include <mutex>
 #include <numbers>
@@ -1487,7 +1489,7 @@ double RoundNum(double v) noexcept
     return r == 0.0 ? 0.0 : r;
 }
 
-// 小数 3 桁に丸めて短く書く。
+// 小数 3 桁に丸めて短く書く。to_chars の最短表記は std::format の {} と同じ。
 void AppendNum(std::string& out, double v)
 {
     const double r = RoundNum(v);
@@ -1533,24 +1535,14 @@ void AppendAttrUnlessInitial(std::string& out, std::string_view name, double v, 
 template <class T>
 void AppendTransform(std::string& out, const std::array<T, 6>& m)
 {
-    if (RoundNum(m[0]) == 1.0 && RoundNum(m[1]) == 0.0 && RoundNum(m[2]) == 0.0 && RoundNum(m[3]) == 1.0) {
-        if (RoundNum(m[4]) == 0.0 && RoundNum(m[5]) == 0.0) {
-            return;
+    const auto r = [&m](size_t i) { return RoundNum(m[i]); };
+    if (r(0) == 1.0 && r(1) == 0.0 && r(2) == 0.0 && r(3) == 1.0) {
+        if (r(4) != 0.0 || r(5) != 0.0) {
+            std::format_to(std::back_inserter(out), " transform=\"translate({} {})\"", r(4), r(5));
         }
-        out += " transform=\"translate(";
-        AppendNum(out, m[4]);
-        out += ' ';
-        AppendNum(out, m[5]);
-        out += ")\"";
         return;
     }
-    out += " transform=\"matrix(";
-    for (const T v : m) {
-        AppendNum(out, v);
-        out += ' ';
-    }
-    out.back() = ')';
-    out += '"';
+    std::format_to(std::back_inserter(out), " transform=\"matrix({} {} {} {} {} {})\"", r(0), r(1), r(2), r(3), r(4), r(5));
 }
 
 void AppendSvgHead(std::string& out, const mermaid_util::DiagramDrawing& drawing)
@@ -1558,11 +1550,7 @@ void AppendSvgHead(std::string& out, const mermaid_util::DiagramDrawing& drawing
     out += "<svg xmlns=\"http://www.w3.org/2000/svg\"";
     AppendAttr(out, "width", drawing.width);
     AppendAttr(out, "height", drawing.height);
-    out += " viewBox=\"0 0 ";
-    AppendNum(out, drawing.width);
-    out += ' ';
-    AppendNum(out, drawing.height);
-    out += "\">";
+    std::format_to(std::back_inserter(out), " viewBox=\"0 0 {} {}\">", RoundNum(drawing.width), RoundNum(drawing.height));
     if (!drawing.defs.empty()) {
         out += "<defs>";
         out += drawing.defs;
@@ -2056,10 +2044,23 @@ bool PeleSvgResolver::Apply(Style& s, const Style& parent, Prop prop, std::strin
         }
         return true;
     }
-    // keywords のうち value と一致したもの (大文字小文字は無視)。無ければ空。
-    const auto keyword = [value](std::initializer_list<std::string_view> keywords) {
+    // keywords のうち value と一致したもの (大文字小文字は無視) を set に渡す。無ければ読めない値。
+    const auto keyword = [value](std::initializer_list<std::string_view> keywords, auto&& set) {
         const auto it = std::ranges::find_if(keywords, [value](std::string_view k) { return IEquals(value, k); });
-        return it != keywords.end() ? *it : std::string_view{};
+        if (it == keywords.end()) {
+            return false;
+        }
+        set(*it);
+        return true;
+    };
+    // 長さが min 以上なら out に入れる。
+    const auto length = [&](float& out, float min = -std::numeric_limits<float>::infinity()) {
+        const auto f = ParseLength(value, s.font_size);
+        if (!f || *f < min) {
+            return false;
+        }
+        out = *f;
+        return true;
     };
     switch (prop) {
     case Prop::Color:
@@ -2093,23 +2094,11 @@ bool PeleSvgResolver::Apply(Style& s, const Style& parent, Prop prop, std::strin
     case Prop::StopColor:
         return ParseColor(value, s.color, s.own.stop_color);
     case Prop::StrokeWidth:
-        if (const auto f = ParseLength(value, s.font_size); f && *f >= 0.0f) {
-            s.stroke_width = *f;
-            return true;
-        }
-        return false;
+        return length(s.stroke_width, 0.0f);
     case Prop::StrokeDashoffset:
-        if (const auto f = ParseLength(value, s.font_size)) {
-            s.dash_offset = *f;
-            return true;
-        }
-        return false;
+        return length(s.dash_offset);
     case Prop::StrokeMiterlimit:
-        if (const auto f = ParseLength(value, s.font_size); f && *f >= 1.0f) {
-            s.miter_limit = *f;
-            return true;
-        }
-        return false;
+        return length(s.miter_limit, 1.0f);
     case Prop::StrokeDasharray: {
         if (ascii_util::iequal(value, "none")) {
             s.dash_array = {};
@@ -2135,34 +2124,17 @@ bool PeleSvgResolver::Apply(Style& s, const Style& parent, Prop prop, std::strin
         return true;
     }
     case Prop::StrokeLinecap:
-    case Prop::StrokeLinejoin: {
-        const auto k = prop == Prop::StrokeLinecap ? keyword({ "butt", "round", "square" }) : keyword({ "miter", "round", "bevel" });
-        if (k.empty()) {
-            return false;
-        }
-        (prop == Prop::StrokeLinecap ? s.line_cap : s.line_join) = k;
-        return true;
-    }
-    case Prop::FillRule: {
-        const auto k = keyword({ "nonzero", "evenodd" });
-        if (k.empty()) {
-            return false;
-        }
-        s.even_odd = k == "evenodd";
-        return true;
-    }
+        return keyword({ "butt", "round", "square" }, [&](std::string_view k) { s.line_cap = k; });
+    case Prop::StrokeLinejoin:
+        return keyword({ "miter", "round", "bevel" }, [&](std::string_view k) { s.line_join = k; });
+    case Prop::FillRule:
+        return keyword({ "nonzero", "evenodd" }, [&](std::string_view k) { s.even_odd = k == "evenodd"; });
     case Prop::Display:
         // 描き方を変えるのは none だけ。ほかの値 (inline・block など) の読み分けはしない。
         s.own.display_none = ascii_util::iequal(value, "none");
         return true;
-    case Prop::Visibility: {
-        const auto k = keyword({ "visible", "hidden", "collapse" });
-        if (k.empty()) {
-            return false;
-        }
-        s.visible = k == "visible";
-        return true;
-    }
+    case Prop::Visibility:
+        return keyword({ "visible", "hidden", "collapse" }, [&](std::string_view k) { s.visible = k == "visible"; });
     case Prop::FontFamily:
         s.font_family = wide_strings_.emplace_back(string_convert::Utf8ToWide(value));
         return true;
@@ -2186,23 +2158,15 @@ bool PeleSvgResolver::Apply(Style& s, const Style& parent, Prop prop, std::strin
         }
         return true;
     }
-    case Prop::FontStyle: {
-        const auto k = keyword({ "normal", "italic" });
-        if (k.empty() && !ascii_util::istarts_with(value, "oblique")) {
-            return false;
+    case Prop::FontStyle:
+        if (ascii_util::istarts_with(value, "oblique")) {
+            s.italic = true;
+            return true;
         }
-        s.italic = k != "normal";
-        return true;
-    }
-    case Prop::TextAnchor: {
-        const auto k = keyword({ "start", "middle", "end" });
-        if (k.empty()) {
-            return false;
-        }
-        s.anchor = k == "middle" ? 1 : k == "end" ? 2
-                                                  : 0;
-        return true;
-    }
+        return keyword({ "normal", "italic" }, [&](std::string_view k) { s.italic = k != "normal"; });
+    case Prop::TextAnchor:
+        return keyword({ "start", "middle", "end" }, [&](std::string_view k) { s.anchor = k == "middle" ? 1 : k == "end" ? 2
+                                                                                                                         : 0; });
     case Prop::TextDecoration:
         // 線の種類のほかに色・太さ・線の形も書けるので、読み分けはせず線の種類だけを拾う。
         s.own.decoration = (value.contains("underline") ? mermaid_util::kTextUnderline : 0) |
@@ -3686,14 +3650,7 @@ void KatexLayout::Svg(uint32_t i, const KInherit& inh, float x0, float y0, float
             };
             const float x1 = coord("x1", w), y1 = coord("y1", *h), x2 = coord("x2", w), y2 = coord("y2", *h);
             const float stroke = AttrLength(child, "stroke-width", em).value_or(1.0f);
-            std::string d = "M";
-            AppendNum(d, x1);
-            d += ' ';
-            AppendNum(d, y1);
-            d += 'L';
-            AppendNum(d, x2);
-            d += ' ';
-            AppendNum(d, y2);
+            const std::string d = std::format("M{} {}L{} {}", RoundNum(x1), RoundNum(y1), RoundNum(x2), RoundNum(y2));
             out.items.emplace_back(
                 MathDrawing::Path{
                     .shape = assets_.Shape(d), .transform = { 1.0f, 0.0f, 0.0f, 1.0f, x0, y0 },
