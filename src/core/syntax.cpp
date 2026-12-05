@@ -3117,74 +3117,43 @@ SyntaxLanguage DetectLanguage(std::string_view info_string) noexcept
 
 namespace {
 
+// TokenizeRange で解析する言語の設定とキーワード表。
+struct LexerEntry {
+    SyntaxLanguage language;
+    LexerConfig config;
+    kw::KeywordTable keywords;
+    kw::KeywordTable types;
+};
+inline constexpr LexerEntry kLexers[]{
+    { SyntaxLanguage::Cpp,        CPP_LEXER_CONFIG,    kw::CPP_KEYWORDS,    kw::CPP_TYPES      },
+    { SyntaxLanguage::Python,     PYTHON_LEXER_CONFIG, kw::PYTHON_KEYWORDS, kw::PYTHON_TYPES   },
+    { SyntaxLanguage::JavaScript, JS_LEXER_CONFIG,     kw::JS_KEYWORDS,     kw::JS_TYPES       },
+    { SyntaxLanguage::Go,         GO_LEXER_CONFIG,     kw::GO_KEYWORDS,     kw::GO_TYPES       },
+    { SyntaxLanguage::Rust,       RUST_LEXER_CONFIG,   kw::RUST_KEYWORDS,   kw::RUST_TYPES     },
+    { SyntaxLanguage::TypeScript, JS_LEXER_CONFIG,     kw::TS_KEYWORDS,     kw::TS_TYPES       },
+    { SyntaxLanguage::Bash,       BASH_LEXER_CONFIG,   kw::BASH_KEYWORDS,   kw::BASH_TYPES     },
+    { SyntaxLanguage::PowerShell, PWSH_LEXER_CONFIG,   kw::PWSH_KEYWORDS,   kw::PWSH_TYPES     },
+    { SyntaxLanguage::Cmd,        CMD_LEXER_CONFIG,    kw::CMD_KEYWORDS,    kw::CMD_TYPES      },
+    { SyntaxLanguage::Json,       JSON_LEXER_CONFIG,   kw::JSON_KEYWORDS,   kw::KeywordTable{} },
+    { SyntaxLanguage::Java,       JAVA_LEXER_CONFIG,   kw::JAVA_KEYWORDS,   kw::JAVA_TYPES     },
+    { SyntaxLanguage::CSharp,     CSHARP_LEXER_CONFIG, kw::CSHARP_KEYWORDS, kw::CSHARP_TYPES   },
+    { SyntaxLanguage::Kotlin,     KOTLIN_LEXER_CONFIG, kw::KOTLIN_KEYWORDS, kw::KOTLIN_TYPES   },
+    { SyntaxLanguage::Swift,      SWIFT_LEXER_CONFIG,  kw::SWIFT_KEYWORDS,  kw::SWIFT_TYPES    },
+    { SyntaxLanguage::Php,        PHP_LEXER_CONFIG,    kw::PHP_KEYWORDS,    kw::PHP_TYPES      },
+    { SyntaxLanguage::Ruby,       RUBY_LEXER_CONFIG,   kw::RUBY_KEYWORDS,   kw::RUBY_TYPES     },
+    { SyntaxLanguage::Sql,        SQL_LEXER_CONFIG,    kw::SQL_KEYWORDS,    kw::SQL_TYPES      },
+    { SyntaxLanguage::Zig,        ZIG_LEXER_CONFIG,    kw::ZIG_KEYWORDS,    kw::ZIG_TYPES      },
+    { SyntaxLanguage::Lua,        LUA_LEXER_CONFIG,    kw::LUA_KEYWORDS,    kw::LUA_TYPES      },
+    { SyntaxLanguage::Matlab,     MATLAB_LEXER_CONFIG, kw::MATLAB_KEYWORDS, kw::MATLAB_TYPES   },
+};
+
 // TokenizeRange で解析する言語なら、その設定とキーワード表で fn.template operator()<Cfg>(keywords, types) を呼んで true を返す。
 template <class Fn>
 bool VisitLexerConfig(SyntaxLanguage language, Fn&& fn)
 {
-    switch (language) {
-    case SyntaxLanguage::Cpp:
-        fn.template operator()<CPP_LEXER_CONFIG>(kw::CPP_KEYWORDS, kw::CPP_TYPES);
-        return true;
-    case SyntaxLanguage::Python:
-        fn.template operator()<PYTHON_LEXER_CONFIG>(kw::PYTHON_KEYWORDS, kw::PYTHON_TYPES);
-        return true;
-    case SyntaxLanguage::JavaScript:
-        fn.template operator()<JS_LEXER_CONFIG>(kw::JS_KEYWORDS, kw::JS_TYPES);
-        return true;
-    case SyntaxLanguage::Go:
-        fn.template operator()<GO_LEXER_CONFIG>(kw::GO_KEYWORDS, kw::GO_TYPES);
-        return true;
-    case SyntaxLanguage::Rust:
-        fn.template operator()<RUST_LEXER_CONFIG>(kw::RUST_KEYWORDS, kw::RUST_TYPES);
-        return true;
-    case SyntaxLanguage::TypeScript:
-        fn.template operator()<JS_LEXER_CONFIG>(kw::TS_KEYWORDS, kw::TS_TYPES);
-        return true;
-    case SyntaxLanguage::Bash:
-        fn.template operator()<BASH_LEXER_CONFIG>(kw::BASH_KEYWORDS, kw::BASH_TYPES);
-        return true;
-    case SyntaxLanguage::PowerShell:
-        fn.template operator()<PWSH_LEXER_CONFIG>(kw::PWSH_KEYWORDS, kw::PWSH_TYPES);
-        return true;
-    case SyntaxLanguage::Cmd:
-        fn.template operator()<CMD_LEXER_CONFIG>(kw::CMD_KEYWORDS, kw::CMD_TYPES);
-        return true;
-    case SyntaxLanguage::Json:
-        fn.template operator()<JSON_LEXER_CONFIG>(kw::JSON_KEYWORDS, kw::KeywordTable{});
-        return true;
-    case SyntaxLanguage::Java:
-        fn.template operator()<JAVA_LEXER_CONFIG>(kw::JAVA_KEYWORDS, kw::JAVA_TYPES);
-        return true;
-    case SyntaxLanguage::CSharp:
-        fn.template operator()<CSHARP_LEXER_CONFIG>(kw::CSHARP_KEYWORDS, kw::CSHARP_TYPES);
-        return true;
-    case SyntaxLanguage::Kotlin:
-        fn.template operator()<KOTLIN_LEXER_CONFIG>(kw::KOTLIN_KEYWORDS, kw::KOTLIN_TYPES);
-        return true;
-    case SyntaxLanguage::Swift:
-        fn.template operator()<SWIFT_LEXER_CONFIG>(kw::SWIFT_KEYWORDS, kw::SWIFT_TYPES);
-        return true;
-    case SyntaxLanguage::Php:
-        fn.template operator()<PHP_LEXER_CONFIG>(kw::PHP_KEYWORDS, kw::PHP_TYPES);
-        return true;
-    case SyntaxLanguage::Ruby:
-        fn.template operator()<RUBY_LEXER_CONFIG>(kw::RUBY_KEYWORDS, kw::RUBY_TYPES);
-        return true;
-    case SyntaxLanguage::Sql:
-        fn.template operator()<SQL_LEXER_CONFIG>(kw::SQL_KEYWORDS, kw::SQL_TYPES);
-        return true;
-    case SyntaxLanguage::Zig:
-        fn.template operator()<ZIG_LEXER_CONFIG>(kw::ZIG_KEYWORDS, kw::ZIG_TYPES);
-        return true;
-    case SyntaxLanguage::Lua:
-        fn.template operator()<LUA_LEXER_CONFIG>(kw::LUA_KEYWORDS, kw::LUA_TYPES);
-        return true;
-    case SyntaxLanguage::Matlab:
-        fn.template operator()<MATLAB_LEXER_CONFIG>(kw::MATLAB_KEYWORDS, kw::MATLAB_TYPES);
-        return true;
-    default:
-        return false;
-    }
+    return [&]<size_t... I>(std::index_sequence<I...>) {
+        return ((language == kLexers[I].language && (fn.template operator()<kLexers[I].config>(kLexers[I].keywords, kLexers[I].types), true)) || ...);
+    }(std::make_index_sequence<std::size(kLexers)>{});
 }
 
 // 行をまたぎうるトークンを始める並び (行末の \ を除く) のうち、Cfg の言語で有効なもの。TokenizeRange に行をまたぐトークンを
