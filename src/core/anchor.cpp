@@ -32,12 +32,9 @@ constexpr uint32_t ToLowerNonAscii(uint32_t cp) noexcept
     if (cp >= 0x3000 && cp < 0xA640) {
         return cp;
     }
-    const auto it = std::ranges::upper_bound(kUnicodeLowerRanges, cp, {}, &UnicodeLowerRange::first);
-    if (it == std::ranges::begin(kUnicodeLowerRanges)) {
-        return cp;
-    }
-    const UnicodeLowerRange& r = *std::prev(it);
-    return cp <= r.last && (cp - r.first) % r.step == 0 ? static_cast<uint32_t>(static_cast<int32_t>(cp) + r.delta) : cp;
+    // 範囲は重ならないので、末尾が cp 以上の最初の範囲だけを見ればよい。
+    const auto it = std::ranges::lower_bound(kUnicodeLowerRanges, cp, {}, &UnicodeLowerRange::last);
+    return it != std::ranges::end(kUnicodeLowerRanges) && cp >= it->first && (cp - it->first) % it->step == 0 ? cp + it->delta : cp;
 }
 
 // 範囲は先頭の順に並び、重ならない。

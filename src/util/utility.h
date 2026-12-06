@@ -100,18 +100,12 @@ public:
         return size_;
     }
 
-    const V* Find(uint64_t key) const noexcept
+    // const なら const V* を返す。
+    auto* Find(this auto& self, uint64_t key) noexcept
     {
         // 配列は最初の追加まで無い。
-        if (slots_.empty()) {
-            return nullptr;
-        }
-        const Slot& slot = slots_[Probe(key)];
-        return slot.used ? std::addressof(slot.value) : nullptr;
-    }
-    V* Find(uint64_t key) noexcept
-    {
-        return const_cast<V*>(std::as_const(*this).Find(key));
+        auto* const slot = self.slots_.empty() ? nullptr : &self.slots_[self.Probe(key)];
+        return slot && slot->used ? std::addressof(slot->value) : nullptr;
     }
 
     // key が無ければ既定値で足す。second は足したとき true。

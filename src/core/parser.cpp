@@ -197,7 +197,7 @@ struct ParseContext : NodeStorage {
                 // 原文とバイト一致するノードは arena にコピーせず DocumentData::raw を指す。span の記号や文字参照、
                 // BR/SOFTBR を含むノードは一致しないが、比較は最初の違いで止まる。
                 const std::string_view raw = source_offset_recorded ? markdown.substr(current_node->SourceOffset(), current_text.size()) : std::string_view{};
-                current_node->SetText(raw == current_text.view() ? raw : arena.CopyText(current_text.view()));
+                current_node->SetText(raw == current_text ? raw : arena.CopyText(current_text.view()));
                 current_node->line_count = static_cast<int32_t>(std::ranges::count(current_text, '\n'));
             }
             if (std::ranges::any_of(current_runs, &TextRun::math)) {

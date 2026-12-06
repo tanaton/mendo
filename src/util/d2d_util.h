@@ -51,12 +51,9 @@ inline Microsoft::WRL::ComPtr<IDWriteTextFormat> CreateTextFormat(IDWriteFactory
     const auto create = [&](const wchar_t* family) {
         return dw->CreateTextFormat(family, nullptr, s.weight, DWRITE_FONT_STYLE_NORMAL, DWRITE_FONT_STRETCH_NORMAL, s.size, s.locale, fmt.ReleaseAndGetAddressOf());
     };
-    if (const HRESULT hr = create(s.family); FAILED(hr)) {
-        LogHrFailure("CreateTextFormat (falling back to Segoe UI)", hr);
-        if (const HRESULT fallback = create(L"Segoe UI"); FAILED(fallback)) {
-            LogHrFailure("CreateTextFormat (Segoe UI fallback)", fallback);
-            return nullptr;
-        }
+    if (!SucceededOrLog("CreateTextFormat (falling back to Segoe UI)", create(s.family)) &&
+        !SucceededOrLog("CreateTextFormat (Segoe UI fallback)", create(L"Segoe UI"))) {
+        return nullptr;
     }
     if (s.no_wrap) {
         fmt->SetWordWrapping(DWRITE_WORD_WRAPPING_NO_WRAP);

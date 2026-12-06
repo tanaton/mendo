@@ -340,9 +340,9 @@ void AppendTableCellStyle(std::string& out, TableAlign align, bool dark_mode)
     out.append(" style=\"border:1px solid ");
     ascii_util::AppendHexColor(out, PaletteFor(dark_mode).rule);
     out.append(";padding:6px 13px");
-    if (align == TableAlign::Center || align == TableAlign::Right) {
-        out.append(align == TableAlign::Center ? ";text-align:center" : ";text-align:right");
-    }
+    out.append(align == TableAlign::Center  ? ";text-align:center"
+               : align == TableAlign::Right ? ";text-align:right"
+                                            : "");
     out.append(";\"");
 }
 

@@ -1489,13 +1489,10 @@ double RoundNum(double v) noexcept
     return r == 0.0 ? 0.0 : r;
 }
 
-// 小数 3 桁に丸めて短く書く。to_chars の最短表記は std::format の {} と同じ。
+// 小数 3 桁に丸めて短く書く。
 void AppendNum(std::string& out, double v)
 {
-    const double r = RoundNum(v);
-    char buf[32];
-    const auto [ptr, ec] = std::to_chars(buf, buf + sizeof(buf), r);
-    out.append(buf, ec == std::errc{} ? ptr : buf);
+    std::format_to(std::back_inserter(out), "{}", RoundNum(v));
 }
 
 template <class F>
@@ -2054,7 +2051,7 @@ bool PeleSvgResolver::Apply(Style& s, const Style& parent, Prop prop, std::strin
         return true;
     };
     // 長さが min 以上なら out に入れる。
-    const auto length = [&](float& out, float min = -std::numeric_limits<float>::infinity()) {
+    const auto length = [&](auto& out, float min = -std::numeric_limits<float>::infinity()) {
         const auto f = ParseLength(value, s.font_size);
         if (!f || *f < min) {
             return false;
@@ -2183,12 +2180,7 @@ bool PeleSvgResolver::Apply(Style& s, const Style& parent, Prop prop, std::strin
             r = std::nullopt;
             return true;
         }
-        const auto f = ParseLength(value, s.font_size);
-        if (!f || *f < 0.0f) {
-            return false;
-        }
-        r = f;
-        return true;
+        return length(r, 0.0f);
     }
     case Prop::Count:
         break;
@@ -2326,9 +2318,7 @@ void PeleSvgResolver::AppendPaint(std::string& out, std::string_view name, const
 
 std::string_view PeleSvgResolver::GradientRef(std::string_view id, float alpha)
 {
-    std::string key{ id };
-    key += '|';
-    AppendNum(key, alpha);
+    std::string key = std::format("{}|{}", id, RoundNum(alpha));
     if (const auto it = std::ranges::find(gradients_, key, &std::pair<std::string, std::string>::first); it != gradients_.end()) {
         return it->second;
     }
