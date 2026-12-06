@@ -98,6 +98,13 @@ inline void LogHrFailure([[maybe_unused]] const char* what, HRESULT hr) noexcept
     }
 }
 
+// SUCCEEDED(hr)。失敗なら LogHrFailure で知らせる。
+inline bool SucceededOrLog(const char* what, HRESULT hr) noexcept
+{
+    LogHrFailure(what, hr);
+    return SUCCEEDED(hr);
+}
+
 // <dwmapi.h> / <uxtheme.h> をヘッダに漏らさないため実装は win32_util.cpp。
 void ApplyDarkModeToWindow(HWND hwnd, bool dark);
 void SetCloaked(HWND hwnd, BOOL cloaked);

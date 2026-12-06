@@ -16,9 +16,7 @@ namespace wic_util {
 inline Microsoft::WRL::ComPtr<IWICImagingFactory> CreateWicFactory(const char* context) noexcept
 {
     Microsoft::WRL::ComPtr<IWICImagingFactory> factory;
-    const HRESULT hr = CoCreateInstance(CLSID_WICImagingFactory, nullptr, CLSCTX_INPROC_SERVER, IID_PPV_ARGS(&factory));
-    if (FAILED(hr)) {
-        LogHrFailure(context, hr);
+    if (!SucceededOrLog(context, CoCreateInstance(CLSID_WICImagingFactory, nullptr, CLSCTX_INPROC_SERVER, IID_PPV_ARGS(&factory)))) {
         return nullptr;
     }
     return factory;

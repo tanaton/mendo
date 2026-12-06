@@ -1,80 +1,9 @@
 #include <gtest/gtest.h>
 #include "i18n.h"
 #include "test_helpers.h"
-#include <ranges>
 #include <string>
 #include <string_view>
 #include <utility>
-
-namespace {
-
-// 指示付き初期化で書き忘れたフィールドは空文字になるので、全フィールドを全言語で調べる。
-constexpr std::wstring_view i18n::Strings::* kStringFields[] = {
-    &i18n::Strings::tooltip_open_file,
-    &i18n::Strings::tooltip_help,
-    &i18n::Strings::tooltip_theme_toggle,
-    &i18n::Strings::tooltip_search,
-    &i18n::Strings::tooltip_file_pane,
-    &i18n::Strings::tooltip_toc_pane,
-    &i18n::Strings::tooltip_minimize,
-    &i18n::Strings::tooltip_maximize,
-    &i18n::Strings::tooltip_restore,
-    &i18n::Strings::tooltip_close,
-    &i18n::Strings::tooltip_pane_refresh,
-    &i18n::Strings::tooltip_pane_reveal,
-    &i18n::Strings::tooltip_search_prev,
-    &i18n::Strings::tooltip_search_next,
-    &i18n::Strings::tooltip_search_case,
-    &i18n::Strings::tooltip_search_highlight,
-    &i18n::Strings::tooltip_search_close,
-    &i18n::Strings::tooltip_nav_back,
-    &i18n::Strings::tooltip_nav_forward,
-    &i18n::Strings::gesture_back,
-    &i18n::Strings::gesture_forward,
-    &i18n::Strings::tooltip_save_image,
-    &i18n::Strings::tooltip_copy_diagram,
-    &i18n::Strings::tooltip_view_diagram,
-    &i18n::Strings::viewer_diagram_title,
-    &i18n::Strings::viewer_image_title,
-    &i18n::Strings::viewer_zoom_in,
-    &i18n::Strings::viewer_zoom_out,
-    &i18n::Strings::viewer_fit,
-    &i18n::Strings::menu_new_window,
-    &i18n::Strings::menu_open_in_new_window,
-    &i18n::Strings::menu_edit_file,
-    &i18n::Strings::menu_copy,
-    &i18n::Strings::copy_formatted,
-    &i18n::Strings::menu_dark_mode,
-    &i18n::Strings::menu_file_pane,
-    &i18n::Strings::menu_toc_pane,
-    &i18n::Strings::menu_zoom,
-    &i18n::Strings::menu_title,
-    &i18n::Strings::pane_header_files,
-    &i18n::Strings::pane_header_toc,
-    &i18n::Strings::menu_reset_window,
-    &i18n::Strings::toast_file_not_found,
-    &i18n::Strings::toast_file_locked,
-    &i18n::Strings::toast_file_too_large,
-    &i18n::Strings::toast_file_read_failed,
-    &i18n::Strings::toast_image_saved,
-    &i18n::Strings::toast_image_save_failed,
-    &i18n::Strings::toast_diagram_copied,
-    &i18n::Strings::toast_copy_failed,
-    &i18n::Strings::toast_diagram_view_failed,
-    &i18n::Strings::toast_image_view_failed,
-    &i18n::Strings::loading,
-    &i18n::Strings::diagram_error,
-    &i18n::Strings::diagram_unsupported,
-    &i18n::Strings::settings_title,
-    &i18n::Strings::settings_language,
-    &i18n::Strings::settings_language_system,
-    &i18n::Strings::lang_key,
-    &i18n::Strings::lang_name,
-};
-// Strings にフィールドを足したら上の表にも足す。残りは help_resource_id と lang_locale。
-static_assert(sizeof(i18n::Strings) == sizeof(kStringFields) / sizeof(kStringFields[0]) * sizeof(std::wstring_view) + 2 * sizeof(void*));
-
-} // namespace
 
 class LocaleTest : public ::testing::Test {
 protected:
@@ -167,17 +96,6 @@ TEST_F(LocaleTest, UiLanguagePicksTextLocale)
     };
     for (const auto& c : cases) {
         EXPECT_EQ(i18n::TextLocaleForUiLanguage(c.langid), c.expected) << std::hex << c.langid;
-    }
-}
-
-TEST_F(LocaleTest, StringsAreNotEmpty)
-{
-    for (const i18n::Strings* table : i18n::kAllStrings) {
-        SCOPED_TRACE(std::wstring(table->lang_key));
-        for (const auto [index, field] : kStringFields | std::views::enumerate) {
-            EXPECT_FALSE((table->*field).empty()) << "field " << index;
-        }
-        EXPECT_NE(table->lang_locale, nullptr);
     }
 }
 

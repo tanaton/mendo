@@ -85,31 +85,19 @@ public:
     {
         return data_;
     }
-    T* begin() noexcept
+    // const の付き方は data() に合わせる (data_ は T* なので直に使うと const でも T& になる)。
+    auto* begin(this auto& self) noexcept
     {
-        return data_;
+        return self.data();
     }
-    T* end() noexcept
+    auto* end(this auto& self) noexcept
     {
-        return data_ + size_;
+        return self.data() + self.size_;
     }
-    const T* begin() const noexcept
+    auto& operator[](this auto& self, size_t i) noexcept
     {
-        return data_;
-    }
-    const T* end() const noexcept
-    {
-        return data_ + size_;
-    }
-    T& operator[](size_t i) noexcept
-    {
-        assert(i < size_);
-        return data_[i];
-    }
-    const T& operator[](size_t i) const noexcept
-    {
-        assert(i < size_);
-        return data_[i];
+        assert(i < self.size_);
+        return self.data()[i];
     }
 
     template <class... Args>
@@ -170,11 +158,6 @@ public:
     }
 
     // 文字の並びとして見る。
-    operator std::string_view() const noexcept
-        requires std::same_as<T, char>
-    {
-        return { data_, size_ };
-    }
     std::string_view view() const noexcept
         requires std::same_as<T, char>
     {
@@ -307,7 +290,7 @@ public:
     // arena と同じ寿命の間有効。
     std::string_view Adopt(ReservedArray<char>&& text)
     {
-        return adopted_.emplace_back(std::move(text));
+        return adopted_.emplace_back(std::move(text)).view();
     }
     // 組んだ run の置き場を写さずに引き取る (大きな表の run)。
     std::span<const TextRun> Adopt(ReservedArray<TextRun>&& runs)

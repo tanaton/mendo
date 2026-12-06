@@ -264,7 +264,7 @@ bool MermaidRenderer::RequestRender(
 
 std::optional<mermaid_util::DiagramSize> MermaidRenderer::KnownSize(const Node& node, float max_width, bool dark_mode) const
 {
-    const auto key = DisplayTarget::Of(mermaid_util::DiagramCodeHash(node), max_width, dark_mode);
+    const auto key = DisplayTarget::Of(mermaid_util::DiagramCodeHash(node.GetText()), max_width, dark_mode);
     const auto* result = cache_.Peek(key.width_free_hash, key.request_hash, max_width);
     // エラーの結果は寸法を持たない。
     if (!result || !(result->width > 0.0f)) {

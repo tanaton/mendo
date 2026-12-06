@@ -106,19 +106,14 @@ TEST(HtmlEntity, ReplacesNonCharacterNumbers)
     }
 }
 
-// 表は生成物で、utf8_len や 16 進エスケープのずれは整列の static_assert では捕まらない。
-// 1 件ずれると以降の名前と展開値がすべて食い違うので、全件を隣接オフセットと往復で確かめる。
-TEST(HtmlEntity, GeneratedTableIsContiguousAndRoundTrips)
+// オフセットと長さは組からコンパイル時に作るのでずれないが、展開値の 16 進エスケープの誤りは整列の static_assert では捕まらない。
+// 全件の展開値が正しい UTF-8 で、名前で引き直せることを確かめる。
+TEST(HtmlEntity, TableRoundTrips)
 {
-    constexpr size_t kCount = std::size(kHtmlNamedEntities);
-    EXPECT_EQ(kCount, 2125u);
-    for (size_t i = 0; i < kCount; ++i) {
-        const auto& e = kHtmlNamedEntities[i];
-        const size_t next = i + 1 < kCount ? kHtmlNamedEntities[i + 1].offset : sizeof(kHtmlEntityData) - 1;
-        ASSERT_EQ(e.offset + e.name_len + e.utf8_len, next) << "entry " << i;
-
-        const std::string_view name{ kHtmlEntityData + e.offset, e.name_len };
-        const std::string_view value{ kHtmlEntityData + e.offset + e.name_len, e.utf8_len };
+    EXPECT_EQ(std::size(kHtmlNamedEntities), 2125u);
+    for (const HtmlNamedEntity& e : kHtmlNamedEntities) {
+        const std::string_view name{ kHtmlEntityData.data() + e.offset, e.name_len };
+        const std::string_view value{ kHtmlEntityData.data() + e.offset + e.name_len, e.utf8_len };
         SCOPED_TRACE(name);
         for (uint32_t pos = 0; pos < value.size();) {
             const auto d = utf8_codec::DecodeAt(value, pos);

@@ -195,8 +195,9 @@ TEST(OverlayCommandsTest, ToastSitsAboveNavButtons)
 // 出すかどうかは ShowsVScrollbar に任せる (計測待ちの may_grow もそのまま渡す)。
 TEST(ScrollThumbTest, VisibilityFollowsShowsVScrollbar)
 {
-    EXPECT_FALSE(VScrollThumb(kOverlayPane, 0.0f, 0.0f, kOverlayPane.height));
-    EXPECT_TRUE(VScrollThumb(kOverlayPane, 0.0f, 0.0f, kOverlayPane.height, /*may_grow=*/true));
+    const PaneScrollInfo info = ComputeScrollInfo(kOverlayPane, 0.0f, kOverlayPane.height);
+    EXPECT_FALSE(VScrollThumb(kOverlayPane, info, 0.0f));
+    EXPECT_TRUE(VScrollThumb(kOverlayPane, info, 0.0f, /*may_grow=*/true));
 }
 
 // つまみはヘッダの下から右端に寄せて置き、ドラッグ (ScrollFromThumbY) で同じスクロール位置に戻る。
@@ -207,7 +208,7 @@ TEST(ScrollThumbTest, TracksScrollWithinContentArea)
     const PaneScrollInfo info = ComputeScrollInfo(kOverlayPane, header, total);
     const float right = kOverlayPane.x + kOverlayPane.width;
 
-    const auto top = VScrollThumb(kOverlayPane, header, 0.0f, total);
+    const auto top = VScrollThumb(kOverlayPane, info, 0.0f);
     ASSERT_TRUE(top);
     EXPECT_EQ(top->brush_id, BrushId::ScrollbarThumb);
     EXPECT_FLOAT_EQ(top->rect.left, VScrollbarLeftX(right));
@@ -215,12 +216,12 @@ TEST(ScrollThumbTest, TracksScrollWithinContentArea)
     EXPECT_FLOAT_EQ(top->rect.top, kOverlayPane.y + header);
     EXPECT_FLOAT_EQ(top->rect.bottom - top->rect.top, info.thumb_height);
 
-    const auto bottom = VScrollThumb(kOverlayPane, header, info.max_scroll, total);
+    const auto bottom = VScrollThumb(kOverlayPane, info, info.max_scroll);
     ASSERT_TRUE(bottom);
     EXPECT_FLOAT_EQ(bottom->rect.bottom, kOverlayPane.y + kOverlayPane.height);
 
     const float mid_scroll = info.max_scroll * 0.4f;
-    const auto mid = VScrollThumb(kOverlayPane, header, mid_scroll, total);
+    const auto mid = VScrollThumb(kOverlayPane, info, mid_scroll);
     ASSERT_TRUE(mid);
     EXPECT_NEAR(ScrollFromThumbY(info, mid->rect.top), mid_scroll, 1e-2f);
 }

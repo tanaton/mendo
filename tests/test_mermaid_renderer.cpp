@@ -43,11 +43,11 @@ struct DiagramDoc {
     }
     uint64_t RequestHash(float max_width = kMaxWidth) const
     {
-        return mermaid_util::DiagramRequestHash(mermaid_util::DiagramCodeHash(node()), max_width, false);
+        return mermaid_util::DiagramRequestHash(mermaid_util::DiagramCodeHash(node().GetText()), max_width, false);
     }
     uint64_t WidthFreeHash() const
     {
-        return mermaid_util::DiagramWidthFreeHash(mermaid_util::DiagramCodeHash(node()), false);
+        return mermaid_util::DiagramWidthFreeHash(mermaid_util::DiagramCodeHash(node().GetText()), false);
     }
 };
 

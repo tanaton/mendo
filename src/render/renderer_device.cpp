@@ -32,8 +32,7 @@ ComPtr<ID3D11Device> CreateD3DDevice() noexcept
     };
     if (FAILED(create_device(D3D_DRIVER_TYPE_HARDWARE))) {
         // GPU を使えない環境 (RDP / VM / ドライバ障害など) でも描画できるよう、ソフトウェアの WARP に落とす。
-        if (const HRESULT hr = create_device(D3D_DRIVER_TYPE_WARP); FAILED(hr)) {
-            LogHrFailure("D3D11CreateDevice (WARP)", hr);
+        if (!SucceededOrLog("D3D11CreateDevice (WARP)", create_device(D3D_DRIVER_TYPE_WARP))) {
             return nullptr;
         }
     }
@@ -75,22 +74,10 @@ bool Renderer::CreateFactories(HWND hwnd)
     }
 
     const D2D1_FACTORY_OPTIONS opts{};
-    HRESULT hr = D2D1CreateFactory(
-        D2D1_FACTORY_TYPE_SINGLE_THREADED,
-        __uuidof(ID2D1Factory1),
-        &opts,
-        reinterpret_cast<void**>(d2d_factory_.GetAddressOf()));
-    if (FAILED(hr)) {
-        LogHrFailure("D2D1CreateFactory", hr);
-        return false;
-    }
-
-    hr = DWriteCreateFactory(
-        DWRITE_FACTORY_TYPE_SHARED,
-        __uuidof(IDWriteFactory),
-        reinterpret_cast<IUnknown**>(dwrite_factory_.GetAddressOf()));
-    if (FAILED(hr)) {
-        LogHrFailure("DWriteCreateFactory", hr);
+    if (!SucceededOrLog("D2D1CreateFactory", D2D1CreateFactory(D2D1_FACTORY_TYPE_SINGLE_THREADED, __uuidof(ID2D1Factory1), &opts,
+                                                               reinterpret_cast<void**>(d2d_factory_.GetAddressOf()))) ||
+        !SucceededOrLog("DWriteCreateFactory", DWriteCreateFactory(DWRITE_FACTORY_TYPE_SHARED, __uuidof(IDWriteFactory),
+                                                                   reinterpret_cast<IUnknown**>(dwrite_factory_.GetAddressOf())))) {
         return false;
     }
 
@@ -113,39 +100,16 @@ bool Renderer::CreateDeviceResources()
     }
 
     ComPtr<IDXGIDevice> dxgi_device;
-    HRESULT hr = d3d_device_.As(&dxgi_device);
-    if (FAILED(hr)) {
-        LogHrFailure("ID3D11Device::As<IDXGIDevice>", hr);
-        return false;
-    }
-
-    hr = d2d_factory_->CreateDevice(dxgi_device.Get(), &d2d_device_);
-    if (FAILED(hr)) {
-        LogHrFailure("ID2D1Factory1::CreateDevice", hr);
-        return false;
-    }
-
-    hr = d2d_device_->CreateDeviceContext(D2D1_DEVICE_CONTEXT_OPTIONS_NONE, &device_context_);
-    if (FAILED(hr)) {
-        LogHrFailure("ID2D1Device::CreateDeviceContext", hr);
-        return false;
-    }
-
-    device_context_->SetDpi(dpi_, dpi_);
-
     ComPtr<IDXGIAdapter> adapter;
-    hr = dxgi_device->GetAdapter(&adapter);
-    if (FAILED(hr)) {
-        LogHrFailure("IDXGIDevice::GetAdapter", hr);
-        return false;
-    }
-
     ComPtr<IDXGIFactory2> dxgi_factory;
-    hr = adapter->GetParent(IID_PPV_ARGS(&dxgi_factory));
-    if (FAILED(hr)) {
-        LogHrFailure("IDXGIAdapter::GetParent<IDXGIFactory2>", hr);
+    if (!SucceededOrLog("ID3D11Device::As<IDXGIDevice>", d3d_device_.As(&dxgi_device)) ||
+        !SucceededOrLog("ID2D1Factory1::CreateDevice", d2d_factory_->CreateDevice(dxgi_device.Get(), &d2d_device_)) ||
+        !SucceededOrLog("ID2D1Device::CreateDeviceContext", d2d_device_->CreateDeviceContext(D2D1_DEVICE_CONTEXT_OPTIONS_NONE, &device_context_)) ||
+        !SucceededOrLog("IDXGIDevice::GetAdapter", dxgi_device->GetAdapter(&adapter)) ||
+        !SucceededOrLog("IDXGIAdapter::GetParent<IDXGIFactory2>", adapter->GetParent(IID_PPV_ARGS(&dxgi_factory)))) {
         return false;
     }
+    device_context_->SetDpi(dpi_, dpi_);
 
     DXGI_SWAP_CHAIN_DESC1 scd{};
     scd.Width = width_px_;
@@ -161,15 +125,9 @@ bool Renderer::CreateDeviceResources()
     scd.SwapEffect = DXGI_SWAP_EFFECT_FLIP_DISCARD;
 
     ComPtr<IDXGISwapChain1> swap_chain;
-    hr = dxgi_factory->CreateSwapChainForHwnd(d3d_device_.Get(), hwnd_, &scd, nullptr, nullptr, &swap_chain);
-    if (FAILED(hr)) {
-        LogHrFailure("CreateSwapChainForHwnd", hr);
-        return false;
-    }
-    // Windows 8.1 以降は必ず取れる (GetDpiForWindow を使うので Windows 10 1607 より前では起動しない)。
-    hr = swap_chain.As(&swap_chain_);
-    if (FAILED(hr)) {
-        LogHrFailure("IDXGISwapChain1::As<IDXGISwapChain2>", hr);
+    // IDXGISwapChain2 は Windows 8.1 以降は必ず取れる (GetDpiForWindow を使うので Windows 10 1607 より前では起動しない)。
+    if (!SucceededOrLog("CreateSwapChainForHwnd", dxgi_factory->CreateSwapChainForHwnd(d3d_device_.Get(), hwnd_, &scd, nullptr, nullptr, &swap_chain)) ||
+        !SucceededOrLog("IDXGISwapChain1::As<IDXGISwapChain2>", swap_chain.As(&swap_chain_))) {
         return false;
     }
 
@@ -183,11 +141,7 @@ bool Renderer::CreateDeviceResources()
 
 bool Renderer::CreateSwapChainBitmap()
 {
-    if (const HRESULT hr = BindSwapChainTarget(device_context_.Get(), swap_chain_.Get(), dpi_); FAILED(hr)) {
-        LogHrFailure("BindSwapChainTarget", hr);
-        return false;
-    }
-    return true;
+    return SucceededOrLog("BindSwapChainTarget", BindSwapChainTarget(device_context_.Get(), swap_chain_.Get(), dpi_));
 }
 
 void Renderer::Resize(UINT width, UINT height, bool live) noexcept
@@ -223,9 +177,8 @@ void Renderer::Resize(UINT width, UINT height, bool live) noexcept
 
     // SwapChain 生成時と同じ Flags を渡す必要がある（Waitable は ResizeBuffers でも維持）。
     const auto resize_buffers = [&](UINT w, UINT h) {
-        const HRESULT hr = swap_chain_->ResizeBuffers(0, w, h, DXGI_FORMAT_UNKNOWN, DXGI_SWAP_CHAIN_FLAG_FRAME_LATENCY_WAITABLE_OBJECT);
-        if (FAILED(hr)) {
-            LogHrFailure("IDXGISwapChain1::ResizeBuffers", hr);
+        if (!SucceededOrLog("IDXGISwapChain1::ResizeBuffers",
+                            swap_chain_->ResizeBuffers(0, w, h, DXGI_FORMAT_UNKNOWN, DXGI_SWAP_CHAIN_FLAG_FRAME_LATENCY_WAITABLE_OBJECT))) {
             return false;
         }
         buffer_width_ = w;
