@@ -138,7 +138,10 @@ std::string_view TextWithoutImages(const Node& heading, std::string& scratch)
         return heading.GetText();
     }
     scratch.clear();
-    ForEachTextOutsideImages(heading.GetText(), heading.runs(), [&](std::string_view part) { scratch.append(part); });
+    ForEachTextOutsideImages(heading.GetText(), heading.runs(), [&](std::string_view part) {
+        scratch.append(part);
+        return true;
+    });
     return scratch;
 }
 
@@ -153,6 +156,7 @@ std::string_view TocHeadingText(const Node& heading, std::string& scratch)
             part.remove_prefix(std::min(part.find_first_not_of(' '), part.size()));
         }
         scratch.append(part);
+        return true;
     });
     while (!scratch.empty() && scratch.back() == ' ') {
         scratch.pop_back();

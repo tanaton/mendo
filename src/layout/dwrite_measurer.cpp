@@ -37,9 +37,7 @@ bool IsBlank(std::string_view s) noexcept
 // 改行も空白とみなし、`\` の改行で縦に並べた画像も画像だけの段落にする。
 bool IsImagesOnly(std::string_view text, std::span<const TextRun> runs) noexcept
 {
-    bool blank = true;
-    ForEachTextOutsideImages(text, runs, [&](std::string_view part) { blank = blank && IsBlank(part); });
-    return blank;
+    return ForEachTextOutsideImages(text, runs, IsBlank);
 }
 
 // セルに列幅を適用して高さを返す。揃えはセルを作るときに付けてある。
