@@ -842,7 +842,8 @@ inline constexpr LexerConfig MATLAB_LEXER_CONFIG{
 
 // 行や入れ子の状態を持つ lexer は、begin とそこでの状態 (SyntaxLexState) を受け取って途中から解析できる。区切ったコードの
 // 続きのノードは前のノードを読まずに解析するので (TokenizeCodeNode)、継ぎ目での状態をパーサが先に求めて持たせる。
-// trace はそのときだけ渡り、ふだんの解析 (null) では何も残さない。状態の 0 は、どの lexer でもコードの先頭の状態にする。
+// trace はそのときだけ知りたい位置を持ち、ふだんの解析では Reset していない trace (Wants が常に偽) が渡るので何も残さない。
+// 状態の 0 は、どの lexer でもコードの先頭の状態にする。
 
 // [pos, end) の先頭のスペース・タブを飛ばした位置。
 constexpr size_t SkipBlanks(std::string_view text, size_t pos, size_t end) noexcept
@@ -860,33 +861,25 @@ void TokenizeShellRange(std::string_view text, size_t begin, size_t end, std::ve
 // (文脈の行の続きの + を追加行にする、値の中の語をキーやコマンドにする、など)。
 // 改行が無いままテキストが尽きた行は、続きが次の窓にあるかもしれないので、最後の行の頭から後ろを決まっていないものとする
 // (読む側は行の頭から解析し直すか、頭を十分に読んでいれば行の途中の継ぎ目から続ける。AnnotateCodeChunkLeads)。
-void NoteLineInterior(SyntaxStateTrace* trace, std::string_view text, size_t begin, size_t end, SyntaxLexState head, SyntaxLexState rest)
+void NoteLineInterior(SyntaxStateTrace& trace, std::string_view text, size_t begin, size_t end, SyntaxLexState head, SyntaxLexState rest)
 {
     // 行ごとに呼ぶので、知りたい位置が行の中に無く、テキストの末尾でもない行はすぐ返す。
-    if (!trace || end == begin || (trace->next_wanted() > end && end != text.size())) {
+    if (end == begin || (trace.next_wanted() > end && end != text.size())) {
         return;
     }
-    trace->SetRange(begin + 1, std::min(end + 1, text.size()), rest);
+    trace.SetRange(begin + 1, std::min(end + 1, text.size()), rest);
     if (end == text.size()) {
         const size_t newline = text.rfind('\n', end - 1);
         const size_t last_line = newline != npos && newline >= begin ? newline + 1 : begin;
-        trace->SetUnsettledLine(last_line, last_line == begin ? head : rest, text.size());
+        trace.SetUnsettledLine(last_line, last_line == begin ? head : rest, text.size());
     }
 }
 
 // trace が pos の状態を求めていれば残す。
-void NoteState(SyntaxStateTrace* trace, size_t pos, SyntaxLexState state)
+void NoteState(SyntaxStateTrace& trace, size_t pos, SyntaxLexState state)
 {
-    if (trace && trace->Wants(pos)) {
-        trace->Set(pos, state);
-    }
-}
-
-// テキストの終わりや lexer の区切りのように、求めた位置かどうかを問わず残す状態。
-void NoteStop(SyntaxStateTrace* trace, size_t pos, SyntaxLexState state)
-{
-    if (trace) {
-        trace->Set(pos, state);
+    if (trace.Wants(pos)) {
+        trace.Set(pos, state);
     }
 }
 
@@ -991,7 +984,7 @@ SyntaxTokenType DiffLineType(std::string_view line) noexcept
 // 状態はハンクの中かどうかと、直前の行が旧ファイルのヘッダかどうかと、行の途中から始めること。
 // 続きのノードは自分のテキストしか読めないので、ノードの末尾 2 行にある "--- " はヘッダでも先読みできず、削除行の色になる。
 // 色の付く行は行全体が 1 つのトークンなので、行の途中から始めた残りに出すトークンは無い (残りの 2 つは行を読んだ後の値)。
-void TokenizeDiff(std::string_view text, size_t begin, SyntaxLexState state, std::vector<SyntaxToken>& tokens, SyntaxStateTrace* trace)
+void TokenizeDiff(std::string_view text, size_t begin, SyntaxLexState state, std::vector<SyntaxToken>& tokens, SyntaxStateTrace& trace)
 {
     constexpr SyntaxLexState kInHunk = 1;
     constexpr SyntaxLexState kAfterOldHeader = 2;
@@ -1030,7 +1023,7 @@ void TokenizeDiff(std::string_view text, size_t begin, SyntaxLexState state, std
         NoteLineInterior(trace, text, pos, eol, head, packed() | kMidLine);
         pos = eol + 1;
     }
-    NoteStop(trace, text.size(), packed());
+    trace.Set(text.size(), packed());
 }
 
 // ---------- YAML ----------
@@ -1109,8 +1102,8 @@ struct YamlValueResume {
 };
 
 // キーの後（またはシーケンス要素）の値を行末まで読む。ブロックスカラー（| / >）が始まるなら true。
-// at は値の途中から読むときの状態で、trace があれば値の途中の状態を残す。
-bool ScanYamlValue(std::string_view text, size_t i, size_t eol, std::vector<SyntaxToken>& tokens, YamlValueResume at, SyntaxStateTrace* trace)
+// at は値の途中から読むときの状態で、trace が求めていれば値の途中の状態を残す。
+bool ScanYamlValue(std::string_view text, size_t i, size_t eol, std::vector<SyntaxToken>& tokens, YamlValueResume at, SyntaxStateTrace& trace)
 {
     static constexpr CharSet kFlowIndicators{ ",[]{}" };
     int flow_depth = at.flow_depth;
@@ -1174,7 +1167,7 @@ bool ScanYamlValue(std::string_view text, size_t i, size_t eol, std::vector<Synt
 }
 
 // インデントが parent_indent より深い行（と空行）をブロックスカラーの本文として String にする。返り値は本文直後の行頭。
-size_t ScanYamlBlockScalar(std::string_view text, size_t pos, size_t parent_indent, std::vector<SyntaxToken>& tokens, SyntaxStateTrace* trace)
+size_t ScanYamlBlockScalar(std::string_view text, size_t pos, size_t parent_indent, std::vector<SyntaxToken>& tokens, SyntaxStateTrace& trace)
 {
     while (pos < text.size()) {
         NoteState(trace, pos, YamlBlockScalarState(parent_indent));
@@ -1192,7 +1185,7 @@ size_t ScanYamlBlockScalar(std::string_view text, size_t pos, size_t parent_inde
     return pos;
 }
 
-void TokenizeYaml(std::string_view text, size_t begin, SyntaxLexState state, std::vector<SyntaxToken>& tokens, SyntaxStateTrace* trace)
+void TokenizeYaml(std::string_view text, size_t begin, SyntaxLexState state, std::vector<SyntaxToken>& tokens, SyntaxStateTrace& trace)
 {
     size_t pos = begin;
     // 本文の途中でテキストが尽きたら、末尾の状態も本文の中。
@@ -1203,8 +1196,8 @@ void TokenizeYaml(std::string_view text, size_t begin, SyntaxLexState state, std
     };
     // 行を読み終えた後。改行が無いままテキストが尽きた行は NoteLineInterior と同じく、行の頭 (状態は head) から後ろを決めない。
     const auto end_line = [&](size_t eol, SyntaxLexState head, bool block_scalar, size_t indent) {
-        if (trace && eol >= text.size() && eol > pos) {
-            trace->SetUnsettledLine(pos, head, text.size());
+        if (eol >= text.size() && eol > pos) {
+            trace.SetUnsettledLine(pos, head, text.size());
         }
         pos = eol + 1;
         if (block_scalar) {
@@ -1254,7 +1247,7 @@ void TokenizeYaml(std::string_view text, size_t begin, SyntaxLexState state, std
         }
         end_line(eol, 0, ScanYamlValue(until_eol, i, eol, tokens, { .indent = indent }, trace), indent);
     }
-    NoteStop(trace, text.size(), tail);
+    trace.Set(text.size(), tail);
 }
 
 // ---------- TOML ----------
@@ -1345,12 +1338,12 @@ constexpr SyntaxLexState kTomlMidLine = kTomlNoKey << 1;
 
 // 1 文字ずつ進む lexer が、状態を残すために次に解析を区切る位置。ループの中で毎回確かめると、状態を残さないふだんの解析まで
 // 1 割遅くなるので (BM_TokenizeLanguage/toml が 28.7 → 32.8µs)、区切りまでを内側のループで進め、その外で状態を残す。
-size_t NextStateStop(const SyntaxStateTrace* trace, size_t text_size) noexcept
+size_t NextStateStop(const SyntaxStateTrace& trace, size_t text_size) noexcept
 {
-    return trace ? std::min(trace->next_wanted(), text_size) : text_size;
+    return std::min(trace.next_wanted(), text_size);
 }
 
-void TokenizeToml(std::string_view text, size_t begin, SyntaxLexState state, std::vector<SyntaxToken>& tokens, SyntaxStateTrace* trace)
+void TokenizeToml(std::string_view text, size_t begin, SyntaxLexState state, std::vector<SyntaxToken>& tokens, SyntaxStateTrace& trace)
 {
     // 括弧の深さごとに '{' (インラインテーブル) か '[' (配列) かを覚える。キーはテーブル直下でのみ現れる。
     DepthFlags inline_tables = UnpackDepthFlags(state);
@@ -1428,7 +1421,7 @@ void TokenizeToml(std::string_view text, size_t begin, SyntaxLexState state, std
             }
             i = EmitRange(tokens, i, e, ClassifyScalar(text.substr(i, e - i)));
         }
-        NoteStop(trace, i, PackDepth(depth, inline_tables) | (expect_key ? 0 : kTomlNoKey) | (line_start ? 0 : kTomlMidLine));
+        trace.Set(i, PackDepth(depth, inline_tables) | (expect_key ? 0 : kTomlNoKey) | (line_start ? 0 : kTomlMidLine));
         if (i >= n) {
             break;
         }
@@ -1440,7 +1433,7 @@ void TokenizeToml(std::string_view text, size_t begin, SyntaxLexState state, std
 // 状態は行の途中から始めるときの読み方で、行から行へは持ち越さない。長い 1 行を途中で区切った続きを行の頭として読むと、
 // [section] や値の後ろ、区切りの無い行の続きにある '=' でキーを始めてしまう。
 // 区切りまでは行の頭の状態 (0) のままでよい (続くキーの後ろから読めば、同じ区切りを見つける)。
-void TokenizeIni(std::string_view text, size_t begin, SyntaxLexState state, std::vector<SyntaxToken>& tokens, SyntaxStateTrace* trace)
+void TokenizeIni(std::string_view text, size_t begin, SyntaxLexState state, std::vector<SyntaxToken>& tokens, SyntaxStateTrace& trace)
 {
     // 区切りの後ろで、値の頭まで。
     constexpr SyntaxLexState kValue = 1;
@@ -1459,12 +1452,12 @@ void TokenizeIni(std::string_view text, size_t begin, SyntaxLexState state, std:
     };
     // 行 [pos, eol) の途中の状態を残す。value_from より前は行の頭、rest_from より前は kValue、その後ろは kRest。head は pos での状態。
     const auto note_line = [&](size_t pos, size_t eol, SyntaxLexState head, size_t value_from, size_t rest_from) {
-        if (!trace || (trace->next_wanted() > eol && eol != text.size())) {
+        if (trace.next_wanted() > eol && eol != text.size()) {
             return;
         }
         const size_t line_end = std::min(eol + 1, text.size());
-        trace->SetRange(pos + 1, std::min(value_from, line_end), 0);
-        trace->SetRange(value_from, std::min(rest_from, line_end), kValue);
+        trace.SetRange(pos + 1, std::min(value_from, line_end), 0);
+        trace.SetRange(value_from, std::min(rest_from, line_end), kValue);
         NoteLineInterior(trace, text, pos, eol, head, kRest);
     };
     size_t pos = begin;
@@ -1504,7 +1497,7 @@ void TokenizeIni(std::string_view text, size_t begin, SyntaxLexState state, std:
         EmitRange(tokens, i, TrimEnd(text, i, sep), SyntaxTokenType::Type);
         note_line(pos, eol, 0, sep + 1, scan_value(sep + 1, end) + 1);
     }
-    NoteStop(trace, text.size(), 0);
+    trace.Set(text.size(), 0);
 }
 
 // ---------- CSS / SCSS ----------
@@ -1609,7 +1602,7 @@ constexpr int kCssStateBits = 11;
 
 // [begin, text.size()) を CSS として走査する。HTML の <style> 内もここを通す。
 template <bool kScss>
-void TokenizeCssRange(std::string_view text, size_t begin, SyntaxLexState state, std::vector<SyntaxToken>& tokens, SyntaxStateTrace* trace)
+void TokenizeCssRange(std::string_view text, size_t begin, SyntaxLexState state, std::vector<SyntaxToken>& tokens, SyntaxStateTrace& trace)
 {
     enum class Mode : uint8_t {
         Selector,
@@ -1686,8 +1679,8 @@ void TokenizeCssRange(std::string_view text, size_t begin, SyntaxLexState state,
                     // ブロック内は、文末より先に '{' が来ればネストしたルールのセレクタ、そうでなければ宣言。
                     // 続きのノードは自分のテキストしか読めないので、文がノードの末尾をまたぐと宣言として読む。
                     const size_t p = text.find_first_of(";{}", i);
-                    if (trace && p == npos) {
-                        trace->SetUnsettled(i, packed(depth, true, mode), n);
+                    if (p == npos) {
+                        trace.SetUnsettled(i, packed(depth, true, mode), n);
                     }
                     mode = p != npos && text[p] == '{' ? Mode::Selector : Mode::Property;
                 }
@@ -1714,7 +1707,7 @@ void TokenizeCssRange(std::string_view text, size_t begin, SyntaxLexState state,
                 break;
             }
         }
-        NoteStop(trace, i, packed(depth, stmt_start, mode));
+        trace.Set(i, packed(depth, stmt_start, mode));
         if (i >= n) {
             break;
         }
@@ -1775,7 +1768,7 @@ constexpr SyntaxLexState MarkupState(MarkupMode mode) noexcept
 // タグ名は Keyword、属性名は Type、属性値は String、文字参照は Number。
 // HTML では <script> / <style> の中身を JS / CSS として色付けする。
 template <bool kHtml>
-void TokenizeMarkup(std::string_view text, size_t begin, SyntaxLexState state, std::vector<SyntaxToken>& tokens, SyntaxStateTrace* trace)
+void TokenizeMarkup(std::string_view text, size_t begin, SyntaxLexState state, std::vector<SyntaxToken>& tokens, SyntaxStateTrace& trace)
 {
     const size_t n = text.size();
     size_t i = begin;
@@ -1791,8 +1784,8 @@ void TokenizeMarkup(std::string_view text, size_t begin, SyntaxLexState state, s
             const size_t lt = text.find('<', i);
             const size_t text_end = lt == npos ? n : lt;
             // '<' まではどこからでも始め直せる。その直後のタグ名から始めるとタグとして読めない。
-            if (trace && trace->Wants(text_end)) {
-                trace->SetRange(i, std::min(text_end + 1, n), MarkupState(MarkupMode::Text));
+            if (trace.Wants(text_end)) {
+                trace.SetRange(i, std::min(text_end + 1, n), MarkupState(MarkupMode::Text));
             }
             // タグ間のテキストだけを探す (& の無い文書でタグごとに末尾まで読まない)
             const auto between = text.substr(0, text_end);
@@ -1854,7 +1847,7 @@ void TokenizeMarkup(std::string_view text, size_t begin, SyntaxLexState state, s
                     continue;
                 }
                 if (j >= stop) [[unlikely]] {
-                    trace->Set(j, MarkupState(mode));
+                    trace.Set(j, MarkupState(mode));
                     stop = NextStateStop(trace, n);
                 }
                 if (c == '>') {
@@ -1911,8 +1904,8 @@ void TokenizeMarkup(std::string_view text, size_t begin, SyntaxLexState state, s
         if (mode == MarkupMode::Script) {
             const size_t close = FindClosingTag(text, i, "script");
             // 中身はどのトークンの外からでも JS として始め直せる。
-            if (trace && close > i && trace->Wants(close - 1)) {
-                trace->SetRange(i, close, MarkupState(mode));
+            if (close > i && trace.Wants(close - 1)) {
+                trace.SetRange(i, close, MarkupState(mode));
             }
             TokenizeRange<JS_LEXER_CONFIG>(text.substr(0, close), i, kw::JS_KEYWORDS, kw::JS_TYPES, tokens);
             tail = MarkupState(close == n ? mode : MarkupMode::Text);
@@ -1920,21 +1913,17 @@ void TokenizeMarkup(std::string_view text, size_t begin, SyntaxLexState state, s
         }
         else {
             const size_t close = FindClosingTag(text, i, "style");
-            if (trace) {
-                trace->outer = MarkupState(mode);
-            }
+            trace.outer = MarkupState(mode);
             TokenizeCssRange<false>(text.substr(0, close), i, css_state, tokens, trace);
-            if (trace) {
-                trace->outer = 0;
-            }
+            trace.outer = 0;
             style_open = close == n;
             tail = MarkupState(MarkupMode::Text);
             i = close;
         }
         mode = MarkupMode::Text;
     }
-    if (trace && !style_open) {
-        trace->Set(n, tail);
+    if (!style_open) {
+        trace.Set(n, tail);
     }
 }
 
@@ -1942,7 +1931,7 @@ void TokenizeMarkup(std::string_view text, size_t begin, SyntaxLexState state, s
 
 // 行頭の命令を Keyword とし、引数は継続行も含めてシェルとして色付けする。
 // 状態は行の途中 (継続行と、長い行を区切った続き) かどうか。途中から始めた行は、論理行の終わりまでシェルとして読む。
-void TokenizeDockerfile(std::string_view text, size_t begin, SyntaxLexState state, std::vector<SyntaxToken>& tokens, SyntaxStateTrace* trace)
+void TokenizeDockerfile(std::string_view text, size_t begin, SyntaxLexState state, std::vector<SyntaxToken>& tokens, SyntaxStateTrace& trace)
 {
     constexpr SyntaxLexState kShellRest = 1;
     size_t pos = begin;
@@ -1984,7 +1973,7 @@ void TokenizeDockerfile(std::string_view text, size_t begin, SyntaxLexState stat
         NoteLineInterior(trace, text, pos, end, 0, kShellRest);
         pos = end + 1;
     }
-    NoteStop(trace, text.size(), 0);
+    trace.Set(text.size(), 0);
 }
 
 // ---------- Makefile ----------
@@ -2120,7 +2109,7 @@ bool TokenizeMakeLine(std::string_view text, size_t pos, size_t end, bool& in_ru
 
 // 状態は次の行がレシピになりうるかと、行の途中 (継続行と、長い行を区切った続き) ならその残りの読み方。残りはレシピならシェル、
 // ほかは変数参照とコメントだけを色付けする (ターゲットや代入の名前が途中より後ろまで続く行は、その分を色付けしない)。
-void TokenizeMakefile(std::string_view text, size_t begin, SyntaxLexState state, std::vector<SyntaxToken>& tokens, SyntaxStateTrace* trace)
+void TokenizeMakefile(std::string_view text, size_t begin, SyntaxLexState state, std::vector<SyntaxToken>& tokens, SyntaxStateTrace& trace)
 {
     constexpr SyntaxLexState kInRule = 1;
     constexpr SyntaxLexState kRecipeRest = 2;
@@ -2146,7 +2135,7 @@ void TokenizeMakefile(std::string_view text, size_t begin, SyntaxLexState state,
         NoteLineInterior(trace, text, pos, end, head, (in_rule ? kInRule : 0) | (recipe ? kRecipeRest : kTextRest));
         pos = end + 1;
     }
-    NoteStop(trace, text.size(), in_rule ? kInRule : 0);
+    trace.Set(text.size(), in_rule ? kInRule : 0);
 }
 
 // ---------- Haskell / Lisp 共通 ----------
@@ -2441,7 +2430,7 @@ constexpr SyntaxLexState LispState(int depth, DepthFlags plain_children, bool ca
 }
 
 void TokenizeLisp(std::string_view text, const LispDialect& d, size_t begin, SyntaxLexState state, std::vector<SyntaxToken>& tokens,
-                  SyntaxStateTrace* trace)
+                  SyntaxStateTrace& trace)
 {
     const size_t n = text.size();
     // 深さごとに「直下のリストは呼び出しではない」を覚える (let の束縛リスト、cond の節の親)
@@ -2541,7 +2530,7 @@ void TokenizeLisp(std::string_view text, const LispDialect& d, size_t begin, Syn
             EmitRange(tokens, i, e, type);
             i = std::max(e, i + 1);
         }
-        NoteStop(trace, i, LispState(depth, plain_children, call_head, define_name, plain_list_next));
+        trace.Set(i, LispState(depth, plain_children, call_head, define_name, plain_list_next));
         if (i >= n) {
             break;
         }
@@ -2839,7 +2828,7 @@ SyntaxLexState VimMarkerHash(std::string_view marker) noexcept
 // 行の途中から始めること。行の途中から始めた残りは式として読み (コマンドの位置にしない)、ヒアドキュメントを始める行の残りは
 // 色付けせずに本文へ進む。
 void TokenizeVim(std::string_view text, bool vim9_language, size_t begin, SyntaxLexState state, std::vector<SyntaxToken>& tokens,
-                 SyntaxStateTrace* trace)
+                 SyntaxStateTrace& trace)
 {
     constexpr SyntaxLexState kResumed = 1;
     constexpr SyntaxLexState kVim9 = 2;
@@ -2873,9 +2862,7 @@ void TokenizeVim(std::string_view text, bool vim9_language, size_t begin, Syntax
             p = line_end + 1;
         }
         // 終端の行の頭から始めても、本文が空のヒアドキュメントとして同じ結果になる。
-        if (trace) {
-            trace->SetRange(pos, std::min(resume, n), heredoc_state);
-        }
+        trace.SetRange(pos, std::min(resume, n), heredoc_state);
         if (kind == VimHeredoc::Kind::Lua) {
             TokenizeRange<LUA_LEXER_CONFIG>(text.substr(0, body_end), pos, kw::LUA_KEYWORDS, kw::LUA_TYPES, tokens);
         }
@@ -2926,7 +2913,7 @@ void TokenizeVim(std::string_view text, bool vim9_language, size_t begin, Syntax
         const bool continuation = i < eol && text[i] == '\\';
         scan_line(eol, continuation ? i + 1 : i, !continuation, line_state);
     }
-    NoteStop(trace, n, tail);
+    trace.Set(n, tail);
 }
 
 } // namespace
@@ -3172,17 +3159,10 @@ bool HasMultilineTokenStart(std::string_view text) noexcept
     }
     return false;
 }
-// 状態を持たない専用 lexer の解析だった。トークンの頭からなら、どこからでも状態なしで始め直せる。
-void MarkStateless(SyntaxStateTrace* trace) noexcept
-{
-    if (trace) {
-        trace->SetStateless();
-    }
-}
 
 // 専用 lexer の言語を begin から解析する。
 void TokenizeStateful(std::string_view text, SyntaxLanguage language, size_t begin, SyntaxLexState state, std::vector<SyntaxToken>& tokens,
-                      SyntaxStateTrace* trace)
+                      SyntaxStateTrace& trace)
 {
     switch (language) {
     case SyntaxLanguage::Yaml:
@@ -3206,7 +3186,7 @@ void TokenizeStateful(std::string_view text, SyntaxLanguage language, size_t beg
     case SyntaxLanguage::Makefile:
         return TokenizeMakefile(text, begin, state, tokens, trace);
     case SyntaxLanguage::Haskell:
-        MarkStateless(trace);
+        trace.SetStateless();
         return TokenizeHaskell(text, begin, tokens);
     case SyntaxLanguage::Clojure:
         return TokenizeLisp(text, CLOJURE_DIALECT, begin, state, tokens, trace);
@@ -3221,7 +3201,7 @@ void TokenizeStateful(std::string_view text, SyntaxLanguage language, size_t beg
     case SyntaxLanguage::Vim9:
         return TokenizeVim(text, true, begin, state, tokens, trace);
     default:
-        MarkStateless(trace);
+        trace.SetStateless();
         return;
     }
 }
@@ -3307,14 +3287,15 @@ void AppendTokens(std::string_view text, SyntaxLanguage language, std::vector<Sy
     // TokenizeRange で解析する言語は、状態がトークンの中にしか無いので、トークンの外ならどこからでも始められる。ただし行の頭で
     // だけ効くトークンを持つ言語は、行の途中から始めることを state (kSyntaxMidLine) で受け取る (受け取らないと、長い 1 行を
     // 区切った続きのノードの頭の rem や # を行の頭として読み、続きがまるごとコメントになる)。
+    // 状態を残さないときは、Reset していない trace に残させて捨てる。lexer は trace の有無を確かめずに済む。
+    SyntaxStateTrace unused;
+    SyntaxStateTrace& t = trace ? *trace : unused;
     const bool by_config = VisitLexerConfig(language, [&]<LexerConfig Cfg>(kw::KeywordTable keywords, kw::KeywordTable types) {
-        if (trace) {
-            trace->SetStateless(kHasLineHeadTokens<Cfg>);
-        }
+        t.SetStateless(kHasLineHeadTokens<Cfg>);
         TokenizeRange<Cfg>(text, begin, keywords, types, tokens, state != kSyntaxMidLine);
     });
     if (!by_config) {
-        TokenizeStateful(text, language, begin, state, tokens, trace);
+        TokenizeStateful(text, language, begin, state, tokens, t);
     }
 }
 
