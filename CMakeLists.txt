@@ -1,7 +1,7 @@
 cmake_minimum_required(VERSION 4.2)
 # 版と説明はここにだけ書く。rc の VERSIONINFO と設定ダイアログの表示は下で作る mendo_version.h から、
 # MSIX のマニフェストは configure_file で読む。
-project(mendo VERSION 0.5.2.0 DESCRIPTION "mendo - Insanely Fast Markdown Viewer" LANGUAGES CXX C)
+project(mendo VERSION 1.0.0.0 DESCRIPTION "mendo - Insanely Fast Markdown Viewer" LANGUAGES CXX C)
 # rc の FILEVERSION が 4 つの数を取るので、リリースのタグ (v0.5.1.0) と同じ 4 つで書く。
 # 4 つ目は Microsoft Store が MSIX の版に使うので 0 に限る (直しの版は 3 つ目を上げる)。
 if(NOT PROJECT_VERSION_TWEAK EQUAL 0)
