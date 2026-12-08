@@ -5,6 +5,10 @@ project(mendo VERSION 0.5.2.0 LANGUAGES CXX C)
 if(PROJECT_VERSION_TWEAK STREQUAL "")
     message(FATAL_ERROR "mendo: project(VERSION) needs four components, e.g. 0.5.1.0.")
 endif()
+# MSIX の版の 4 つ目は Microsoft Store が使うので、パッケージに入れる版は 0 で終わる必要がある。
+if(NOT PROJECT_VERSION_TWEAK EQUAL 0)
+    message(FATAL_ERROR "mendo: the fourth component of project(VERSION) must be 0 for the Microsoft Store package.")
+endif()
 # コンパイル定義で渡すと上げるたびに全部の翻訳単位が組み直しになるので、ヘッダーにして読むファイルを絞る。
 set(MENDO_GENERATED_DIR "${CMAKE_BINARY_DIR}/generated")
 configure_file(src/util/mendo_version.h.in "${MENDO_GENERATED_DIR}/mendo_version.h" @ONLY)
@@ -238,6 +242,39 @@ target_link_options(mendo PRIVATE
 target_link_options(mendo PRIVATE /MANIFEST:NO)
 
 target_precompile_headers(mendo REUSE_FROM mendo_core)
+
+# ---- Microsoft Store 用の MSIX パッケージ ----
+# --target mendo_msix で build/mendo_<版>_x64.msix を作る。通常のビルドには含めない。
+# Store が署名し直すので署名はしない。手元では開発者モードで build/msix を
+# Add-AppxPackage -Register で入れて試す (msix/mendo.exe を直接起動するとパッケージの外で動く)。
+cmake_host_system_information(RESULT MENDO_KITS_ROOT QUERY WINDOWS_REGISTRY
+    "HKLM/SOFTWARE/Microsoft/Windows Kits/Installed Roots" VALUE KitsRoot10)
+file(TO_CMAKE_PATH "${MENDO_KITS_ROOT}" MENDO_KITS_ROOT)
+foreach(_mendo_tool IN ITEMS makeappx makepri)
+    string(TOUPPER "${_mendo_tool}" _mendo_var)
+    find_program(MENDO_${_mendo_var} ${_mendo_tool}.exe
+        HINTS "${MENDO_KITS_ROOT}/bin/${CMAKE_VS_WINDOWS_TARGET_PLATFORM_VERSION}/x64" "$ENV{WindowsSdkVerBinPath}/x64"
+        NO_DEFAULT_PATH)
+endforeach()
+unset(_mendo_tool)
+unset(_mendo_var)
+if(MENDO_MAKEAPPX AND MENDO_MAKEPRI)
+    set(MENDO_MSIX_LAYOUT "${CMAKE_BINARY_DIR}/msix")
+    configure_file(res/msix/AppxManifest.xml.in "${MENDO_GENERATED_DIR}/AppxManifest.xml" @ONLY)
+    # ロゴの名前の修飾子 (scale-200 など) から表示に合う画像を選ばせるため、resources.pri を作って入れる。
+    add_custom_target(mendo_msix
+        COMMAND ${CMAKE_COMMAND} -E rm -rf "${MENDO_MSIX_LAYOUT}"
+        COMMAND ${CMAKE_COMMAND} -E copy_directory "${CMAKE_SOURCE_DIR}/res/msix/Assets" "${MENDO_MSIX_LAYOUT}/Assets"
+        COMMAND ${CMAKE_COMMAND} -E copy "$<TARGET_FILE:mendo>" "${MENDO_GENERATED_DIR}/AppxManifest.xml" "${MENDO_MSIX_LAYOUT}"
+        COMMAND "${MENDO_MAKEPRI}" new /pr "${MENDO_MSIX_LAYOUT}" /cf "${CMAKE_SOURCE_DIR}/res/msix/priconfig.xml"
+            /mn "${MENDO_MSIX_LAYOUT}/AppxManifest.xml" /of "${MENDO_MSIX_LAYOUT}/resources.pri" /o
+        COMMAND "${MENDO_MAKEAPPX}" pack /d "${MENDO_MSIX_LAYOUT}" /p "${CMAKE_BINARY_DIR}/mendo_${PROJECT_VERSION}_x64.msix" /o
+        VERBATIM
+    )
+    add_dependencies(mendo_msix mendo)
+else()
+    message(STATUS "mendo: makeappx/makepri not found; the mendo_msix target is not available.")
+endif()
 
 # ---- アセンブラリスト出力（オプション） ----
 # /GL 有効時はリストをリンカが LTCG 後のコードで書き出す。出力先はコンパイル時に

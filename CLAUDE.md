@@ -41,6 +41,16 @@ cmake --build build_bench --config Release --target mendo_bench -- //v:q //nolog
 build_bench/bench/Release/mendo_bench.exe --benchmark_filter=<正規表現>
 ```
 
+## Microsoft Store 用パッケージ
+
+```bash
+cmake --build build --config Release --target mendo_msix -- //v:q //nologo
+```
+
+- `build/mendo_<版>_x64.msix` ができる。署名は Store がするので、そのまま Partner Center に上げる。
+- 手元で試すときは開発者モードで `Add-AppxPackage -Register build/msix/AppxManifest.xml` し、`mendo` コマンドかスタートメニューから起動する (`build/msix/mendo.exe` を直接起動するとパッケージの外で動く)。外すときは `Get-AppxPackage heiwaboke.mendo | Remove-AppxPackage`。
+- ロゴ (`res/msix/Assets`) はアイコンを変えたら `pwsh scripts/make_msix_assets.ps1` で作り直す。
+
 ## 注意事項
 
 - コメントには背景を簡潔にまとめる
