@@ -2,10 +2,11 @@ cmake_minimum_required(VERSION 4.2)
 # 版と説明はここにだけ書く。rc の VERSIONINFO と設定ダイアログの表示は下で作る mendo_version.h から、
 # MSIX のマニフェストは configure_file で読む。
 project(mendo VERSION 1.0.0.0 DESCRIPTION "mendo - Insanely Fast Markdown Viewer" LANGUAGES CXX C)
-# rc の FILEVERSION が 4 つの数を取るので、リリースのタグ (v0.5.1.0) と同じ 4 つで書く。
-# 4 つ目は Microsoft Store が MSIX の版に使うので 0 に限る (直しの版は 3 つ目を上げる)。
-if(NOT PROJECT_VERSION_TWEAK EQUAL 0)
-    message(FATAL_ERROR "mendo: project(VERSION) needs four components ending in 0, e.g. 0.5.1.0.")
+# rc の FILEVERSION が 4 つの数を取るので、リリースのタグ (v1.0.0.0) と同じ 4 つで書く。
+# Microsoft Store は MSIX の版の 1 つ目に 0 を許さず、4 つ目を自分で使うので、1 つ目は 1 以上・4 つ目は 0 に限る
+# (直しの版は 3 つ目を上げる)。
+if(PROJECT_VERSION_MAJOR LESS 1 OR NOT PROJECT_VERSION_TWEAK EQUAL 0)
+    message(FATAL_ERROR "mendo: project(VERSION) needs four components, the first at least 1 and the last 0, e.g. 1.0.0.0.")
 endif()
 # コンパイル定義で渡すと上げるたびに全部の翻訳単位が組み直しになるので、ヘッダーにして読むファイルを絞る。
 set(MENDO_GENERATED_DIR "${CMAKE_BINARY_DIR}/generated")
