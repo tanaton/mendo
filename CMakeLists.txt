@@ -1,13 +1,11 @@
 cmake_minimum_required(VERSION 4.2)
-# バージョンはここにだけ書く。rc の VERSIONINFO と設定ダイアログの表示は、下で作る mendo_version.h から読む。
-project(mendo VERSION 0.5.2.0 LANGUAGES CXX C)
+# 版と説明はここにだけ書く。rc の VERSIONINFO と設定ダイアログの表示は下で作る mendo_version.h から、
+# MSIX のマニフェストは configure_file で読む。
+project(mendo VERSION 0.5.2.0 DESCRIPTION "mendo - Insanely Fast Markdown Viewer" LANGUAGES CXX C)
 # rc の FILEVERSION が 4 つの数を取るので、リリースのタグ (v0.5.1.0) と同じ 4 つで書く。
-if(PROJECT_VERSION_TWEAK STREQUAL "")
-    message(FATAL_ERROR "mendo: project(VERSION) needs four components, e.g. 0.5.1.0.")
-endif()
-# MSIX の版の 4 つ目は Microsoft Store が使うので、パッケージに入れる版は 0 で終わる必要がある。
+# 4 つ目は Microsoft Store が MSIX の版に使うので 0 に限る (直しの版は 3 つ目を上げる)。
 if(NOT PROJECT_VERSION_TWEAK EQUAL 0)
-    message(FATAL_ERROR "mendo: the fourth component of project(VERSION) must be 0 for the Microsoft Store package.")
+    message(FATAL_ERROR "mendo: project(VERSION) needs four components ending in 0, e.g. 0.5.1.0.")
 endif()
 # コンパイル定義で渡すと上げるたびに全部の翻訳単位が組み直しになるので、ヘッダーにして読むファイルを絞る。
 set(MENDO_GENERATED_DIR "${CMAKE_BINARY_DIR}/generated")
@@ -244,20 +242,11 @@ target_link_options(mendo PRIVATE /MANIFEST:NO)
 target_precompile_headers(mendo REUSE_FROM mendo_core)
 
 # ---- Microsoft Store 用の MSIX パッケージ ----
-# --target mendo_msix で build/mendo_<版>_x64.msix を作る。通常のビルドには含めない。
-# Store が署名し直すので署名はしない。手元では開発者モードで build/msix を
-# Add-AppxPackage -Register で入れて試す (msix/mendo.exe を直接起動するとパッケージの外で動く)。
-cmake_host_system_information(RESULT MENDO_KITS_ROOT QUERY WINDOWS_REGISTRY
-    "HKLM/SOFTWARE/Microsoft/Windows Kits/Installed Roots" VALUE KitsRoot10)
-file(TO_CMAKE_PATH "${MENDO_KITS_ROOT}" MENDO_KITS_ROOT)
-foreach(_mendo_tool IN ITEMS makeappx makepri)
-    string(TOUPPER "${_mendo_tool}" _mendo_var)
-    find_program(MENDO_${_mendo_var} ${_mendo_tool}.exe
-        HINTS "${MENDO_KITS_ROOT}/bin/${CMAKE_VS_WINDOWS_TARGET_PLATFORM_VERSION}/x64" "$ENV{WindowsSdkVerBinPath}/x64"
-        NO_DEFAULT_PATH)
-endforeach()
-unset(_mendo_tool)
-unset(_mendo_var)
+# Store が署名し直すので署名しない。通常のビルドには含めない (使い方は CLAUDE.md)。
+# ツールは VS ジェネレーターがコンパイルに選んだ SDK の版から取る。値に ; を含むので展開は引用符で囲む。
+set(MENDO_SDK_BIN "[HKLM/SOFTWARE/Microsoft/Windows Kits/Installed Roots;KitsRoot10]/bin/${CMAKE_VS_WINDOWS_TARGET_PLATFORM_VERSION}/x64")
+find_program(MENDO_MAKEAPPX makeappx.exe HINTS "${MENDO_SDK_BIN}" NO_DEFAULT_PATH)
+find_program(MENDO_MAKEPRI makepri.exe HINTS "${MENDO_SDK_BIN}" NO_DEFAULT_PATH)
 if(MENDO_MAKEAPPX AND MENDO_MAKEPRI)
     set(MENDO_MSIX_LAYOUT "${CMAKE_BINARY_DIR}/msix")
     configure_file(res/msix/AppxManifest.xml.in "${MENDO_GENERATED_DIR}/AppxManifest.xml" @ONLY)
@@ -271,7 +260,6 @@ if(MENDO_MAKEAPPX AND MENDO_MAKEPRI)
         COMMAND "${MENDO_MAKEAPPX}" pack /d "${MENDO_MSIX_LAYOUT}" /p "${CMAKE_BINARY_DIR}/mendo_${PROJECT_VERSION}_x64.msix" /o
         VERBATIM
     )
-    add_dependencies(mendo_msix mendo)
 else()
     message(STATUS "mendo: makeappx/makepri not found; the mendo_msix target is not available.")
 endif()

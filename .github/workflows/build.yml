@@ -34,7 +34,7 @@ jobs:
         uses: actions/upload-artifact@v7
         with:
           name: mendo-msix
-          path: build/mendo_*_x64.msix
+          path: build/*.msix
           if-no-files-found: error
 
   release:

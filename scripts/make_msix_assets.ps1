@@ -20,7 +20,7 @@ $sources = @(
     @{ Size = 32; Path = 'res/mendo_32x32.png' }
     @{ Size = 64; Path = 'res/mendo_64x64.png' }
     @{ Size = 256; Path = 'res/mendo_256x256.png' }
-    @{ Size = 740; Path = 'example/image/mendo_740x740.png' }
+    @{ Size = 740; Path = 'res/mendo_740x740.png' }
 )
 
 # 名前の修飾子 (scale-200 など) は makepri が resources.pri に索引し、表示する倍率や大きさで選ばれる。
@@ -44,14 +44,14 @@ New-Item -ItemType Directory -Force $out | Out-Null
 foreach ($name in $images.Keys) {
     $size = $images[$name]
     $source = $sources | Where-Object { $_.Size -ge $size } | Select-Object -First 1
-    $src = $source.Path
-    Write-Host "$name ($size px, from $src)"
+    $src = Join-Path $root $source.Path
+    Write-Host "$name ($size px, from $($source.Path))"
     # GDI+ は同じ大きさでも半透明の縁の色を丸めるので、写すだけにする。
     if ($source.Size -eq $size) {
-        Copy-Item (Join-Path $root $src) (Join-Path $out $name)
+        Copy-Item $src (Join-Path $out $name)
         continue
     }
-    $from = [System.Drawing.Bitmap]::new((Join-Path $root $src))
+    $from = [System.Drawing.Bitmap]::new($src)
     $to = [System.Drawing.Bitmap]::new($size, $size, [System.Drawing.Imaging.PixelFormat]::Format32bppArgb)
     $g = [System.Drawing.Graphics]::FromImage($to)
     # 縁の外を透明として混ぜないよう、端の画素を折り返して補間させる。

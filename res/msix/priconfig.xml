@@ -1,7 +1,7 @@
 <?xml version="1.0" encoding="UTF-8" standalone="yes"?>
-<!-- makepri の設定。makepri createconfig の既定から <packaging> を除いた。あると倍率ごとに resources.scale-*.pri へ
-     分けられ、それはバンドルのリソースパックでしか読まれないので、1 つの msix では scale-100 以外の画像が引けない。 -->
-<resources targetOsVersion="10.0.0" majorVersion="1">
+<!-- makepri の設定。makepri createconfig の既定から <packaging> と使わない索引器を除いた。<packaging> があると倍率ごとに
+     resources.scale-*.pri へ分けられ、それはバンドルのリソースパックでしか読まれないので、1 つの msix では scale-100 以外の画像が引けない。 -->
+<resources targetOsVersion="10.0.0">
   <index root="\" startIndexAt="\">
     <default>
       <qualifier name="Language" value="en-US"/>
