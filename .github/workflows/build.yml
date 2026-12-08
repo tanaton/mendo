@@ -19,11 +19,23 @@ jobs:
       - name: Build
         run: cmake --build build --config Release
 
+      - name: Package MSIX
+        run: cmake --build build --config Release --target mendo_msix
+
       - name: Upload artifact
         uses: actions/upload-artifact@v7
         with:
           name: mendo
           path: build/Release/mendo.exe
+
+      # Store が署名し直すので署名していない。そのままでは入れられないので Release には付けず、
+      # Partner Center に上げるためだけに成果物として残す。
+      - name: Upload MSIX artifact
+        uses: actions/upload-artifact@v7
+        with:
+          name: mendo-msix
+          path: build/mendo_*_x64.msix
+          if-no-files-found: error
 
   release:
     needs: build
