@@ -22,7 +22,7 @@ struct MermaidContext;
 struct MermaidOutcome {
     enum class Status : uint8_t {
         Drawn,
-        // コードの誤りなら error に mermaid の文言。エンジンを用意できなかったときは error が空で、図のせいにしない。
+        // コードの誤りなら error に mermaid の文言。エンジンを用意できない・描き終わらないときは error が空で、図のせいにしない。
         Error,
         Unsupported, // 描画命令にできない要素がある
         Cancelled,
@@ -71,7 +71,8 @@ public:
     // KaTeX の HTML を配置する。JS を動かさないので、mermaid の配置の途中 (ラベルの数式の箱) からも呼べる。
     std::shared_ptr<const MathDrawing> LayoutHtml(std::string_view html, float font_size);
     // tex の KaTeX の HTML。覚えていればそれを、無ければ context で KaTeX を動かして覚える。KaTeX が描けない TeX は null。
-    // KaTeX を動かせないか止めたときは nullopt で、止めたときの割り込みの例外は context に残す (JS から呼んだら伝える)。
+    // KaTeX を動かせないか、止めたかスタックやメモリが足りなかったときは nullopt で覚えない。止めたときの割り込みの例外は
+    // context に残す (JS から呼んだら伝える)。
     // KaTeX は JS のスタックを深く使うので、mermaid の配置の途中では呼ばない。
     std::optional<std::shared_ptr<const std::string>> KatexHtml(MermaidContext& context, std::string_view tex);
 

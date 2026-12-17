@@ -400,7 +400,8 @@ TEST_F(MermaidEngineTest, TooDeepMathFailsWithoutOverflowingStack)
 }
 
 // スタックの小さいスレッドでは JS に使わせる量も減らし、深い数式は溢れさせずに描けない式として返す。
-// 別のスレッドで作ったランタイムを使い回しても、走らせるスレッドのスタックで決める。
+// 別のスレッドで作ったランタイムを使い回しても、走らせるスレッドのスタックで決める。スタックが足りなかった式は描けない TeX
+// として覚えないので、スタックの足りるスレッドでは同じ式も描ける。
 TEST_F(MermaidEngineTest, SmallStackThreadLimitsNestingInsteadOfOverflowing)
 {
     const auto engine = NewEngine();
@@ -413,7 +414,7 @@ TEST_F(MermaidEngineTest, SmallStackThreadLimitsNestingInsteadOfOverflowing)
         EXPECT_EQ(math(NestedTex("\\frac{", "}{b}", 12)), nullptr);
         EXPECT_NE(math("y^2"), nullptr);
     });
-    EXPECT_NE(math(NestedTex("\\frac{", "}{c}", 12)), nullptr);
+    EXPECT_NE(math(NestedTex("\\frac{", "}{b}", 12)), nullptr);
 }
 
 // mermaid は入れ子を 100 段で止める (maxDepth)。上限いっぱいの subgraph と mindmap も JS のスタックに収まって描け、

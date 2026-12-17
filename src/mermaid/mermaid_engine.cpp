@@ -129,12 +129,13 @@ JSValue NewString(JSContext* ctx, std::wstring_view s)
 }
 
 // mermaid の文言は 2 行目から原文の抜き出しと位置の印 (^) が続き、1 行に畳む表示 (SanitizeErrorMessage) では読めないので、
-// 位置と要約の 1 行目だけを使う。
+// 位置と要約の 1 行目だけを使う。Error でない理由は、文字列ならそのまま使い、ほかは汎用の文言にする。
 std::wstring ErrorText(JSContext* ctx, JSValueConst error)
 {
-    JSValue message = JS_GetPropertyStr(ctx, error, "message");
+    // message はオブジェクトからだけ引く (undefined などから引くと TypeError が残る)。
+    JSValue message = JS_IsObject(error) ? JS_GetPropertyStr(ctx, error, "message") : JS_DupValue(ctx, error);
     size_t length = 0;
-    const char* s = JS_ToCStringLen(ctx, &length, JS_IsString(message) ? message : error);
+    const char* s = JS_IsString(message) ? JS_ToCStringLen(ctx, &length, message) : nullptr;
     const std::string_view text = s ? std::string_view{ s, length } : std::string_view{};
     std::wstring out = string_convert::Utf8ToWide(text.substr(0, text.find('\n')));
     JS_FreeCString(ctx, s);
@@ -167,6 +168,8 @@ struct MermaidContext {
     std::optional<DiagramTextMeasurer> measurer;
     // 描いている図のラベルの数式。数式の箱 (layoutMath) が足し、DrawingFromMermaidSvg が読む。
     std::vector<DiagramMathLabel> labels;
+    // 中の状態が分からない (読み込めない・確定しない Promise がある)。Release は使い回さずに捨てる。
+    bool broken = false;
 
     bool Stopped() const noexcept
     {
@@ -319,7 +322,7 @@ JSValue LabelHtml(JSContext* ctx, JSValueConst, int, JSValueConst* argv)
     const auto html = context.engine->KatexHtml(context, { tex, length });
     JS_FreeCString(ctx, tex);
     if (!html) {
-        // 止めたときは割り込みの例外をそのまま伝える。
+        // 止めたときは割り込みの例外をそのまま伝える。ほかの失敗は TeX のまま書かせる。
         return JS_HasException(ctx) ? JS_EXCEPTION : JS_NULL;
     }
     return *html ? JS_NewStringLen(ctx, (*html)->data(), (*html)->size()) : JS_NULL;
@@ -333,6 +336,7 @@ int CheckCancel(JSContext*, void* context)
 
 // value (Promise ならその確定まで) を待つ。ジョブを全部流してから、値か、例外・拒否の理由を unexpected で返す。
 // 割り込み (取り消し) はジョブの中で捕まえられずに JS_ExecutePendingJob から出てくるので、それも理由として返す。
+// ジョブを流し切っても確定しない Promise は、ランタイムに壊れた印を付けて undefined を返す。
 std::expected<JSValue, JSValue> Await(MermaidContext& context, JSValue value)
 {
     JSContext* ctx = context.ctx;
@@ -366,6 +370,9 @@ std::expected<JSValue, JSValue> Await(MermaidContext& context, JSValue value)
     }
     else if (state == JS_PROMISE_REJECTED) {
         out = std::unexpected(JS_PromiseResult(ctx, value));
+    }
+    else {
+        context.broken = true;
     }
     JS_FreeValue(ctx, value);
     return out;
@@ -505,6 +512,9 @@ bool MermaidEngine::EnsureRuntime(MermaidContext& context)
 
 void MermaidEngine::Release(std::unique_ptr<MermaidContext> context)
 {
+    if (context->broken) {
+        return;
+    }
     const std::lock_guard lock(mutex_);
     idle_.push_back(std::move(context));
 }
@@ -563,7 +573,17 @@ bool MermaidEngine::EnsureKatex(MermaidContext& context)
     JSContext* ctx = context.ctx;
     // displayMode: $...$ も文中の $$...$$ も大きい形式で描く (分数が読みにくいので)。
     // trust は既定の false のまま (\href・\includegraphics・\htmlClass などを描かない)。
-    constexpr std::string_view kKatexWrapper = "tex => katex.renderToString(tex, { throwOnError: true, displayMode: true, output: 'html' })";
+    // 描けない TeX (KaTeX の ParseError) は null。スタックやメモリが足りないなどのほかの例外は TeX の誤りではないので投げ直す。
+    constexpr std::string_view kKatexWrapper = R"js(tex => {
+  try {
+    return katex.renderToString(tex, { throwOnError: true, displayMode: true, output: 'html' });
+  } catch (e) {
+    if (e instanceof katex.ParseError) {
+      return null;
+    }
+    throw e;
+  }
+})js";
     context.katex = JS_Eval(ctx, kKatexWrapper.data(), kKatexWrapper.size(), "katex-wrapper.js", JS_EVAL_TYPE_GLOBAL);
     if (!JS_IsFunction(ctx, context.katex)) {
         JS_FreeValue(ctx, context.katex);
@@ -628,11 +648,13 @@ std::optional<std::shared_ptr<const std::string>> MermaidEngine::KatexHtml(Merma
     JSValue html = JS_Call(ctx, context.katex, JS_UNDEFINED, 1, &arg);
     JS_FreeValue(ctx, arg);
     if (JS_IsException(html)) {
-        // 止めた式は TeX の誤りではないので覚えない。
-        if (context.Stopped()) {
-            return std::nullopt;
+        // 止めた・スタックやメモリが足りなかった式は TeX の誤りではないので覚えない。止めたときは割り込みの例外を残す。
+        if (!context.Stopped()) {
+            JS_FreeValue(ctx, JS_GetException(ctx));
         }
-        JS_FreeValue(ctx, JS_GetException(ctx));
+        return std::nullopt;
+    }
+    if (JS_IsNull(html)) {
         StoreHtml(key, nullptr);
         return std::shared_ptr<const std::string>{};
     }
@@ -727,6 +749,7 @@ std::expected<std::string, MermaidOutcome> MermaidEngine::RenderSvg(MermaidConte
 {
     using Status = MermaidOutcome::Status;
     if (!EnsureMermaid(context)) {
+        context.broken = true;
         return std::unexpected(MermaidOutcome{});
     }
     JSContext* ctx = context.ctx;
@@ -745,11 +768,11 @@ std::expected<std::string, MermaidOutcome> MermaidEngine::RenderSvg(MermaidConte
     }
     std::expected<std::string, MermaidOutcome> out = std::unexpected(MermaidOutcome{});
     if (!svg) {
-        // 止めた図はコードの誤りではないので、エラーとして確定させない。
+        // 止めた図はコードの誤りではないので、エラーとして確定させない。描き終わらない図はエンジンの失敗にする。
         if (stopped) {
             out.error().status = Status::Cancelled;
         }
-        else {
+        else if (!context.broken) {
             out.error().error = ErrorText(ctx, svg.error());
         }
         JS_FreeValue(ctx, svg.error());
