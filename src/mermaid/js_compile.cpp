@@ -1,6 +1,6 @@
-// pele と KaTeX をビルドの時に QuickJS のバイトコードにする。実行時のコンパイルを最初の図と数式から省き、
-// バイトコードはヒープに写さず exe のリソースから読む。
-// js_compile <入力> <出力> module|global
+// mermaid と KaTeX をビルドの時に QuickJS のバイトコードにする。実行時のコンパイルを最初の図と数式から省き、
+// バイトコードはヒープに写さず exe のリソースから読む。どちらも globalThis に入る 1 ファイルのスクリプト。
+// js_compile <入力> <出力>
 #include <quickjs.h>
 #include <cstdio>
 #include <filesystem>
@@ -11,12 +11,12 @@
 
 int wmain(int argc, wchar_t** argv)
 {
-    if (argc != 4) {
-        std::fputs("usage: js_compile <input> <output> module|global\n", stderr);
+    if (argc != 3) {
+        std::fputs("usage: js_compile <input> <output>\n", stderr);
         return 2;
     }
     const std::filesystem::path input = argv[1];
-    // モジュールの名前はバイトコードに残るので、ビルドの場所に依らないファイル名にする。
+    // 誤りの文言に出す名前。ビルドの場所に依らないファイル名にする。
     const std::string name = input.filename().string();
     std::ifstream in(input, std::ios::binary);
     // JS_Eval は末尾の NUL を要る (std::string が持つ)。
@@ -25,13 +25,12 @@ int wmain(int argc, wchar_t** argv)
         std::fprintf(stderr, "js_compile: cannot read %s\n", name.c_str());
         return 1;
     }
-    const int eval_type = std::wstring_view{ argv[3] } == L"module" ? JS_EVAL_TYPE_MODULE : JS_EVAL_TYPE_GLOBAL;
     JSRuntime* rt = JS_NewRuntime();
     JSContext* ctx = rt ? JS_NewContext(rt) : nullptr;
     if (!ctx) {
         return 1;
     }
-    JSValue compiled = JS_Eval(ctx, source.c_str(), source.size(), name.c_str(), eval_type | JS_EVAL_FLAG_COMPILE_ONLY);
+    JSValue compiled = JS_Eval(ctx, source.c_str(), source.size(), name.c_str(), JS_EVAL_TYPE_GLOBAL | JS_EVAL_FLAG_COMPILE_ONLY);
     int status = 1;
     if (JS_IsException(compiled)) {
         JSValue error = JS_GetException(ctx);
@@ -41,7 +40,7 @@ int wmain(int argc, wchar_t** argv)
         JS_FreeValue(ctx, error);
     }
     else {
-        // 位置の情報を除いてバイトコードを小さくする。pele も KaTeX も文言に位置を使わない。
+        // 位置の情報を除いてバイトコードを小さくする。mermaid も KaTeX も文言に JS の位置を使わない。
         size_t size = 0;
         uint8_t* bytes = JS_WriteObject(ctx, &size, compiled, JS_WRITE_OBJ_BYTECODE | JS_WRITE_OBJ_STRIP_SOURCE | JS_WRITE_OBJ_STRIP_DEBUG);
         if (bytes) {

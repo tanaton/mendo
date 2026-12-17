@@ -7,7 +7,6 @@
 #include "inline_math.h"
 #include "layout_cache.h"
 #include "mermaid_renderer_interface.h"
-#include "mermaid_util.h"
 #include "theme.h"
 #include "viewport_manager.h"
 #include <algorithm>
@@ -88,7 +87,7 @@ bool ResourceManager::ApplyMermaidCacheHeights(IndexRange range)
     const auto& nodes = state_.document.doc.GetNodes();
     bool any_applied = false;
     for (size_t i : VisibleSlice(state_.document.doc.GetDiagramNodeIndices(), range)) {
-        if (const auto size = mermaid_.KnownSize(nodes[i], content_width, dark_mode)) {
+        if (const auto size = mermaid_.KnownSize(nodes[i], dark_mode)) {
             const float node_width = layout::NodeContentWidth(nodes[i], theme, content_width);
             // 引き継いだ図は高さが変わらないので、Y の再計算を呼ばせない。
             const float height = layout::DiagramDisplayHeight(size->width, size->height, node_width);
@@ -136,18 +135,17 @@ void ResourceManager::RequestMermaidRenders()
     }
 
     const bool dark_mode = state_.theme->dark;
-    InvalidateDiagramsForRequestChange(content_width, dark_mode);
     DropQueuesIfJumped();
     mermaid_.BeginRequestPass();
     // 拡大表示の図は本文の範囲の外にもあるので、範囲に依らず頼む。見ている窓の図なので本文より先に並べる。
-    host_.RequestViewerDrawing(content_width, dark_mode);
+    host_.RequestViewerDrawing(dark_mode);
     // 同期キャッシュヒットの度に再レイアウトせず、まとめて 1 回だけ行う。Y の再計算は変わった範囲に限る。
     IndexRange changed;
     const auto slices = PrioritizedSlices(state_.document.doc.GetDiagramNodeIndices());
     for (const size_t i : slices | std::views::join) {
         RequestDiagramRender(i, content_width, dark_mode, changed);
     }
-    // この回で置き換わった結果 (テーマ・幅・コードの変更)、範囲の外へ出た図 (EvictOffscreenResources) と、届いたが
+    // この回で置き換わった結果 (テーマ・コードの変更)、範囲の外へ出た図 (EvictOffscreenResources) と、届いたが
     // どの図も受け取らなかった結果のコマンドリストを、まとめて手放す。
     mermaid_.ReleaseIdleDrawings();
     if (!changed.empty()) {
@@ -362,7 +360,7 @@ void ResourceManager::RequestDiagramRender(size_t i, float content_width, bool d
         return;
     }
     const Node& node = state_.document.doc.GetNodes()[i];
-    if (!mermaid_.RequestRender(node, diagram, content_width, dark_mode)) {
+    if (!mermaid_.RequestRender(node, diagram, dark_mode)) {
         return;
     }
     // 失敗 (エラー確定) でも、プレースホルダーの文言と、文言を見せる高さが変わる。
@@ -451,30 +449,15 @@ std::array<std::span<const size_t>, 3> ResourceManager::PrioritizedSlices(std::s
     return { visible, all.subspan(above + visible.size()), all.first(above) };
 }
 
-void ResourceManager::InvalidateDiagramsForRequestChange(float content_width, bool dark_mode)
+void ResourceManager::OnThemeChanged()
 {
-    const bool requested_before = last_mermaid_content_width_ > 0.0f;
-    // 図はテーマの色を焼き込むので、テーマが変われば全部描き直す
-    const bool dark_changed = requested_before && dark_mode != last_mermaid_dark_mode_;
-    const bool width_changed =
-        requested_before && mermaid_util::QuantizeWidth(content_width) != mermaid_util::QuantizeWidth(last_mermaid_content_width_);
-    if (dark_changed || width_changed) {
-        const float min_width = std::min(content_width, last_mermaid_content_width_);
-        // 不可視の図も旧幅・旧テーマの結果を持ちうるので、全部の図を見る
-        for (size_t i : state_.document.doc.GetDiagramNodeIndices()) {
-            auto* diagram = state_.document.layout_cache.FindDiagram(i);
-            if (!diagram) {
-                continue;
-            }
-            // 幅が変わればエラー結果も変わりうるため、error 込みで再試行させる。描き直しの間は旧幅の結果を仮に表示する。
-            if (dark_changed ||
-                !(diagram->HasImage() && diagram->width > 0 && mermaid_util::UsableAtWidth(diagram->width, diagram->any_width, min_width))) {
-                diagram->MarkStale();
-            }
+    // 不可視の図も旧テーマの結果を持ちうるので、全部の図を見る。描き直しの間は旧テーマの結果を仮に表示する。
+    // 図は本文の幅に依らないので、幅が変わっても描き直さない。
+    for (size_t i : state_.document.doc.GetDiagramNodeIndices()) {
+        if (auto* diagram = state_.document.layout_cache.FindDiagram(i)) {
+            diagram->MarkStale();
         }
-        // 旧幅・旧テーマの描画待ちを捨て、新しい要求を先に処理させる
-        mermaid_.DropQueued();
     }
-    last_mermaid_content_width_ = content_width;
-    last_mermaid_dark_mode_ = dark_mode;
+    // 旧テーマの描画待ちを捨て、新しい要求を先に処理させる
+    mermaid_.DropQueued();
 }

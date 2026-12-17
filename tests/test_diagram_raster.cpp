@@ -14,7 +14,9 @@
 #include <array>
 #include <cstdint>
 #include <format>
+#include <memory>
 #include <optional>
+#include <span>
 #include <string>
 #include <vector>
 
@@ -263,9 +265,9 @@ TEST_F(DiagramRasterTest, DeviceLossDropsDiagramCommandsButKeepsSize)
     EXPECT_EQ(entry.width, 10.0f);
 }
 
-// ---- pele の SVG の解決 ----
+// ---- mermaid の SVG の解決 ----
 
-class PeleSvgTest : public DiagramRasterTest {
+class MermaidSvgTest : public DiagramRasterTest {
 protected:
     void SetUp() override
     {
@@ -273,23 +275,20 @@ protected:
         measurer_.emplace(dw_.Get(), L"ja-jp");
     }
 
-    std::optional<mermaid_util::DiagramDrawing> Resolve(std::string_view body, bool dark = false, std::string_view root_class = "pele")
+    // mermaid の根 (width="100%" と viewBox、縮めない大きさの max-width、書体) に、継承を見やすくする色を足したもの。
+    std::optional<mermaid_util::DiagramDrawing> Resolve(std::string_view body, bool dark = false, std::span<const DiagramMathLabel> maths = {})
     {
-        std::string svg = R"svg(<svg xmlns="http://www.w3.org/2000/svg" class=")svg";
-        svg += root_class;
-        svg += R"svg(" viewBox="0 0 200 100" width="200" height="100")svg"
-               R"svg( style="max-width:100%;height:auto;--_bg:var(--pele-bg,#fff);--_fg:var(--pele-fg,#1f1f1f);)svg"
-               R"svg(--_s:var(--pele-surface,#f3f3f3);--_tw:var(--pele-title-weight,bold);color:var(--_fg);font:16px sans-serif;)svg"
-               R"svg(font-family:var(--pele-font,&quot;Segoe UI&quot;, &quot;Yu Gothic UI&quot;)" fill="var(--_fg)">)svg";
+        std::string svg = R"svg(<svg xmlns="http://www.w3.org/2000/svg" class="mermaid" viewBox="0 0 200 100" width="100%" style="max-width:200px")svg"
+                          R"svg( font-family="&quot;Segoe UI&quot;, &quot;Yu Gothic UI&quot;" font-size="16" color="#1f1f1f" fill="#1f1f1f">)svg";
         svg += body;
         svg += "</svg>";
-        return DrawingFromPeleSvg(svg, dark, *measurer_);
+        return DrawingFromMermaidSvg(svg, dark, *measurer_, maths);
     }
 
     // 根の <svg> から書いた SVG をそのまま解く。
     std::optional<mermaid_util::DiagramDrawing> ResolveRaw(std::string_view svg)
     {
-        return DrawingFromPeleSvg(svg, false, *measurer_);
+        return DrawingFromMermaidSvg(svg, false, *measurer_);
     }
     // body の図形を書き出した SVG。解けなければ nullopt。
     std::optional<std::string> ShapesOf(std::string_view body)
@@ -337,14 +336,14 @@ protected:
     std::optional<DiagramTextMeasurer> measurer_;
 };
 
-// CSS 変数 (入れ子と既定値)・color-mix・ダークの配色を解いて、図形の属性に色を確定させる。
-TEST_F(PeleSvgTest, ResolvesVariablesAndColorMix)
+// color-mix は図形の属性の色に確定させる (mermaid は sequence の rect などの色をそのまま書く)。背景はテーマで決まる。
+TEST_F(MermaidSvgTest, ResolvesColorMixAndBackground)
 {
     const std::string_view body =
-        R"svg(<rect x="0" y="0" width="10" height="10" fill="var(--_s)" stroke="color-mix(in srgb,#000 50%,#fff)" style="rx:4px"/>)svg";
+        R"svg(<rect x="0" y="0" width="10" height="10" fill="#ececff" stroke="color-mix(in srgb,#000 50%,#fff)" style="rx:4px"/>)svg";
     const auto light = Resolve(body);
     ASSERT_TRUE(light);
-    EXPECT_EQ(light->background, 0xFFFFFFu);
+    EXPECT_EQ(light->background, kDiagramLightBackground);
     ASSERT_EQ(light->layers.size(), 1u);
     const auto& shapes = light->layers[0].shapes;
     // 不透明度 1・線の太さ 1 などの初期値は書かない。
@@ -352,39 +351,12 @@ TEST_F(PeleSvgTest, ResolvesVariablesAndColorMix)
     EXPECT_NE(shapes.find(R"svg(rx="4" ry="4")svg"), std::string::npos) << shapes;
     const auto dark = Resolve(body, true);
     ASSERT_TRUE(dark);
-    EXPECT_EQ(dark->background, 0x1E1E1Eu);
-    EXPECT_NE(dark->layers[0].shapes.find(R"svg(fill="#2b2b2b")svg"), std::string::npos);
-}
-
-// ライトでは mermaid の既定のテーマに合わせて、枠 (flowchart と block だけ)・ノート・辺のラベル・活性区間の色を class ごとに差し替える。
-// ダークは差し替えない。
-TEST_F(PeleSvgTest, LightThemeRecolorsPartsLikeMermaid)
-{
-    const std::string_view body =
-        R"svg(<g class="pele-cluster x"><rect x="0" y="0" width="10" height="10" fill="var(--_a,#e6e6e6)" stroke="var(--_b,#8a8a8a)"/></g>)svg"
-        R"svg(<g class="pele-notes"><rect x="0" y="20" width="10" height="10" fill="var(--_a,#e6e6e6)"/></g>)svg"
-        R"svg(<g class="pele-edge-label"><rect x="0" y="40" width="10" height="10" fill="var(--_bg)"/></g>)svg"
-        R"svg(<g class="pele-activations"><rect x="0" y="60" width="10" height="10" fill="var(--_s)" stroke="var(--_b,#8a8a8a)"/></g>)svg";
-    const auto flowchart = Resolve(body, false, "pele pele-flowchart");
-    ASSERT_TRUE(flowchart);
-    EXPECT_EQ(flowchart->layers[0].shapes,
-              R"svg(<rect x="0" y="0" width="10" height="10" fill="#ffffbd" stroke="#aaaa33"/>)svg"
-              R"svg(<rect x="0" y="20" width="10" height="10" fill="#fff5ad"/>)svg"
-              R"svg(<rect x="0" y="40" width="10" height="10" fill="#e8e8e8" fill-opacity="0.8"/>)svg"
-              R"svg(<rect x="0" y="60" width="10" height="10" fill="#f4f4f4" stroke="#666666"/>)svg");
-    const auto state = Resolve(body, false, "pele pele-state");
-    ASSERT_TRUE(state);
-    EXPECT_NE(state->layers[0].shapes.find(R"svg(height="10" fill="#e6e6e6" stroke="#8a8a8a"/>)svg"), std::string::npos);
-    EXPECT_NE(state->layers[0].shapes.find(R"svg(fill="#fff5ad")svg"), std::string::npos);
-    const auto dark = Resolve(body, true, "pele pele-flowchart");
-    ASSERT_TRUE(dark);
-    for (const auto* color : { "#ffffbd", "#aaaa33", "#fff5ad", "#e8e8e8", "#f4f4f4" }) {
-        EXPECT_EQ(dark->layers[0].shapes.find(color), std::string::npos) << color;
-    }
+    EXPECT_EQ(dark->background, kDiagramDarkBackground);
+    EXPECT_EQ(dark->layers[0].shapes, shapes) << "色は mermaid のテーマが決める";
 }
 
 // text-decoration の取り消し線も下線と同じく描く。祖先の線は子孫の文字にも重なる (CSS の装飾の伝播)。
-TEST_F(PeleSvgTest, TextDecorationLinesPropagate)
+TEST_F(MermaidSvgTest, TextDecorationLinesPropagate)
 {
     const auto drawing = Resolve(R"svg(<text x="0" y="20" style="text-decoration:line-through">a</text>)svg"
                                  R"svg(<text x="0" y="40" style="text-decoration:underline">b<tspan style="text-decoration:line-through">c</tspan></text>)svg"
@@ -403,7 +375,7 @@ TEST_F(PeleSvgTest, TextDecorationLinesPropagate)
 }
 
 // クリップボードの SVG は文字参照を解いた文字を書き直す。XML は本文に "]]>" を書けないので > も変える。
-TEST_F(PeleSvgTest, WritesDecodedLabelsEscaped)
+TEST_F(MermaidSvgTest, WritesDecodedLabelsEscaped)
 {
     const auto drawing = Resolve(R"svg(<text x="0" y="20">a]]&gt;b&apos;c&amp;</text>)svg");
     ASSERT_TRUE(drawing);
@@ -414,23 +386,9 @@ TEST_F(PeleSvgTest, WritesDecodedLabelsEscaped)
     EXPECT_NE(svg.find(R"svg(xml:space="preserve">a]]&gt;b&#39;c&amp;</text>)svg"), std::string::npos) << svg;
 }
 
-// pele は px 以外の線の太さの縁取りを calc(<太さ> + 4px) と書く。足し算と引き算を読み、読めない項があれば宣言ごと無効にする。
-TEST_F(PeleSvgTest, ReadsCalcSumsOfLengths)
-{
-    const auto drawing = Resolve(R"svg(<path d="M0 0L10 0" stroke="#000" style="stroke-width:calc(3pt + 4px)"/>)svg"
-                                 R"svg(<path d="M0 0L10 0" stroke="#000" style="stroke-width:calc(1em - 6px + min(2px, 3px))"/>)svg"
-                                 R"svg(<g style="stroke-width:3"><path d="M0 0L10 0" stroke="#000" style="stroke-width:calc(50% + 1px)"/></g>)svg");
-    ASSERT_TRUE(drawing);
-    ASSERT_EQ(drawing->layers.size(), 1u);
-    const auto& shapes = drawing->layers[0].shapes;
-    EXPECT_NE(shapes.find(R"svg(stroke-width="8")svg"), std::string::npos) << shapes;
-    EXPECT_NE(shapes.find(R"svg(stroke-width="12")svg"), std::string::npos) << shapes;
-    EXPECT_NE(shapes.find(R"svg(stroke-width="3")svg"), std::string::npos) << shapes;
-}
-
-// calc()・min()・max() と color-mix() は入れ子にできる。深すぎる入れ子は読めない宣言として捨て、再帰でスタックを使い切らない
-// (図の style や classDef に書いた値が SVG に届くと、数万段でワーカーのスタックがあふれてプロセスごと落ちる)。
-TEST_F(PeleSvgTest, DeeplyNestedFunctionsAreInvalidNotStackOverflow)
+// color-mix() は入れ子にできる。深すぎる入れ子は読めない宣言として捨て、再帰でスタックを使い切らない
+// (sequence の rect などに書いた色は SVG に届くので、数万段でワーカーのスタックがあふれてプロセスごと落ちる)。
+TEST_F(MermaidSvgTest, DeeplyNestedFunctionsAreInvalidNotStackOverflow)
 {
     const auto nested = [](std::string_view open, std::string_view innermost, std::string_view close, size_t depth) {
         std::string s;
@@ -447,43 +405,30 @@ TEST_F(PeleSvgTest, DeeplyNestedFunctionsAreInvalidNotStackOverflow)
         return std::format(R"svg(<path d="M0 0L10 0" stroke="{}" style="stroke-width:3;stroke-width:{}"/>)svg", stroke, width);
     };
     // 浅い入れ子は読む。
-    const auto shallow = Resolve(path(nested("calc(", "5px", ")", 4), nested("color-mix(in srgb,", "#f00", ",#f00)", 4)));
+    const auto shallow = Resolve(path("5px", nested("color-mix(in srgb,", "#f00", ",#f00)", 4)));
     ASSERT_TRUE(shallow);
     EXPECT_NE(shallow->layers[0].shapes.find(R"svg(stroke="#ff0000" stroke-width="5")svg"), std::string::npos) << shallow->layers[0].shapes;
 
     constexpr size_t kDeep = 30000;
-    for (const auto& width : { nested("calc(", "5px", ")", kDeep), nested("min(", "5px", ")", kDeep), nested("max(1px,", "5px", ")", kDeep) }) {
-        const auto drawing = Resolve(path(width, "#000"));
-        ASSERT_TRUE(drawing);
-        EXPECT_NE(drawing->layers[0].shapes.find(R"svg(stroke-width="3")svg"), std::string::npos);
-    }
     const auto mixed = Resolve(path("3", nested("color-mix(in srgb,", "#f00", ",#f00)", kDeep)));
     ASSERT_TRUE(mixed);
     EXPECT_EQ(mixed->layers[0].shapes.find("stroke="), std::string::npos);
 }
 
-// 読めない宣言は CSS と同じく捨て、同じ性質の前の宣言か表示の属性を使う。var() の宣言は解けなければ、前の宣言ではなく
-// 親の値になる (計算値の時点で無効)。大きさの無い font の一括指定は宣言ごと捨てる。
-TEST_F(PeleSvgTest, InvalidDeclarationFallsBackToEarlierOne)
+// 読めない宣言は CSS と同じく捨て、同じ性質の前の宣言か表示の属性を使う。
+TEST_F(MermaidSvgTest, InvalidDeclarationFallsBackToEarlierOne)
 {
-    const auto drawing = Resolve(R"svg(<path d="M0 0L10 0" stroke="#000" style="stroke-width:3;stroke-width:calc(50% + 1px)"/>)svg"
-                                 R"svg(<path d="M0 0L10 0" stroke="#000" stroke-width="5" style="stroke-width:foo;fill:#f00;fill:notacolor"/>)svg"
-                                 R"svg(<g style="stroke-width:7"><path d="M0 0L10 0" stroke="#000" style="stroke-width:2;stroke-width:var(--missing)"/></g>)svg"
-                                 R"svg(<text x="0" y="20" style="font-weight:bold;font:italic">a</text>)svg");
+    const auto drawing = Resolve(R"svg(<path d="M0 0L10 0" stroke="#000" style="stroke-width:3;stroke-width:1px 2px"/>)svg"
+                                 R"svg(<path d="M0 0L10 0" stroke="#000" stroke-width="5" style="stroke-width:foo;fill:#f00;fill:notacolor"/>)svg");
     ASSERT_TRUE(drawing);
     ASSERT_EQ(drawing->layers.size(), 1u);
     const auto& shapes = drawing->layers[0].shapes;
     EXPECT_NE(shapes.find(R"svg(stroke="#000000" stroke-width="3")svg"), std::string::npos) << shapes;
     EXPECT_NE(shapes.find(R"svg(fill="#ff0000" stroke="#000000" stroke-width="5")svg"), std::string::npos) << shapes;
-    EXPECT_NE(shapes.find(R"svg(stroke="#000000" stroke-width="7")svg"), std::string::npos) << shapes;
-    EXPECT_EQ(shapes.find(R"svg(stroke-width="2")svg"), std::string::npos) << shapes;
-    ASSERT_EQ(drawing->layers[0].texts.size(), 1u);
-    EXPECT_EQ(drawing->layers[0].texts[0].weight, 700);
-    EXPECT_FALSE(drawing->layers[0].texts[0].italic);
 }
 
 // 対応の無い ) はその宣言だけを無効にし、後ろの宣言は効かせる (Chrome と同じ)。
-TEST_F(PeleSvgTest, UnmatchedParenInvalidatesOnlyItsDeclaration)
+TEST_F(MermaidSvgTest, UnmatchedParenInvalidatesOnlyItsDeclaration)
 {
     const auto drawing = Resolve(R"svg(<rect x="0" y="0" width="10" height="10" style="fill:#fcc);stroke:#00f;stroke-width:4px"/>)svg");
     ASSERT_TRUE(drawing);
@@ -493,12 +438,13 @@ TEST_F(PeleSvgTest, UnmatchedParenInvalidatesOnlyItsDeclaration)
     EXPECT_NE(shapes.find(R"svg(stroke="#0000ff" stroke-width="4")svg"), std::string::npos) << shapes;
 }
 
-// 文字は text-anchor の分だけ塊の幅で戻す。tspan は前の文字の後ろに続き、下付きは小さくして下げる。
-TEST_F(PeleSvgTest, PlacesTextChunksByAnchor)
+// 文字は text-anchor の分だけ塊の幅で戻す。tspan は前の文字の後ろに続き、下付きは mermaid と同じく小さくして dy で下げ、
+// 次の tspan の dy で戻す。
+TEST_F(MermaidSvgTest, PlacesTextChunksByAnchor)
 {
     const auto drawing = Resolve(R"svg(<g transform="translate(100,50)"><text text-anchor="middle" xml:space="preserve">)svg"
-                                 R"svg(<tspan x="0" y="5">H</tspan><tspan baseline-shift="sub" font-size="smaller">2</tspan><tspan>O</tspan></text>)svg"
-                                 R"svg(<text x="10" y="40" font-weight="var(--_tw)" fill="var(--_bg)">B</text></g>)svg");
+                                 R"svg(<tspan x="0" y="5">H</tspan><tspan font-size="smaller" dy="4">2</tspan><tspan dy="-4">O</tspan></text>)svg"
+                                 R"svg(<text x="10" y="40" font-weight="bold" fill="#fff">B</text></g>)svg");
     ASSERT_TRUE(drawing);
     const auto& texts = drawing->layers.back().texts;
     ASSERT_EQ(texts.size(), 4u);
@@ -510,7 +456,7 @@ TEST_F(PeleSvgTest, PlacesTextChunksByAnchor)
     EXPECT_NEAR(texts[1].at.x, left + h, 0.01f);
     EXPECT_NEAR(texts[2].at.x, left + h + two, 0.01f);
     EXPECT_EQ(texts[0].at.y, 5.0f);
-    EXPECT_GT(texts[1].at.y, 5.0f);
+    EXPECT_EQ(texts[1].at.y, 9.0f);
     EXPECT_EQ(texts[2].at.y, 5.0f);
     EXPECT_NEAR(texts[1].at.font_size, 16.0f / 1.2f, 1e-4f);
     EXPECT_EQ(texts[0].at.rgb, 0x1F1F1Fu);
@@ -523,7 +469,7 @@ TEST_F(PeleSvgTest, PlacesTextChunksByAnchor)
 }
 
 // xml:space が無ければ空白を畳み、先頭と末尾の空白を除く。
-TEST_F(PeleSvgTest, CollapsesWhitespace)
+TEST_F(MermaidSvgTest, CollapsesWhitespace)
 {
     const auto drawing = Resolve("<text x=\"0\" y=\"20\">  a \n\t b  </text>");
     ASSERT_TRUE(drawing);
@@ -532,7 +478,7 @@ TEST_F(PeleSvgTest, CollapsesWhitespace)
 }
 
 // 図形が前の文字に重なるときだけ次の層にする。
-TEST_F(PeleSvgTest, StartsLayerOnlyWhenShapeCoversText)
+TEST_F(MermaidSvgTest, StartsLayerOnlyWhenShapeCoversText)
 {
     const auto apart = Resolve(R"svg(<text x="0" y="20">AB</text><rect x="100" y="50" width="10" height="10"/>)svg");
     ASSERT_TRUE(apart);
@@ -544,9 +490,9 @@ TEST_F(PeleSvgTest, StartsLayerOnlyWhenShapeCoversText)
     EXPECT_FALSE(over->layers[1].shapes.empty());
 }
 
-// 根の max-width:100% では縮めず、縮めない大きさの描画命令にする (縮めるのは描くとき)。図形にも文字にも拡大率を書かない
-// ので、描くときに同じ拡大率が掛かる。
-TEST_F(PeleSvgTest, KeepsNaturalSizeDespiteMaxWidthStyle)
+// 根の width="100%" では縮めず、viewBox の大きさ (縮めない大きさ) の描画命令にする (縮めるのは描くとき)。図形にも文字にも
+// 拡大率を書かないので、描くときに同じ拡大率が掛かる。
+TEST_F(MermaidSvgTest, KeepsNaturalSizeDespiteMaxWidthStyle)
 {
     const auto drawing = Resolve(R"svg(<rect x="0" y="0" width="10" height="10"/><text x="20" y="40">AB</text>)svg");
     ASSERT_TRUE(drawing);
@@ -558,7 +504,7 @@ TEST_F(PeleSvgTest, KeepsNaturalSizeDespiteMaxWidthStyle)
 }
 
 // 入れ子の svg (アイコン) は viewBox で縮め、currentColor は継承した color で塗る。
-TEST_F(PeleSvgTest, MapsNestedSvgViewport)
+TEST_F(MermaidSvgTest, MapsNestedSvgViewport)
 {
     const auto drawing = Resolve(
         R"svg(<svg x="10" y="20" width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor"><path d="M0 0L24 24"/></svg>)svg");
@@ -568,7 +514,7 @@ TEST_F(PeleSvgTest, MapsNestedSvgViewport)
 }
 
 // 平行移動だけの変換は translate にし、単位行列は書かない。線の属性は初期値と違うものだけ書く。
-TEST_F(PeleSvgTest, WritesOnlyNonInitialAttributes)
+TEST_F(MermaidSvgTest, WritesOnlyNonInitialAttributes)
 {
     const auto drawing = Resolve(R"svg(<g transform="translate(5,6)"><rect x="0" y="0" width="10" height="10" stroke="red"/></g>)svg"
                                  R"svg(<rect x="0" y="0" width="10" height="10" fill="none" stroke="red" stroke-width="2" stroke-linecap="round")svg"
@@ -582,10 +528,10 @@ TEST_F(PeleSvgTest, WritesOnlyNonInitialAttributes)
 }
 
 // D2D の SVG はグラデーションの塗りの不透明度を無視するので、止まりの不透明度に掛けて書く。
-TEST_F(PeleSvgTest, FoldsPaintOpacityIntoGradientStops)
+TEST_F(MermaidSvgTest, FoldsPaintOpacityIntoGradientStops)
 {
     const auto drawing = Resolve(R"svg(<defs><linearGradient id="g" gradientUnits="userSpaceOnUse" x1="0" x2="10">)svg"
-                                 R"svg(<stop offset="0" stop-color="var(--_s)"/><stop offset="1" stop-color="red"/></linearGradient></defs>)svg"
+                                 R"svg(<stop offset="0" stop-color="#ececff"/><stop offset="1" stop-color="red"/></linearGradient></defs>)svg"
                                  R"svg(<path d="M0 0H10V10Z" fill="url(#g) red" fill-opacity="0.5"/>)svg");
     ASSERT_TRUE(drawing);
     const auto& defs = drawing->defs;
@@ -595,24 +541,47 @@ TEST_F(PeleSvgTest, FoldsPaintOpacityIntoGradientStops)
     EXPECT_NE(shapes.find(R"svg(fill="url(#g0)"/>)svg"), std::string::npos) << shapes;
 }
 
+// 数式の箱 (<g class="mendo-math" data-id="番号"/>) は、番号の数式を箱の左上に置き、ベースラインを数式の高さに合わせる。
+// 色は箱の塗り、不透明度は塗りと要素の不透明度の積。番号が読めないか範囲の外なら図ごと描かない。
+TEST_F(MermaidSvgTest, PlacesMathLabelAtBoxTopLeft)
+{
+    const auto math = std::make_shared<const MathDrawing>(MathDrawing{ .width = 20.0f, .height = 12.0f, .depth = 4.0f });
+    const DiagramMathLabel labels[]{
+        { .tex = "x^2", .font_size = 16.0f, .drawing = math }
+    };
+    const auto drawing = Resolve(R"svg(<g transform="translate(30 40)" fill="#ff0000" opacity="0.5"><g class="mendo-math" data-id="0"/></g>)svg", false, labels);
+    ASSERT_TRUE(drawing);
+    ASSERT_EQ(drawing->layers.size(), 1u);
+    ASSERT_EQ(drawing->layers[0].maths.size(), 1u);
+    const auto& m = drawing->layers[0].maths[0];
+    EXPECT_EQ(m.tex, "x^2");
+    EXPECT_EQ(m.drawing, math);
+    EXPECT_EQ(m.at.transform, (std::array<float, 6>{ 1.0f, 0.0f, 0.0f, 1.0f, 30.0f, 40.0f }));
+    EXPECT_EQ(m.at.x, 0.0f);
+    EXPECT_EQ(m.at.y, 12.0f);
+    EXPECT_EQ(m.at.rgb, 0xFF0000u);
+    EXPECT_EQ(m.at.alpha, 0.5f);
+    // 箱に重なる図形は次の層へ送る (数式の範囲は深さまで)。
+    const auto covered = Resolve(R"svg(<g class="mendo-math" data-id="0"/><rect x="5" y="14" width="2" height="1"/>)svg", false, labels);
+    ASSERT_TRUE(covered);
+    EXPECT_EQ(covered->layers.size(), 2u);
+
+    for (const std::string_view id : { R"svg(data-id="1")svg", R"svg(data-id="x")svg", "" }) {
+        SCOPED_TRACE(id);
+        EXPECT_FALSE(Resolve(std::format(R"svg(<g class="mendo-math" {}/>)svg", id), false, labels));
+    }
+}
+
 // 書き出せない要素 (foreignObject) と壊れた SVG は描画命令にしない (描けない図として知らせる)。
-TEST_F(PeleSvgTest, RejectsUnsupportedOrMalformedSvg)
+TEST_F(MermaidSvgTest, RejectsUnsupportedOrMalformedSvg)
 {
     EXPECT_FALSE(Resolve(R"svg(<foreignObject x="0" y="0" width="10" height="10"/>)svg"));
     EXPECT_FALSE(Resolve("<g><rect/>"));
-    EXPECT_FALSE(DrawingFromPeleSvg("not svg", false, *measurer_));
-}
-
-// pele は小さな箱の角丸を min() で縮める。
-TEST_F(PeleSvgTest, ResolvesMinInLengths)
-{
-    const auto drawing = Resolve(R"svg(<rect x="0" y="0" width="10" height="6" style="rx:min(var(--undefined, 4px),3px)"/>)svg");
-    ASSERT_TRUE(drawing);
-    EXPECT_NE(drawing->layers[0].shapes.find(R"svg(rx="3" ry="3")svg"), std::string::npos) << drawing->layers[0].shapes;
+    EXPECT_FALSE(DrawingFromMermaidSvg("not svg", false, *measurer_));
 }
 
 // 大きさ 0 の文字や、変換が float に収まらない文字は描けないので書かない。
-TEST_F(PeleSvgTest, SkipsUndrawableText)
+TEST_F(MermaidSvgTest, SkipsUndrawableText)
 {
     const auto drawing = Resolve(R"svg(<text x="0" y="20" style="font-size:0">a</text><text x="0" y="40">b</text>)svg"
                                  R"svg(<g transform="scale(1e39)"><text x="0" y="20">c</text></g>)svg");
@@ -623,7 +592,7 @@ TEST_F(PeleSvgTest, SkipsUndrawableText)
 
 // 大きすぎる文字は描ける上限に丸める。丸めるのは計算値なので、子の em も丸めた値から求める。
 // float に収まらない百分率は読めない値として親の大きさを継ぐ。
-TEST_F(PeleSvgTest, ClampsFontSize)
+TEST_F(MermaidSvgTest, ClampsFontSize)
 {
     const auto drawing = Resolve(R"svg(<text x="0" y="20" style="font-size:2000px">a</text>)svg"
                                  R"svg(<g style="font-size:1e30%"><text x="0" y="40" style="font-size:0.5em">b</text></g>)svg"
@@ -637,7 +606,7 @@ TEST_F(PeleSvgTest, ClampsFontSize)
 }
 
 // 1/64 px に切り捨てて 0 になる大きさと、64 倍で float に収まらない大きさの図は描かない。
-TEST_F(PeleSvgTest, RejectsUndrawableSize)
+TEST_F(MermaidSvgTest, RejectsUndrawableSize)
 {
     for (const std::string_view size : { R"svg(width="1e38" height="10")svg", R"svg(width="20" height="1e38")svg", R"svg(width="0.01" height="10")svg" }) {
         SCOPED_TRACE(size);
@@ -648,7 +617,7 @@ TEST_F(PeleSvgTest, RejectsUndrawableSize)
 }
 
 // 文字は UTF-8 の不正な並び (符号化したサロゲート) を U+FFFD にして作る。サロゲートの対で表す文字はそのまま。
-TEST_F(PeleSvgTest, LabelTextReplacesInvalidUtf8)
+TEST_F(MermaidSvgTest, LabelTextReplacesInvalidUtf8)
 {
     const auto drawing = Resolve("<text x=\"0\" y=\"20\">a\xED\xA0\x80" "b\xF0\x9F\x98\x80</text>");
     ASSERT_TRUE(drawing);
@@ -659,7 +628,7 @@ TEST_F(PeleSvgTest, LabelTextReplacesInvalidUtf8)
 }
 
 // 読めない長さは前の値を残す (float に収まらない値で inf を書き出さない)。
-TEST_F(PeleSvgTest, KeepsLengthWhenValueOverflows)
+TEST_F(MermaidSvgTest, KeepsLengthWhenValueOverflows)
 {
     const auto drawing = Resolve(R"svg(<path d="M0 0L10 0" stroke="#000" style="stroke-dasharray:2;stroke-dashoffset:1e39"/>)svg");
     ASSERT_TRUE(drawing);
@@ -668,7 +637,7 @@ TEST_F(PeleSvgTest, KeepsLengthWhenValueOverflows)
 }
 
 // transform の関数ごとの行列と、並べたときの掛ける順。引数の数が合わない関数や知らない関数があれば、その transform は無かったものとする。
-TEST_F(PeleSvgTest, ResolvesTransformFunctions)
+TEST_F(MermaidSvgTest, ResolvesTransformFunctions)
 {
     struct Case {
         std::string_view transform;
@@ -715,7 +684,7 @@ TEST_F(PeleSvgTest, ResolvesTransformFunctions)
 }
 
 // 色の書き方ごとの解決。アルファは fill-opacity に分けて書く。解けない色は宣言が無かったものとし、継承した色 (#1f1f1f) のままにする。
-TEST_F(PeleSvgTest, ResolvesColorNotations)
+TEST_F(MermaidSvgTest, ResolvesColorNotations)
 {
     struct Case {
         std::string_view color;
@@ -787,7 +756,7 @@ TEST_F(PeleSvgTest, ResolvesColorNotations)
 
 // path の外接矩形を、命令ごとに確かめる。矩形そのものは外から見えないので、小さな文字を矩形の辺の内と外に置き、path が次の層へ
 // 送られるか (文字に重なるか) で見る。曲線は制御点を含め、弧は楕円全体を含める。読めない命令の手前までを範囲にする。
-TEST_F(PeleSvgTest, PathBoundsFollowEachCommand)
+TEST_F(MermaidSvgTest, PathBoundsFollowEachCommand)
 {
     struct Case {
         std::string_view d;
@@ -876,7 +845,7 @@ TEST_F(PeleSvgTest, PathBoundsFollowEachCommand)
 }
 
 // polygon と polyline の範囲は points の座標の外接矩形。座標が奇数個でも、読めたところまでを範囲にする。読めない文字があれば範囲を持たない。
-TEST_F(PeleSvgTest, PointsBoundsCoverAllPoints)
+TEST_F(MermaidSvgTest, PointsBoundsCoverAllPoints)
 {
     const auto covers = [&](std::string_view points, double x, double y) {
         return SplitsLayer(std::format(R"svg(<text x="{}" y="{}" font-size="1">.</text><polygon points="{}"/>)svg", x, y, points));
@@ -896,8 +865,8 @@ TEST_F(PeleSvgTest, PointsBoundsCoverAllPoints)
 }
 
 // 図形の宣言ごとの解決。初期値と同じ値は書かない。読めない値の宣言は無かったものとし、継承する性質は親の値、しない性質は初期値に戻る。
-// 描かない図形 (display:none・見えない・不透明度 0) は何も書かない。
-TEST_F(PeleSvgTest, ResolvesShapeStyleDeclarations)
+// 不透明度 0 の図形は何も書かない。
+TEST_F(MermaidSvgTest, ResolvesShapeStyleDeclarations)
 {
     struct Case {
         std::string_view parent_style;
@@ -954,15 +923,6 @@ TEST_F(PeleSvgTest, ResolvesShapeStyleDeclarations)
         { "opacity:0.5", "", R"svg( fill="#1f1f1f" opacity="0.5")svg" },
         { "opacity:0.5", "opacity:inherit", R"svg( fill="#1f1f1f" opacity="0.25")svg" },
         { "", "opacity:0", "" },
-        { "", "display:none", "" },
-        { "", "display:NONE", "" },
-        { "", "display:block", R"svg( fill="#1f1f1f")svg" },
-        { "display:none", "display:block", "" },
-        { "", "visibility:hidden", "" },
-        { "", "visibility:collapse", "" },
-        { "visibility:hidden", "visibility:visible", R"svg( fill="#1f1f1f")svg" },
-        { "visibility:hidden", "visibility:x", "" },
-        { "visibility:hidden", "", "" },
         { "", "rx:3", R"svg( rx="3" ry="3" fill="#1f1f1f")svg" },
         { "", "rx:3;ry:5", R"svg( rx="3" ry="5" fill="#1f1f1f")svg" },
         { "", "ry:5", R"svg( rx="5" ry="5" fill="#1f1f1f")svg" },
@@ -999,7 +959,7 @@ TEST_F(PeleSvgTest, ResolvesShapeStyleDeclarations)
 }
 
 // 文字の宣言ごとの解決: 太さ (bolder・lighter は親の太さから決める)・斜体・大きさ・線・そろえる位置。
-TEST_F(PeleSvgTest, ResolvesTextStyleDeclarations)
+TEST_F(MermaidSvgTest, ResolvesTextStyleDeclarations)
 {
     struct Case {
         std::string_view parent_style;
@@ -1086,8 +1046,8 @@ TEST_F(PeleSvgTest, ResolvesTextStyleDeclarations)
     }
 }
 
-// 文字の色は塗りの色、不透明度は塗りと要素の不透明度の積。描かない文字 (見えない・塗りが無い・不透明度 0) は置かない。
-TEST_F(PeleSvgTest, ResolvesTextPaintAndVisibility)
+// 文字の色は塗りの色、不透明度は塗りと要素の不透明度の積。描かない文字 (塗りが無い・不透明度 0) は置かない。
+TEST_F(MermaidSvgTest, ResolvesTextPaintAndOpacity)
 {
     const auto shown = Resolve(R"svg(<text x="0" y="20" style="fill:red;fill-opacity:0.5;opacity:0.5;font-family:Arial, 'Yu Gothic'">AB</text>)svg");
     ASSERT_TRUE(shown);
@@ -1095,7 +1055,7 @@ TEST_F(PeleSvgTest, ResolvesTextPaintAndVisibility)
     EXPECT_EQ(shown->layers[0].texts[0].at.rgb, 0xFF0000u);
     EXPECT_EQ(shown->layers[0].texts[0].at.alpha, 0.25f);
     EXPECT_EQ(shown->Chars(shown->layers[0].texts[0].family), L"Arial, 'Yu Gothic'");
-    for (const std::string_view style : { "visibility:hidden", "display:none", "fill:none", "opacity:0" }) {
+    for (const std::string_view style : { "fill:none", "opacity:0" }) {
         SCOPED_TRACE(style);
         const auto hidden = Resolve(std::format(R"svg(<text x="0" y="20" style="{}">AB</text>)svg", style));
         ASSERT_TRUE(hidden);
@@ -1104,27 +1064,34 @@ TEST_F(PeleSvgTest, ResolvesTextPaintAndVisibility)
     }
 }
 
-// baseline-shift は tspan を上へずらす量 (y は下向きなので引く)。sub と super は行の高さの半分ずつ、逆向きにずらす。
-TEST_F(PeleSvgTest, BaselineShiftMovesSpan)
+// dominant-baseline は y に合わせる線。Chromium と同じく、middle は x の高さの半分、central は ascent と descent の真ん中、
+// hanging は ascent の 8 割、text-before-edge は ascent だけ文字を下げる。継承し、読めない値は親の値のまま。
+TEST_F(MermaidSvgTest, DominantBaselineMovesText)
 {
-    const auto y_of = [&](std::string_view shift) {
-        const auto text = OnlyTextOf(std::format(R"svg(<text x="0" y="20"><tspan style="baseline-shift:{}">AB</tspan></text>)svg", shift));
-        EXPECT_TRUE(text) << shift;
+    const DiagramFont font{ .family = L"\"Segoe UI\", \"Yu Gothic UI\"", .size = 16.0f };
+    const auto [ascent, descent] = measurer_->Extent(font);
+    const float x_height = measurer_->XHeight(font);
+    ASSERT_GT(x_height, 0.0f);
+    ASSERT_LT(x_height, ascent);
+    const auto y_of = [&](std::string_view parent, std::string_view own) {
+        const auto text = OnlyTextOf(std::format(R"svg(<g dominant-baseline="{}"><text x="0" y="20" style="dominant-baseline:{}">AB</text></g>)svg", parent, own));
+        EXPECT_TRUE(text) << own;
         return text ? text->at.y : 0.0f;
     };
-    EXPECT_EQ(y_of("baseline"), 20.0f);
-    EXPECT_EQ(y_of("4px"), 16.0f);
-    EXPECT_EQ(y_of("-4px"), 24.0f);
-    EXPECT_EQ(y_of("50%"), 12.0f);
-    EXPECT_EQ(y_of("bogus"), 20.0f);
-    const float sub = y_of("sub") - 20.0f;
-    const float super = 20.0f - y_of("SUPER");
-    EXPECT_GT(sub, 4.0f);
-    EXPECT_NEAR(sub, super, 0.001f);
+    EXPECT_EQ(y_of("auto", "auto"), 20.0f);
+    EXPECT_EQ(y_of("auto", "alphabetic"), 20.0f);
+    EXPECT_NEAR(y_of("auto", "middle"), 20.0f + x_height / 2.0f, 1e-3f);
+    EXPECT_NEAR(y_of("auto", "MIDDLE"), 20.0f + x_height / 2.0f, 1e-3f);
+    EXPECT_NEAR(y_of("auto", "central"), 20.0f + (ascent - descent) / 2.0f, 1e-3f);
+    EXPECT_NEAR(y_of("auto", "hanging"), 20.0f + ascent * 0.8f, 1e-3f);
+    EXPECT_NEAR(y_of("auto", "text-before-edge"), 20.0f + ascent, 1e-3f);
+    EXPECT_NEAR(y_of("middle", ""), 20.0f + x_height / 2.0f, 1e-3f);
+    EXPECT_NEAR(y_of("middle", "bogus"), 20.0f + x_height / 2.0f, 1e-3f);
+    EXPECT_EQ(y_of("middle", "auto"), 20.0f);
 }
 
 // 文字と属性値の実体参照を解く。名前付きは XML の 5 つだけで、数値は 10 進と 16 進。解けない参照があれば SVG ごと読まない。
-TEST_F(PeleSvgTest, DecodesEntityReferences)
+TEST_F(MermaidSvgTest, DecodesEntityReferences)
 {
     struct Case {
         std::string_view text;
@@ -1176,7 +1143,7 @@ TEST_F(PeleSvgTest, DecodesEntityReferences)
 }
 
 // 要素と属性の書き方の揺れ: 引用符は " と '、= の前後と属性の間の空白、閉じタグの名前の後ろの空白、値の中の > と別の引用符。
-TEST_F(PeleSvgTest, ReadsXmlSyntaxVariants)
+TEST_F(MermaidSvgTest, ReadsXmlSyntaxVariants)
 {
     constexpr std::string_view kExpected = R"svg(<rect x="0" y="0" width="10" height="10" fill="#ff0000"/>)svg";
     constexpr std::string_view kBodies[] = {
@@ -1197,7 +1164,7 @@ TEST_F(PeleSvgTest, ReadsXmlSyntaxVariants)
 }
 
 // 壊れた XML は読まない (途中まで描かない)。
-TEST_F(PeleSvgTest, RejectsMalformedXml)
+TEST_F(MermaidSvgTest, RejectsMalformedXml)
 {
     constexpr std::string_view kBodies[] = {
         R"svg(<rect x="0")svg",        // 閉じない開始タグ
@@ -1240,7 +1207,7 @@ TEST_F(PeleSvgTest, RejectsMalformedXml)
 }
 
 // 入れ子の svg は viewBox を x・y・width・height の枠へ写す。preserveAspectRatio の既定は縦横比を保って収め、中央に寄せる。
-TEST_F(PeleSvgTest, NestedSvgViewportFollowsPreserveAspectRatio)
+TEST_F(MermaidSvgTest, NestedSvgViewportFollowsPreserveAspectRatio)
 {
     struct Case {
         std::string_view attrs;
@@ -1288,8 +1255,9 @@ TEST_F(PeleSvgTest, NestedSvgViewportFollowsPreserveAspectRatio)
     }
 }
 
-// 根の svg は width と height が図の大きさ (1/64 px に切り捨ててから切り上げ) で、viewBox をその大きさへ写す。
-TEST_F(PeleSvgTest, RootSvgSizeAndViewBox)
+// 根の svg は width と height が図の大きさ (1/64 px に切り捨ててから切り上げ) で、viewBox をその大きさへ写す。mermaid の
+// width="100%" のように長さでなければ、viewBox の大きさにする。
+TEST_F(MermaidSvgTest, RootSvgSizeAndViewBox)
 {
     const auto resolve = [&](std::string_view attrs) {
         return ResolveRaw(std::format(R"svg(<svg xmlns="http://www.w3.org/2000/svg" {}><rect x="0" y="0" width="10" height="10" fill="red"/></svg>)svg", attrs));
@@ -1300,6 +1268,12 @@ TEST_F(PeleSvgTest, RootSvgSizeAndViewBox)
     EXPECT_EQ(scaled->height, 50.0f);
     ASSERT_EQ(scaled->layers.size(), 1u);
     EXPECT_EQ(scaled->layers[0].shapes, R"svg(<rect x="0" y="0" width="10" height="10" transform="matrix(0.5 0 0 0.5 0 0)" fill="#ff0000"/>)svg");
+
+    const auto natural = resolve(R"svg(width="100%" viewBox="0 0 200 100" style="max-width:200px")svg");
+    ASSERT_TRUE(natural);
+    EXPECT_EQ(natural->width, 200.0f);
+    EXPECT_EQ(natural->height, 100.0f);
+    EXPECT_EQ(natural->layers[0].shapes, R"svg(<rect x="0" y="0" width="10" height="10" fill="#ff0000"/>)svg");
 
     const auto plain = resolve(R"svg(width="100.4" height="50.02")svg");
     ASSERT_TRUE(plain);
@@ -1314,15 +1288,17 @@ TEST_F(PeleSvgTest, RootSvgSizeAndViewBox)
 
     for (const std::string_view attrs : {
              R"svg(height="50")svg", R"svg(width="100")svg", R"svg(width="0" height="50")svg", R"svg(width="100" height="0")svg",
-             R"svg(width="-1" height="50")svg", R"svg(width="x" height="50")svg", R"svg(width="100" height="50" viewBox="0 0 0 0")svg" }) {
+             R"svg(width="-1" height="50")svg", R"svg(width="x" height="50")svg", R"svg(width="100" height="50" viewBox="0 0 0 0")svg",
+             R"svg(width="100%" viewBox="0 0 0 100")svg" }) {
         SCOPED_TRACE(attrs);
         EXPECT_FALSE(resolve(attrs));
     }
     EXPECT_FALSE(ResolveRaw(R"svg(<g width="100" height="50"><rect x="0" y="0" width="10" height="10"/></g>)svg")) << "根が svg でない";
 }
 
-// 図形の要素ごとに書き出す属性。大きさが 0 の図形は書かない。読み飛ばす要素の中身は描かず、扱えない要素があれば図ごと描かない。
-TEST_F(PeleSvgTest, WritesEachShapeElement)
+// 図形の要素ごとに書き出す属性。大きさが 0 の図形は書かない。読み飛ばす要素の中身は描かず、mermaid の許可リストに無い要素が
+// あれば図ごと描かない。
+TEST_F(MermaidSvgTest, WritesEachShapeElement)
 {
     struct Case {
         std::string_view body;
@@ -1352,14 +1328,17 @@ TEST_F(PeleSvgTest, WritesEachShapeElement)
         { R"svg(<polygon points="0,0 10,0 5,5"/>)svg", R"svg(<polygon points="0,0 10,0 5,5" fill="#1f1f1f"/>)svg" },
         { R"svg(<polyline points="0,0 10,0 5,5" fill="none" stroke="red"/>)svg", R"svg(<polyline points="0,0 10,0 5,5" fill="none" stroke="#ff0000"/>)svg" },
         { R"svg(<path d="M0 0L5 5"/>)svg", R"svg(<path d="M0 0L5 5" fill="#1f1f1f"/>)svg" },
-        // g と a は中身を描く。defs・title・desc・metadata・symbol・グラデーションの定義は読み飛ばす。
+        // g と a は中身を描く。defs・title・desc・グラデーションの定義は読み飛ばす。外の画像・動き・動きを止める規則は描かない。
         { R"svg(<a href="x"><g><circle r="7"/></g></a>)svg", R"svg(<circle cx="0" cy="0" r="7" fill="#1f1f1f"/>)svg" },
-        { R"svg(<defs><circle r="7"/></defs><title>t</title><desc>d</desc><metadata><x/></metadata><symbol><circle r="7"/></symbol>)svg", "" },
-        { R"svg(<linearGradient><circle r="7"/></linearGradient><radialGradient><circle r="7"/></radialGradient>)svg", "" },
-        { R"svg(<circle r="7"/><image href="x"/>)svg", std::nullopt },
+        { R"svg(<defs><circle r="7"/></defs><title>t</title><desc>d</desc><linearGradient><circle r="7"/></linearGradient>)svg", "" },
+        { R"svg(<circle r="7"/><image href="x" width="10" height="10"/>)svg", R"svg(<circle cx="0" cy="0" r="7" fill="#1f1f1f"/>)svg" },
+        { R"svg(<path d="M0 0L5 5"><animate attributeName="stroke-dashoffset"/><animateMotion/></path>)svg", R"svg(<path d="M0 0L5 5" fill="#1f1f1f"/>)svg" },
+        { R"svg(<style>@media (prefers-reduced-motion: reduce) { .a { animation: none; } }</style>)svg", "" },
+        { R"svg(<metadata><x/></metadata>)svg", std::nullopt },
+        { R"svg(<symbol><circle r="7"/></symbol>)svg", std::nullopt },
+        { R"svg(<radialGradient/>)svg", std::nullopt },
         { R"svg(<use href="#x"/>)svg", std::nullopt },
         { R"svg(<foreignObject><div/></foreignObject>)svg", std::nullopt },
-        { R"svg(<style>.a{}</style>)svg", std::nullopt },
         { R"svg(<g><unknown/></g>)svg", std::nullopt },
     };
     for (const auto& c : kCases) {
@@ -1369,7 +1348,7 @@ TEST_F(PeleSvgTest, WritesEachShapeElement)
 }
 
 // 図形の範囲 (層を分ける判断に使う) は、要素ごとの寸法から求める。文字 (50, 50) に掛かる図形だけが次の層へ行く。
-TEST_F(PeleSvgTest, ShapeBoundsDecideLayerSplit)
+TEST_F(MermaidSvgTest, ShapeBoundsDecideLayerSplit)
 {
     struct Case {
         std::string_view shape;
@@ -1415,7 +1394,7 @@ TEST_F(PeleSvgTest, ShapeBoundsDecideLayerSplit)
 }
 
 // 塗りの url(#id) はグラデーションの定義を指すときだけ使う。指す先が無いか別の要素なら、後ろに書いた色、それも無ければ塗らない。
-TEST_F(PeleSvgTest, PaintUrlFallsBackWhenNotGradient)
+TEST_F(MermaidSvgTest, PaintUrlFallsBackWhenNotGradient)
 {
     constexpr std::string_view kDefs = R"svg(<defs><linearGradient id="lin"><stop offset="0" stop-color="red"/></linearGradient>)svg"
                                        R"svg(<radialGradient id="rad"><stop offset="1" stop-color="blue"/></radialGradient></defs>)svg"
@@ -1451,7 +1430,7 @@ TEST_F(PeleSvgTest, PaintUrlFallsBackWhenNotGradient)
 
 // 同じ性質を 2 回書くと後ろの宣言が勝つ。後ろの値が読めなければ、その宣言だけを無かったものとして前の宣言を使う。
 // 期待値は、宣言を 1 つだけ書いたときの結果。
-TEST_F(PeleSvgTest, LaterValidDeclarationWinsPerProperty)
+TEST_F(MermaidSvgTest, LaterValidDeclarationWinsPerProperty)
 {
     struct Case {
         std::string_view context; // 性質の効き目を出力に出すための宣言
@@ -1475,8 +1454,6 @@ TEST_F(PeleSvgTest, LaterValidDeclarationWinsPerProperty)
         { "", "fill-opacity", "0.5", "0.25", "x" },
         { "stroke:red", "stroke-opacity", "0.5", "0.25", "x" },
         { "", "opacity", "0.5", "0.25", "x" },
-        { "", "visibility", "hidden", "visible", "x" },
-        { "", "visibility", "visible", "hidden", "x" },
         { "", "rx", "3", "5", "-1" },
         { "", "rx", "3", "auto", "x" },
         { "", "ry", "3", "5", "-1" },
@@ -1517,7 +1494,7 @@ TEST_F(PeleSvgTest, LaterValidDeclarationWinsPerProperty)
 }
 
 // inherit も読める値で、前の宣言に勝つ。継承しない性質 (opacity・rx・グラデーションの止まりの色) は親の値を写す。
-TEST_F(PeleSvgTest, InheritKeywordTakesParentValue)
+TEST_F(MermaidSvgTest, InheritKeywordTakesParentValue)
 {
     const auto shapes = [&](std::string_view parent, std::string_view own) {
         return ShapesOf(std::format(R"svg(<g style="{}"><rect x="0" y="0" width="50" height="50" style="{}"/></g>)svg", parent, own));
@@ -1535,57 +1512,11 @@ TEST_F(PeleSvgTest, InheritKeywordTakesParentValue)
     ASSERT_TRUE(stops);
     EXPECT_EQ(stops->defs, R"svg(<linearGradient id="g0"><stop offset="0" stop-color="#ff0000" stop-opacity="0.5"/>)svg"
                            R"svg(<stop offset="1" stop-color="#000000" stop-opacity="1"/></linearGradient>)svg");
-
-    // baseline-shift は継承しないが、inherit で親のずらし方を写す (親の分と合わせて 2 回ずれる)。
-    const auto shifted = Resolve(R"svg(<text x="0" y="20"><tspan style="baseline-shift:4px">A<tspan style="baseline-shift:inherit">B</tspan>)svg"
-                                 R"svg(<tspan>C</tspan></tspan></text>)svg");
-    ASSERT_TRUE(shifted);
-    ASSERT_EQ(shifted->layers[0].texts.size(), 3u);
-    EXPECT_EQ(shifted->layers[0].texts[0].at.y, 16.0f);
-    EXPECT_EQ(shifted->layers[0].texts[1].at.y, 12.0f);
-    EXPECT_EQ(shifted->layers[0].texts[2].at.y, 16.0f);
 }
 
-// font の一括指定は [斜体] [太さ] 大きさ[/行の高さ] 書体 の順に読む。書かなかった斜体と太さは normal に戻す。大きさが無ければ読めない。
-TEST_F(PeleSvgTest, FontShorthandSetsStyleWeightSizeFamily)
-{
-    struct Case {
-        std::string_view font;
-        uint16_t weight;
-        bool italic;
-        float size;
-        std::wstring_view family;
-    };
-    constexpr Case kCases[] = {
-        { "italic bold 20px Arial", 700, true, 20.0f, L"Arial" },
-        { "bold italic 20px Arial", 700, true, 20.0f, L"Arial" },
-        { "oblique 20px Arial", 400, true, 20.0f, L"Arial" },
-        { "normal 20px Arial", 400, false, 20.0f, L"Arial" },
-        // 単位の無い数は太さで、大きさにはしない。
-        { "600 20px Arial", 600, false, 20.0f, L"Arial" },
-        { "italic 300 20px/1.2 Arial", 300, true, 20.0f, L"Arial" },
-        { "20px/1.5 Arial, 'Yu Gothic'", 400, false, 20.0f, L"Arial, 'Yu Gothic'" },
-        { "bold  2em   Arial", 700, false, 32.0f, L"Arial" },
-        { "ITALIC BOLD large Arial", 700, true, 18.0f, L"Arial" },
-        // 大きさが無い宣言は読めないので、親の値 (font-weight:600 と斜体) のまま。
-        { "bold Arial", 600, true, 16.0f, L"\"Segoe UI\", \"Yu Gothic UI\"" },
-        { "600 Arial", 600, true, 16.0f, L"\"Segoe UI\", \"Yu Gothic UI\"" },
-        { "600/1.2 Arial", 600, true, 16.0f, L"\"Segoe UI\", \"Yu Gothic UI\"" },
-        { "bold 20/1.2 Arial", 600, true, 16.0f, L"\"Segoe UI\", \"Yu Gothic UI\"" },
-    };
-    for (const auto& c : kCases) {
-        SCOPED_TRACE(c.font);
-        const auto text = OnlyTextOf(std::format(R"svg(<g style="font-weight:600;font-style:italic"><text x="0" y="20" style="font:{}">A</text></g>)svg", c.font));
-        ASSERT_TRUE(text);
-        EXPECT_EQ(text->weight, c.weight);
-        EXPECT_EQ(text->italic, c.italic);
-        EXPECT_EQ(text->at.font_size, c.size);
-        EXPECT_EQ(text->family, c.family);
-    }
-}
-
-// tspan の x・y は塊の始まり。指定の無い座標は前の文字から続け、文字の無い要素の指定は捨て、空白だけで消えた並びの指定は次の文字へ送る。
-TEST_F(PeleSvgTest, PlacesTspansByOwnPositions)
+// tspan の x・y は塊の始まりで、dx・dy はそこからのずらし (後ろの文字も続けてずれる)。指定の無い座標は前の文字から続け、
+// 文字の無い要素の指定は捨て、空白だけで消えた並びの指定は次の文字へ送る。
+TEST_F(MermaidSvgTest, PlacesTspansByOwnPositions)
 {
     const float a = Width(L"A"), b = Width(L"B"), c = Width(L"C");
     struct Placed {
@@ -1606,9 +1537,13 @@ TEST_F(PeleSvgTest, PlacesTspansByOwnPositions)
         // 並びの末尾の空白は除く。途中の並びの末尾の空白は残す。
         { R"svg(<text x="0" y="20">A <tspan>B </tspan></text>)svg", { { L"A ", 0.0f, 20.0f }, { L"B", Width(L"A "), 20.0f } } },
         { R"svg(<text x="0" y="20">A<tspan> </tspan> </text>)svg", { { L"A", 0.0f, 20.0f } } },
-        // title と desc は描かない。display:none の tspan は無かったものとして詰める。
+        // title と desc は描かない。
         { R"svg(<text x="0" y="20"><title>t</title>A<desc>d</desc></text>)svg", { { L"A", 0.0f, 20.0f } } },
-        { R"svg(<text x="0" y="20">A<tspan style="display:none">B</tspan>C</text>)svg", { { L"A", 0.0f, 20.0f }, { L"C", a, 20.0f } } },
+        // dx・dy は長さで、em は文字の大きさから求める (mermaid は sankey の文字に dy="0" を書く)。
+        { R"svg(<text x="0" y="20" dx="5" dy="3">A</text>)svg", { { L"A", 5.0f, 23.0f } } },
+        { R"svg(<text x="0" y="20" dy="0">A<tspan dx="0.5em" dy="4">B</tspan>C</text>)svg",
+          { { L"A", 0.0f, 20.0f }, { L"B", a + 8.0f, 24.0f }, { L"C", a + 8.0f + b, 24.0f } } },
+        { R"svg(<text><tspan x="10" y="20" dy="4"> </tspan><tspan>B</tspan></text>)svg", { { L"B", 10.0f, 24.0f } } },
         // text-anchor の塊は幅の分 (middle は半分) だけ戻す。y だけ指定した次の塊は、前の塊の文字の終わりから始める。
         { R"svg(<text text-anchor="end" x="100" y="20">A<tspan y="40">B</tspan></text>)svg", { { L"A", 100.0f - a, 20.0f }, { L"B", 100.0f - b, 40.0f } } },
         { R"svg(<text text-anchor="middle" x="100" y="20">A<tspan y="40">B</tspan></text>)svg",
@@ -1631,8 +1566,8 @@ TEST_F(PeleSvgTest, PlacesTspansByOwnPositions)
 
     // 1 行に置けない指定 (文字ごとのずらしと回転)、tspan でない子、読めない座標があれば図ごと描かない。
     for (const std::string_view body : {
-             R"svg(<text x="0" y="20" dx="1">A</text>)svg", R"svg(<text x="0" y="20" dy="1">A</text>)svg", R"svg(<text x="0" y="20" rotate="10">A</text>)svg",
-             R"svg(<text x="0" y="20" textLength="50">A</text>)svg", R"svg(<text x="0" y="20"><tspan dx="1">A</tspan></text>)svg",
+             R"svg(<text x="0" y="20" dx="1 2">A</text>)svg", R"svg(<text x="0" y="20" dy="x">A</text>)svg", R"svg(<text x="0" y="20" rotate="10">A</text>)svg",
+             R"svg(<text x="0" y="20" textLength="50">A</text>)svg", R"svg(<text x="0" y="20"><tspan dy="1 2">A</tspan></text>)svg",
              R"svg(<text x="0" y="20"><a>A</a></text>)svg", R"svg(<text x="abc" y="20">A</text>)svg", R"svg(<text x="0" y="abc">A</text>)svg" }) {
         SCOPED_TRACE(body);
         EXPECT_FALSE(Resolve(body));
@@ -1640,7 +1575,7 @@ TEST_F(PeleSvgTest, PlacesTspansByOwnPositions)
 }
 
 // xml:space="preserve" は続く空白も前後の空白も残す (改行とタブは空白にする)。それ以外は畳む。tspan の不透明度は親と掛け合わせる。
-TEST_F(PeleSvgTest, PreserveSpaceAndSpanOpacity)
+TEST_F(MermaidSvgTest, PreserveSpaceAndSpanOpacity)
 {
     const auto text_of = [&](std::string_view attrs) {
         const auto text = OnlyTextOf(std::format("<text x=\"0\" y=\"20\" {}> a \t\n b </text>", attrs));
@@ -1658,7 +1593,7 @@ TEST_F(PeleSvgTest, PreserveSpaceAndSpanOpacity)
 }
 
 // 文字の範囲 (層を分ける判断に使う) は、左端から幅の分と、ベースラインから上へ ascent・下へ descent の分。
-TEST_F(PeleSvgTest, TextBoundsCoverAscentDescentAndWidth)
+TEST_F(MermaidSvgTest, TextBoundsCoverAscentDescentAndWidth)
 {
     const float width = Width(L"MMMM");
     ASSERT_GT(width, 40.0f);
@@ -1683,9 +1618,9 @@ TEST_F(PeleSvgTest, TextBoundsCoverAscentDescentAndWidth)
     }
 }
 
-// 長さの書き方: 単位 (CSS の絶対単位と em・ex)、calc() の足し算と引き算、min()・max()。読めない長さの宣言は無かったものとする
+// 長さの書き方: 単位 (CSS の絶対単位と em・ex)。mermaid は calc() などの関数を書かない。読めない長さの宣言は無かったものとする
 // (線の太さは初期値の 1 のままなので書かない)。
-TEST_F(PeleSvgTest, ResolvesLengthNotations)
+TEST_F(MermaidSvgTest, ResolvesLengthNotations)
 {
     struct Case {
         std::string_view value;
@@ -1713,34 +1648,6 @@ TEST_F(PeleSvgTest, ResolvesLengthNotations)
         { "px", "" },
         { "inf", "" },
         { "nan", "" },
-        { "calc(1px + 2px)", "3" },
-        { "calc(5px - 2px)", "3" },
-        { "calc(1em - 14px)", "2" },
-        { "CALC(1px + 2px)", "3" },
-        { "calc( 1px  +  2px )", "3" },
-        { "calc(1px + 2px + 3px)", "6" },
-        { "calc(10px - 2px - 3px)", "5" },
-        { "calc(3px)", "3" },
-        { "calc(calc(1px + 1px) + 1px)", "3" },
-        { "calc(5px - calc(1px + 1px))", "3" },
-        { "calc(1px +)", "" },
-        { "calc(1px 2px)", "" },
-        { "calc(+ 1px)", "" },
-        { "calc(1px * 2)", "" },
-        { "calc()", "" },
-        { "calc(1px + x)", "" },
-        { "calc(1px + 2px", "" },
-        { "min(5px, 3px)", "3" },
-        { "min(3px, 5px)", "3" },
-        { "max(2px, 3px)", "3" },
-        { "max(3px, 2px)", "3" },
-        { "min(3px)", "3" },
-        { "MAX(2px, 3px, 2.5px)", "3" },
-        { "min(5px, max(2px, 3px))", "3" },
-        { "min(calc(1px + 2px), 9px)", "3" },
-        { "min()", "" },
-        { "min(3px, x)", "" },
-        { "min(3px", "" },
     };
     for (const auto& c : kCases) {
         SCOPED_TRACE(c.value);
@@ -1751,7 +1658,7 @@ TEST_F(PeleSvgTest, ResolvesLengthNotations)
 }
 
 // hsl() の色相の単位と範囲の外の値、color-mix() の百分率の置き方。
-TEST_F(PeleSvgTest, ResolvesHslUnitsAndColorMixWeights)
+TEST_F(MermaidSvgTest, ResolvesHslUnitsAndColorMixWeights)
 {
     struct Case {
         std::string_view color;
@@ -1812,50 +1719,3 @@ TEST_F(PeleSvgTest, ResolvesHslUnitsAndColorMixWeights)
     }
 }
 
-// var() は祖先の宣言から値を引く。参照先が無いか、たどった先が解けなければ代わりの値を使い、それも無ければ宣言ごと読めない。
-TEST_F(PeleSvgTest, SubstitutesCustomProperties)
-{
-    constexpr std::string_view kVars = "--a:red;--b:var(--a);--w:3px;--loop:var(--loop);--broken:var(--missing);--pair:4 2";
-    struct Case {
-        std::string_view style;
-        std::string_view written;
-    };
-    constexpr Case kCases[] = {
-        { "fill:var(--a)", R"svg( fill="#ff0000")svg" },
-        { "fill:var( --a )", R"svg( fill="#ff0000")svg" },
-        { "fill:VAR(--a)", R"svg( fill="#ff0000")svg" },
-        { "fill:var(--b)", R"svg( fill="#ff0000")svg" },
-        { "fill:var(--a, blue)", R"svg( fill="#ff0000")svg" },
-        { "fill:var(--missing, blue)", R"svg( fill="#0000ff")svg" },
-        { "fill:var(--missing, var(--a))", R"svg( fill="#ff0000")svg" },
-        { "fill:var(--missing, var(--missing2, blue))", R"svg( fill="#0000ff")svg" },
-        // 代わりの値は最初の , から後ろ全部 (値の中の , では切らない)。
-        { "fill:var(--missing, rgb(0, 0, 255))", R"svg( fill="#0000ff")svg" },
-        { "fill:var(--broken, blue)", R"svg( fill="#0000ff")svg" },
-        { "fill:var(--loop, blue)", R"svg( fill="#0000ff")svg" },
-        { "fill:var(--missing)", R"svg( fill="#1f1f1f")svg" },
-        { "fill:var(--broken)", R"svg( fill="#1f1f1f")svg" },
-        { "fill:var(--loop)", R"svg( fill="#1f1f1f")svg" },
-        { "fill:var(--a", R"svg( fill="#1f1f1f")svg" },
-        // 名前は大文字と小文字を区別する。
-        { "fill:var(--A, blue)", R"svg( fill="#0000ff")svg" },
-        // 値の一部としても、1 つの宣言に何度でも書ける。
-        { "stroke:var(--a);stroke-width:calc(var(--w) + 1px)", R"svg( fill="#1f1f1f" stroke="#ff0000" stroke-width="4")svg" },
-        { "stroke:var(--a);stroke-dasharray:var(--w) var(--w)", R"svg( fill="#1f1f1f" stroke="#ff0000" stroke-dasharray="3 3")svg" },
-        { "stroke:var(--a);stroke-dasharray:var(--pair)", R"svg( fill="#1f1f1f" stroke="#ff0000" stroke-dasharray="4 2")svg" },
-        { "fill:color-mix(in srgb, var(--a), var(--missing, blue))", R"svg( fill="#800080")svg" },
-        // 自分の宣言が祖先の宣言に勝つ。
-        { "--a:blue;fill:var(--a)", R"svg( fill="#0000ff")svg" },
-        { "--a:blue;fill:var(--b)", R"svg( fill="#0000ff")svg" },
-    };
-    for (const auto& c : kCases) {
-        SCOPED_TRACE(c.style);
-        EXPECT_EQ(ShapesOf(std::format(R"svg(<g style="{}"><rect x="0" y="0" width="50" height="50" style="{}"/></g>)svg", kVars, c.style)),
-                  std::format(R"svg(<rect x="0" y="0" width="50" height="50"{}/>)svg", c.written));
-    }
-    // 子で上書きした変数は、兄弟には及ばない。
-    EXPECT_EQ(ShapesOf(std::format(R"svg(<g style="{}"><g style="--a:blue"><rect x="0" y="0" width="5" height="5" fill="var(--a)"/></g>)svg"
-                                   R"svg(<rect x="0" y="0" width="5" height="5" fill="var(--a)"/></g>)svg",
-                                   kVars)),
-              R"svg(<rect x="0" y="0" width="5" height="5" fill="#0000ff"/><rect x="0" y="0" width="5" height="5" fill="#ff0000"/>)svg");
-}

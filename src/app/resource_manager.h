@@ -31,8 +31,8 @@ public:
     virtual void OnInlineImagesUpdated(bool pending_resolved, bool sizes_changed) = 0;
     // 別の文書を読み込んでいる。この間は表示中の文書の画像と図 (拡大表示の図も) を新たに頼まない (届いた画像は取り込む)。
     virtual bool IsLoadingOtherDocument() const = 0;
-    // 拡大表示が待っている図を、本文の図と同じ回の中で本文と同じ幅とテーマで頼ませる (ZoomViewer::RequestDiagram)。
-    virtual void RequestViewerDrawing(float max_width, bool dark_mode) = 0;
+    // 拡大表示が待っている図を、本文の図と同じ回の中で本文と同じテーマで頼ませる (ZoomViewer::RequestDiagram)。
+    virtual void RequestViewerDrawing(bool dark_mode) = 0;
 
 protected:
     ~ResourceManagerHost() = default;
@@ -76,6 +76,8 @@ public:
     // 使ったのが古い順にやめる。
     void ForgetInlineImages();
     void OnRenderDeviceRecreated();
+    // 図はテーマの色を焼き込むので、テーマを切り替えたら図を全部 stale にし、旧テーマの描画待ちを捨てる。
+    void OnThemeChanged();
 
     // 本文中の画像のファイルが更新されたら読み直す。フォルダは worker で開き、開き終えるまでそのフォルダの画像は読まない
     // (読んでから監視を始めるまでの更新を取りこぼさない)。
@@ -125,8 +127,6 @@ private:
     std::optional<BufferedRange> ComputeBufferedRange(float screens);
     // indices のうち先読み範囲 (PREFETCH_BUFFER_SCREENS) に交差する部分を、可視部分 → 下側 → 上側の順の 3 区間に分ける。
     std::array<std::span<const size_t>, 3> PrioritizedSlices(std::span<const size_t> indices);
-    // 前回の要求から量子化幅かテーマが変わっていれば、描き直す図を stale にして旧条件の描画待ちを捨てる。
-    void InvalidateDiagramsForRequestChange(float content_width, bool dark_mode);
 
     AppState& state_;
     ImageLoader& image_loader_;
@@ -135,8 +135,6 @@ private:
     InlineDrawings& inline_drawings_;
     ResourceManagerHost& host_;
 
-    float last_mermaid_content_width_ = 0.0f;
-    bool last_mermaid_dark_mode_ = false;
     double last_request_scroll_ = 0.0;
     std::unordered_map<std::string, std::wstring, StringTransparentHash, std::equal_to<>> resolved_image_paths_;
     // resolved_image_paths_ に入れた画像のファイルの監視と、更新の通知が来て IMAGE_RELOAD タイマーを待っているパス。

@@ -1094,13 +1094,13 @@ void ZoomViewer::AwaitDiagram()
     hooks_.on_update();
 }
 
-void ZoomViewer::RequestDiagram(MermaidRenderer& mermaid, float max_width, bool dark_mode)
+void ZoomViewer::RequestDiagram(MermaidRenderer& mermaid, bool dark_mode)
 {
     auto* diagram = Shown<DiagramSubject>();
     if (!diagram || !diagram->pending) {
         return;
     }
-    const DiagramResult* result = mermaid.FindOrRequest(diagram->code, max_width, dark_mode);
+    const DiagramResult* result = mermaid.FindOrRequest(diagram->code, dark_mode);
     if (!result) {
         return;
     }

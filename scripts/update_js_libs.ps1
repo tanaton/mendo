@@ -1,17 +1,17 @@
 ﻿<#
 .SYNOPSIS
-    third_party/pele と third_party/katex を npm の公式パッケージから入れ替える。
+    third_party/mermaid と third_party/katex を npm の公式パッケージから入れ替える。
 
 .DESCRIPTION
     npm レジストリから tarball を取り、レジストリが公開する integrity (SHA-512) で検証してから、
-    埋め込むファイルと LICENSE だけを取り出して置き換える。
+    埋め込むファイルとライセンスの文書だけを取り出して置き換える。
 
 .EXAMPLE
-    pwsh scripts/update_js_libs.ps1                              # どちらも最新版
-    pwsh scripts/update_js_libs.ps1 -Pele 1.13.0 -Katex 0.19.1   # 版を指定
+    pwsh scripts/update_js_libs.ps1                                 # どちらも最新版
+    pwsh scripts/update_js_libs.ps1 -Mermaid 13.0.0 -Katex 0.19.1   # 版を指定
 #>
 param(
-    [string]$Pele = 'latest',
+    [string]$Mermaid = 'latest',
     [string]$Katex = 'latest'
 )
 
@@ -67,7 +67,8 @@ function Update-NpmPackage([string]$name, [string]$version, [hashtable]$files) {
     return $resolved
 }
 
-# pele は ESM の 1 ファイル版 (全種類の図を含む)。KaTeX は UMD の縮小版 (QuickJS で globalThis.katex になる) と、
+# mermaid は全種類の図を含む 1 ファイルの IIFE 版 (QuickJS で globalThis.mermaid になる) と、同梱した第三者のコードの
+# ライセンス (THIRD_PARTY_NOTICES)。KaTeX は UMD の縮小版 (QuickJS で globalThis.katex になる) と、
 # 描画に使う書体 20 個の woff2 (DirectWrite が展開して読む)。書体の一覧は math_raster.h の kKatexFontFiles と同じ。
 $katexFonts = @(
     'AMS-Regular', 'Caligraphic-Bold', 'Caligraphic-Regular', 'Fraktur-Bold', 'Fraktur-Regular',
@@ -79,12 +80,14 @@ $katexFiles = @{ 'dist/katex.min.js' = 'katex.min.js'; 'LICENSE' = 'LICENSE' }
 foreach ($font in $katexFonts) {
     $katexFiles["dist/fonts/KaTeX_$font.woff2"] = "fonts/KaTeX_$font.woff2"
 }
-$peleVersion = Update-NpmPackage 'pele' $Pele @{ 'dist/pele.js' = 'pele.mjs'; 'LICENSE' = 'LICENSE' }
+$mermaidVersion = Update-NpmPackage 'mermaid' $Mermaid @{
+    'dist/mermaid.min.js' = 'mermaid.min.js'; 'LICENSE' = 'LICENSE'; 'THIRD_PARTY_NOTICES' = 'THIRD_PARTY_NOTICES'
+}
 $katexVersion = Update-NpmPackage 'katex' $Katex $katexFiles
 
 Write-Host @"
 
 次の手順:
   1. cmake --build build --config Release
-  2. example/test.md のライブラリ一覧にある pele の版を $peleVersion に、KaTeX の版を $katexVersion にする
+  2. example/test.md のライブラリ一覧にある mermaid の版を $mermaidVersion に、KaTeX の版を $katexVersion にする
 "@

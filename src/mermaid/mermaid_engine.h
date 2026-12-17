@@ -17,14 +17,14 @@ class KatexAssets;
 class TaskScheduler;
 struct IDWriteFactory;
 struct MathDrawing;
-struct PeleContext;
+struct MermaidContext;
 
-struct PeleOutcome {
+struct MermaidOutcome {
     enum class Status : uint8_t {
         Drawn,
-        // コードの誤りなら error に pele の文言。エンジンを用意できなかったときは error が空で、図のせいにしない。
+        // コードの誤りなら error に mermaid の文言。エンジンを用意できなかったときは error が空で、図のせいにしない。
         Error,
-        Unsupported, // 描画命令にできない要素 (<foreignObject> など) がある
+        Unsupported, // 描画命令にできない要素がある
         Cancelled,
     };
     Status status = Status::Error;
@@ -32,25 +32,24 @@ struct PeleOutcome {
     std::wstring error;
 };
 
-// pele と KaTeX を QuickJS-ng で動かす。図は pele の SVG を DrawingFromPeleSvg で、数式は KaTeX の HTML を LayoutKatexHtml で
-// 描画命令にする。どのメソッドもどのスレッドからでも同時に呼べ、同時に動く数だけランタイムを作って使い回す。
+// mermaid と KaTeX を QuickJS-ng で動かす。図は mermaid の SVG を DrawingFromMermaidSvg で、数式は KaTeX の HTML を
+// LayoutKatexHtml で描画命令にする。どのメソッドもどのスレッドからでも同時に呼べ、同時に動く数だけランタイムを作って使い回す。
 // 各ランタイムは使うときにバイトコードを読む。
-class PeleEngine {
+class MermaidEngine {
 public:
-    // pele と katex は pele.mjs と katex.min.js をビルドの時にコンパイルしたバイトコード (js_compile)、katex_fonts は KaTeX の
-    // 書体の woff2 (kKatexFontFiles の順)。どれもこのオブジェクトより長く生かす (埋め込みリソース)。
+    // mermaid と katex は mermaid.min.js と katex.min.js をビルドの時にコンパイルしたバイトコード (js_compile)、katex_fonts は
+    // KaTeX の書体の woff2 (kKatexFontFiles の順)。どれもこのオブジェクトより長く生かす (埋め込みリソース)。
     // locale は本文のロケールで、日本語などのフォールバック先を決める。プロセスの間は変わらない (i18n::TextLocale)。
-    PeleEngine(std::span<const std::byte> pele, std::span<const std::byte> katex, std::vector<std::span<const std::byte>> katex_fonts,
-               IDWriteFactory* dw, std::wstring locale);
-    ~PeleEngine();
-    PeleEngine(const PeleEngine&) = delete;
-    PeleEngine& operator=(const PeleEngine&) = delete;
+    MermaidEngine(std::span<const std::byte> mermaid, std::span<const std::byte> katex, std::vector<std::span<const std::byte>> katex_fonts,
+                  IDWriteFactory* dw, std::wstring locale);
+    ~MermaidEngine();
+    MermaidEngine(const MermaidEngine&) = delete;
+    MermaidEngine& operator=(const MermaidEngine&) = delete;
 
-    // max_width は pele が折り返しと並べ方を決める幅の上限。描画命令は縮めない大きさで、上限より広いことがある。
-    // ラベルの $$...$$ は KaTeX で描く。pele の出力 (SVG) はテーマに依らないが覚えない。テーマを切り替えるたびに JS で
-    // 描き直すが、切り替えのためだけにプロセスの間ずっと最大 4MB を持つより手放すほうを選んだ。
+    // 描画命令は mermaid が描いた大きさのままで、本文の幅に依らない。幅に合わせて縮めるのは描くとき (FittedDiagramSize)。
+    // ラベルの $$...$$ は KaTeX で描く。mermaid の出力 (SVG) はテーマごとに違うので、テーマを切り替えると JS で描き直す。
     // stale があれば、*generation が value から変わっていれば描かずに、描いている間に変われば割り込みで止めて Cancelled で
-    // 返す (幅・テーマ・位置が変わって古くなった表示用の描画に、ワーカーを使い続けない)。割り込みが届く前に描き終えた図は
+    // 返す (テーマ・位置が変わって古くなった表示用の描画に、ワーカーを使い続けない)。割り込みが届く前に描き終えた図は
     // そのまま返す。
     struct StaleWhen {
         const std::atomic<uint32_t>* generation = nullptr;
@@ -61,7 +60,7 @@ public:
             return generation && generation->load(std::memory_order_relaxed) != value;
         }
     };
-    PeleOutcome Render(std::string_view code, bool dark, float max_width, StaleWhen stale = {});
+    MermaidOutcome Render(std::string_view code, bool dark, StaleWhen stale = {});
 
     struct MathSource {
         std::string_view tex;
@@ -69,8 +68,12 @@ public:
     };
     // インライン数式をまとめて描く。同じ順で返し、KaTeX が描けない数式 (TeX の誤り) と取り消した後の数式は null。
     std::vector<std::shared_ptr<const MathDrawing>> RenderMaths(std::span<const MathSource> maths);
-    // KaTeX の HTML を配置する。JS を動かさないので、pele の配置の途中 (math オプション) からも呼べる。
+    // KaTeX の HTML を配置する。JS を動かさないので、mermaid の配置の途中 (ラベルの数式の箱) からも呼べる。
     std::shared_ptr<const MathDrawing> LayoutHtml(std::string_view html, float font_size);
+    // tex の KaTeX の HTML。覚えていればそれを、無ければ context で KaTeX を動かして覚える。KaTeX が描けない TeX は null。
+    // KaTeX を動かせないか止めたときは nullopt で、止めたときの割り込みの例外は context に残す (JS から呼んだら伝える)。
+    // KaTeX は JS のスタックを深く使うので、mermaid の配置の途中では呼ばない。
+    std::optional<std::shared_ptr<const std::string>> KatexHtml(MermaidContext& context, std::string_view tex);
 
     // 描画中のものを止め、以後の Render と RenderMaths を Cancelled・null で返す。終了時に、描き終わりを待つ前に呼ぶ。
     void Cancel() noexcept
@@ -86,7 +89,7 @@ public:
     {
         return Cancelled() || stale.Changed();
     }
-    // 使っていないランタイムを keep 個まで捨てる。残すのは読んだモジュールの多いもので、捨てたものは次にバイトコードから
+    // 使っていないランタイムを keep 個まで捨てる。残すのは読んだライブラリの多いもので、捨てたものは次にバイトコードから
     // 作り直す。捨てる処理は全オブジェクトをたどって重いので、
     // scheduler があればその worker で行う。
     void Trim(TaskScheduler* scheduler = nullptr, size_t keep = 0);
@@ -94,16 +97,16 @@ public:
     size_t IdleRuntimes();
 
 private:
-    // context で KaTeX を動かし、数式 1 つを配置する。KaTeX は JS のスタックを深く使うので、pele の配置の途中では呼ばない。
-    std::shared_ptr<const MathDrawing> LayoutMath(PeleContext& context, std::string_view tex, float font_size);
-    std::unique_ptr<PeleContext> Acquire();
-    void Release(std::unique_ptr<PeleContext> context);
-    bool EnsureRuntime(PeleContext& context);
-    bool EnsurePele(PeleContext& context);
-    bool EnsureKatex(PeleContext& context);
+    // 数式 1 つを KaTeX の HTML にして配置する。
+    std::shared_ptr<const MathDrawing> LayoutMath(MermaidContext& context, std::string_view tex, float font_size);
+    std::unique_ptr<MermaidContext> Acquire();
+    void Release(std::unique_ptr<MermaidContext> context);
+    bool EnsureRuntime(MermaidContext& context);
+    bool EnsureMermaid(MermaidContext& context);
+    bool EnsureKatex(MermaidContext& context);
     KatexAssets* Assets();
     // ラベルの数式は context.labels に残る。
-    std::expected<std::string, PeleOutcome> RenderSvg(PeleContext& context, std::string_view code, float max_width, StaleWhen stale);
+    std::expected<std::string, MermaidOutcome> RenderSvg(MermaidContext& context, std::string_view code, bool dark, StaleWhen stale);
     // 覚えていなければ nullopt。KaTeX が描けなかった TeX は null を覚えている。
     std::optional<std::shared_ptr<const std::string>> FindHtml(uint64_t key);
     void StoreHtml(uint64_t key, std::shared_ptr<const std::string> html);
@@ -114,7 +117,7 @@ private:
     // 表の節・文字列の本体・共有の管理ブロックの見込み。描けない TeX (HTML なし) だけでも表が膨らみ続けないように数える。
     static constexpr size_t kHtmlEntryBytes = 128;
 
-    std::span<const std::byte> pele_bytecode_;
+    std::span<const std::byte> mermaid_bytecode_;
     std::span<const std::byte> katex_bytecode_;
     std::vector<std::span<const std::byte>> katex_fonts_;
     IDWriteFactory* dw_;
@@ -123,9 +126,10 @@ private:
     std::once_flag assets_created_;
     std::unique_ptr<KatexAssets> assets_;
     std::mutex mutex_;
-    std::vector<std::unique_ptr<PeleContext>> idle_;
-    // TeX のハッシュ → KaTeX の HTML。KaTeX に渡すのは TeX だけで、文字の大きさは配置にしか使わないので、見出しと本文の
-    // 同じ式や、文書を開き直したときは JS を走らせずに配置だけをやり直す (根号や行列の多い 707 式で 650 → 32ms。BM_MathRender)。
+    std::vector<std::unique_ptr<MermaidContext>> idle_;
+    // TeX のハッシュ → KaTeX の HTML (インライン数式と図のラベルの数式で共有)。KaTeX に渡すのは TeX だけで、文字の大きさは
+    // 配置にしか使わないので、見出しと本文の同じ式や、文書を開き直したときは JS を走らせずに配置だけをやり直す
+    // (根号や行列の多い 707 式で 650 → 32ms。BM_MathRender)。
     std::mutex html_mutex_;
     std::unordered_map<uint64_t, std::shared_ptr<const std::string>> htmls_;
     size_t html_bytes_ = 0;

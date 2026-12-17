@@ -41,8 +41,8 @@
 #include "layout_computer.h"
 #include "mock_text_measurer.h"
 #include "parsed_layout.h"
-#include "pele_engine.h"
-#include "pele_test_assets.h"
+#include "mermaid_engine.h"
+#include "mermaid_test_assets.h"
 #include "render_params.h"
 #include "reducer_harness.h"
 #include "task_scheduler.h"
@@ -1309,9 +1309,9 @@ void BM_MathFrameDraw(benchmark::State& state, bool shapes)
         state.SkipWithError("D3D device init failed");
         return;
     }
-    const auto assets = PeleTestAssets::Load();
+    const auto assets = MermaidTestAssets::Load();
     if (!assets.ok()) {
-        state.SkipWithError("pele bytecode or KaTeX fonts not found");
+        state.SkipWithError("mermaid bytecode or KaTeX fonts not found");
         return;
     }
     const auto engine = assets.NewEngine(l.factory.Get());
@@ -1320,7 +1320,7 @@ void BM_MathFrameDraw(benchmark::State& state, bool shapes)
     InlineDrawings drawings;
     for (const auto& chunk : plan.Chunks()) {
         const auto sources = chunk | std::views::transform([](const InlineMathItem& item) {
-            return PeleEngine::MathSource{ item.tex, item.font_size };
+            return MermaidEngine::MathSource{ item.tex, item.font_size };
         }) | std::ranges::to<std::vector>();
         table.TakeUnsent(chunk);
         auto results = engine->RenderMaths(sources);
@@ -1425,8 +1425,6 @@ void BM_EmojiFrameDraw(benchmark::State& state)
 }
 BENCHMARK(BM_EmojiFrameDraw)->Unit(benchmark::kMicrosecond);
 
-constexpr float kDiagramMaxWidth = 1000.0f;
-
 // WIC (図形の SVG を読むストリーム) が使う COM を、スコープの間だけ初期化する。
 struct ComScope {
     HRESULT hr = CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED);
@@ -1452,12 +1450,12 @@ std::vector<std::string> TestMdDiagramCodes(benchmark::State& state)
 }
 
 // test.md の図を描画命令にした結果。描けなかった図は入れない。
-std::vector<std::shared_ptr<const mermaid_util::DiagramDrawing>> TestMdDiagramDrawings(benchmark::State& state, PeleEngine& engine)
+std::vector<std::shared_ptr<const mermaid_util::DiagramDrawing>> TestMdDiagramDrawings(benchmark::State& state, MermaidEngine& engine)
 {
     std::vector<std::shared_ptr<const mermaid_util::DiagramDrawing>> drawings;
     for (const auto& code : TestMdDiagramCodes(state)) {
-        auto outcome = engine.Render(code, false, kDiagramMaxWidth);
-        if (outcome.status == PeleOutcome::Status::Drawn) {
+        auto outcome = engine.Render(code, false);
+        if (outcome.status == MermaidOutcome::Status::Drawn) {
             drawings.push_back(std::make_shared<const mermaid_util::DiagramDrawing>(std::move(outcome.drawing)));
         }
     }
@@ -1476,10 +1474,10 @@ struct DiagramBench {
     // WIC が使う COM を最後まで残すため、最初に置く。
     const ComScope com;
     // engine が指すので engine より先に置く。
-    const PeleTestAssets assets = PeleTestAssets::Load();
+    const MermaidTestAssets assets = MermaidTestAssets::Load();
     const Theme theme = GetLightTheme();
     OffscreenTarget target;
-    std::unique_ptr<PeleEngine> engine;
+    std::unique_ptr<MermaidEngine> engine;
     std::vector<std::shared_ptr<const mermaid_util::DiagramDrawing>> drawings;
     Microsoft::WRL::ComPtr<ID2D1DeviceContext5> record_dc;
     Microsoft::WRL::ComPtr<IWICImagingFactory> wic;
@@ -1488,7 +1486,7 @@ struct DiagramBench {
     bool Init(benchmark::State& state)
     {
         if (!assets.ok() || !SharedDWriteFactory()) {
-            state.SkipWithError("pele bytecode, KaTeX fonts or DirectWrite not found");
+            state.SkipWithError("mermaid bytecode, KaTeX fonts or DirectWrite not found");
             return false;
         }
         if (!target.Init(theme, static_cast<UINT>(kViewWidth), static_cast<UINT>(kViewHeight))) {
@@ -1514,24 +1512,24 @@ struct DiagramBench {
     }
 };
 
-// test.md の図を pele で描き、SVG を解いて描画命令にする。ランタイムとバイトコードの用意は小さな図 1 個で済ませて測らない。
-// テーマの切り替えも同じ手間 (pele の出力は覚えない)。
+// test.md の図を mermaid で描き、SVG を解いて描画命令にする。ランタイムとバイトコードの用意は小さな図 1 個で済ませて測らない。
+// テーマの切り替えも同じ手間 (mermaid の出力は覚えない)。
 void BM_DiagramRender(benchmark::State& state)
 {
-    const auto assets = PeleTestAssets::Load();
+    const auto assets = MermaidTestAssets::Load();
     if (!assets.ok() || !SharedDWriteFactory()) {
-        state.SkipWithError("pele bytecode, KaTeX fonts or DirectWrite not found");
+        state.SkipWithError("mermaid bytecode, KaTeX fonts or DirectWrite not found");
         return;
     }
     const auto codes = TestMdDiagramCodes(state);
     size_t drawn = 0;
     for (auto _ : state) {
         const auto engine = assets.NewEngine(SharedDWriteFactory());
-        engine->Render("flowchart LR\n  A --> B", false, kDiagramMaxWidth);
+        engine->Render("flowchart LR\n  A --> B", false);
         drawn = 0;
         state.SetIterationTime(SecondsOf([&] {
             for (const auto& code : codes) {
-                drawn += engine->Render(code, false, kDiagramMaxWidth).status == PeleOutcome::Status::Drawn;
+                drawn += engine->Render(code, false).status == MermaidOutcome::Status::Drawn;
             }
         }));
     }
@@ -1642,17 +1640,17 @@ BENCHMARK_CAPTURE(BM_DiagramScrollDraw, bitmap, true)->Unit(benchmark::kMillisec
 
 // 数式 707 個 (組 12 個ぶん) をエンジンだけで描く。first は初めての式 (KaTeX を走らせる)、resized は同じ式を別の大きさで
 // 描き直す回 (見出しと本文の同じ式。HTML を覚えていれば配置だけ)。ランタイムと書体の用意は測らない。
-// HTML の合計は約 1.5MB で、PeleEngine が覚える上限 (4MB) に収まる。
+// HTML の合計は約 1.5MB で、MermaidEngine が覚える上限 (4MB) に収まる。
 void BM_MathRender(benchmark::State& state, bool resized)
 {
-    const auto assets = PeleTestAssets::Load();
+    const auto assets = MermaidTestAssets::Load();
     if (!assets.ok() || !SharedDWriteFactory()) {
-        state.SkipWithError("pele bytecode, KaTeX fonts or DirectWrite not found");
+        state.SkipWithError("mermaid bytecode, KaTeX fonts or DirectWrite not found");
         return;
     }
     const auto doc = Document::FromMarkdown(InlineMathMd(64) + ShapeMathMd(160), L"bench.md");
     const InlineMathPlan plan(doc.GetNodes(), doc.GetMathNodeIndices(), GetLightTheme());
-    std::vector<PeleEngine::MathSource> sources;
+    std::vector<MermaidEngine::MathSource> sources;
     for (const auto& chunk : plan.Chunks()) {
         for (const auto& item : chunk) {
             sources.push_back({ item.tex, 16.0f });
@@ -1662,7 +1660,7 @@ void BM_MathRender(benchmark::State& state, bool resized)
     for (auto& s : bigger) {
         s.font_size = 20.0f;
     }
-    const PeleEngine::MathSource warmup{ "\\sqrt{\\text{あ}}", 16.0f };
+    const MermaidEngine::MathSource warmup{ "\\sqrt{\\text{あ}}", 16.0f };
     size_t drawn = 0;
     for (auto _ : state) {
         const auto engine = assets.NewEngine(SharedDWriteFactory());

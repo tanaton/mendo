@@ -183,43 +183,10 @@ void AppendFontKey(std::wstring& key, const DiagramFont& font)
 }
 
 // ---------------------------------------------------------------------------------------------------------------
-// pele の SVG の解決。ブラウザなら getComputedStyle などで求まる値を自分で求める。
+// mermaid の SVG の解決。ブラウザなら getComputedStyle などで求まる値を自分で求める。mermaid の SVG は許可した要素と属性
+// (packages/core/src/svg/allowlist.ts) だけで書かれ、色は値で書かせる (cssVariables: false) ので、CSS の変数と計算は解かない。
 
 constexpr std::string_view kSpaces = " \t\r\n"sv;
-
-// ダークの配色。SVG のルートの style の先頭に足す。
-constexpr std::string_view kDarkVars =
-    "--pele-bg:#1e1e1e;--pele-fg:#e0e0e0;--pele-muted:#a0a0a0;--pele-line:#d0d0d0;"
-    "--pele-surface:#2b2b2b;--pele-surface-alt:#363636;--pele-border:#7a7a7a;--pele-accent:#7c9be6;"
-    "--pele-series-1:#799abe;--pele-series-2:#f8a452;--pele-series-3:#7fb978;--pele-series-4:#eb8180;"
-    "--pele-series-5:#95c9c5;--pele-series-6:#f2d76c;--pele-series-7:#c59bb9;--pele-series-8:#b69886;"sv;
-
-// ライトの配色は mermaid の既定のテーマ (theme-default) に寄せる。
-// 文字は pele のまま (mermaid のノードの文字 #131300 に近い)。surface-alt は格子や済んだ作業にも使うので pele の灰のまま。
-// 系列の色も pele のまま。mermaid の円グラフの淡い色は黒い縁取りが前提で、縁取りの無い pele では白地に埋もれる。
-constexpr std::string_view kLightVars = "--pele-line:#333;--pele-surface:#ececff;--pele-border:#9370db;--pele-accent:#8a90dd;"sv;
-
-// pele では 1 つの役割の色を、mermaid は部分ごとに変える。--pele-* はルートで --_* に解かれるので (CSS の計算値)、
-// 差し替えるのは --_* の方。どちらも pele の内部の名前なので、pele を更新したらそろっているか確かめる。
-struct ScopedVars {
-    std::string_view diagram; // ルートの class。空ならどの図でも
-    std::string_view cls;
-    std::string_view vars;
-};
-// pele は枠を不透明度 0.5 で塗るので、#ffffbd で mermaid の #ffffde になる。
-constexpr std::string_view kMermaidCluster = "--_a:#ffffbd;--_b:#aaaa33;--_m:#333;"sv;
-constexpr std::string_view kMermaidNote = "--_a:#fff5ad;--_b:#aaaa33;"sv;
-constexpr ScopedVars kLightScopedVars[]{
-    // 枠を黄色にするのは flowchart と block だけ (mermaid でも class の namespace や state の入れ子は黄色でない)。
-    { "pele-flowchart"sv, "pele-cluster"sv,     kMermaidCluster                            },
-    { "pele-block"sv,     "pele-cluster"sv,     kMermaidCluster                            },
-    // sequence の pele-note は pele-notes の中にあるが、class と state の pele-note は外にある。
-    { {},                 "pele-note"sv,        kMermaidNote                               },
-    { {},                 "pele-notes"sv,       kMermaidNote                               },
-    { {},                 "pele-edge-label"sv,  "--_bg:rgba(232,232,232,0.8);--_m:#333;"sv },
-    { {},                 "pele-edge-labels"sv, "--_m:#333;"sv                             },
-    { {},                 "pele-activations"sv, "--_s:#f4f4f4;--_b:#666;"sv                },
-};
 
 // class 属性の語を順に f に渡す。f が true を返したらやめて true を返す。
 template <class F>
@@ -390,52 +357,10 @@ constexpr LengthUnit kLengthUnits[]{
     { "mm", 96.0 / 25.4 },
 };
 
-// calc()・min()・max()・color-mix() の入れ子と、var() の参照をたどる深さの上限
-constexpr int kMaxFunctionNesting = 16;
-
-// 長さ。単位なしと px は CSS px。% は相手が要るので読めない扱い。pele は小さな箱の角丸に min() を使い、
-// px 以外の線の太さの縁取りを calc(<太さ> + 4px) と書く。calc() は足し算と引き算だけを読む。
-std::optional<float> ParseLength(std::string_view v, float font_size, int depth = 0)
+// 長さ。単位なしと px は CSS px。% は相手が要るので読めない扱い。
+std::optional<float> ParseLength(std::string_view v, float font_size)
 {
-    if (depth > kMaxFunctionNesting) {
-        return std::nullopt;
-    }
     v = Trim(v);
-    if (ascii_util::istarts_with(v, "calc(") && v.ends_with(')')) {
-        // 括弧の外の空白で切ると項と演算子が交互に並ぶ (CSS は + と - の前後に空白が要るので、符号や 1e-3 の - は切らない)。
-        float total = 0.0f;
-        float sign = 1.0f;
-        bool want_term = true;
-        const bool ok = ForEachTopLevel(v.substr(5, v.size() - 6), ' ', [&](std::string_view part) {
-            part = Trim(part);
-            if (part.empty()) {
-                return true;
-            }
-            if (!want_term) {
-                sign = part == "-" ? -1.0f : 1.0f;
-                want_term = true;
-                return part == "+" || part == "-";
-            }
-            const auto term = ParseLength(part, font_size, depth + 1);
-            total += sign * term.value_or(0.0f);
-            want_term = false;
-            return term.has_value();
-        });
-        return ok && !want_term && std::isfinite(total) ? std::optional{ total } : std::nullopt;
-    }
-    const bool is_min = ascii_util::istarts_with(v, "min(");
-    if ((is_min || ascii_util::istarts_with(v, "max(")) && v.ends_with(')')) {
-        std::optional<float> out;
-        const bool ok = ForEachTopLevel(v.substr(4, v.size() - 5), ',', [&](std::string_view arg) {
-            const auto x = ParseLength(arg, font_size, depth + 1);
-            if (x) {
-                out = !out ? *x : is_min ? std::min(*out, *x)
-                                         : std::max(*out, *x);
-            }
-            return x.has_value();
-        });
-        return ok ? out : std::nullopt;
-    }
     double n = 0.0;
     if (!TakeNumber(v, n)) {
         return std::nullopt;
@@ -1347,6 +1272,9 @@ bool ParseHslFunction(std::string_view args, Rgba& out)
     return true;
 }
 
+// color-mix() の入れ子をたどる深さの上限 (シーケンス図の rect などは書いた色をそのまま SVG に書く)
+constexpr int kMaxColorMixNesting = 16;
+
 bool ParseColor(std::string_view v, const Rgba& current, Rgba& out, int depth = 0);
 
 // color-mix(in srgb, A [p%], B [q%])。乗算済みの sRGB で混ぜる (CSS Color 5)。
@@ -1405,7 +1333,7 @@ bool ParseColorMix(std::string_view args, const Rgba& current, Rgba& out, int de
 
 bool ParseColor(std::string_view v, const Rgba& current, Rgba& out, int depth)
 {
-    if (depth > kMaxFunctionNesting) {
+    if (depth > kMaxColorMixNesting) {
         return false;
     }
     v = Trim(v);
@@ -1634,14 +1562,12 @@ enum class Prop : uint8_t {
     StrokeMiterlimit,
     FillRule,
     Opacity,
-    Display,
-    Visibility,
     FontFamily,
     FontWeight,
     FontStyle,
     TextAnchor,
     TextDecoration,
-    BaselineShift,
+    DominantBaseline,
     Rx,
     Ry,
     StopColor,
@@ -1651,33 +1577,30 @@ enum class Prop : uint8_t {
 constexpr size_t kPropCount = static_cast<size_t>(Prop::Count);
 
 constexpr std::pair<std::string_view, Prop> kPropNames[]{
-    { "color",                Prop::Color            },
-    { "font-size",            Prop::FontSize         },
-    { "fill",                 Prop::Fill             },
-    { "stroke",               Prop::Stroke           },
-    { "fill-opacity",         Prop::FillOpacity      },
-    { "stroke-opacity",       Prop::StrokeOpacity    },
-    { "stroke-width",         Prop::StrokeWidth      },
-    { "stroke-dasharray",     Prop::StrokeDasharray  },
-    { "stroke-dashoffset",    Prop::StrokeDashoffset },
-    { "stroke-linecap",       Prop::StrokeLinecap    },
-    { "stroke-linejoin",      Prop::StrokeLinejoin   },
-    { "stroke-miterlimit",    Prop::StrokeMiterlimit },
-    { "fill-rule",            Prop::FillRule         },
-    { "opacity",              Prop::Opacity          },
-    { "display",              Prop::Display          },
-    { "visibility",           Prop::Visibility       },
-    { "font-family",          Prop::FontFamily       },
-    { "font-weight",          Prop::FontWeight       },
-    { "font-style",           Prop::FontStyle        },
-    { "text-anchor",          Prop::TextAnchor       },
-    { "text-decoration",      Prop::TextDecoration   },
-    { "text-decoration-line", Prop::TextDecoration   },
-    { "baseline-shift",       Prop::BaselineShift    },
-    { "rx",                   Prop::Rx               },
-    { "ry",                   Prop::Ry               },
-    { "stop-color",           Prop::StopColor        },
-    { "stop-opacity",         Prop::StopOpacity      },
+    { "color",             Prop::Color            },
+    { "font-size",         Prop::FontSize         },
+    { "fill",              Prop::Fill             },
+    { "stroke",            Prop::Stroke           },
+    { "fill-opacity",      Prop::FillOpacity      },
+    { "stroke-opacity",    Prop::StrokeOpacity    },
+    { "stroke-width",      Prop::StrokeWidth      },
+    { "stroke-dasharray",  Prop::StrokeDasharray  },
+    { "stroke-dashoffset", Prop::StrokeDashoffset },
+    { "stroke-linecap",    Prop::StrokeLinecap    },
+    { "stroke-linejoin",   Prop::StrokeLinejoin   },
+    { "stroke-miterlimit", Prop::StrokeMiterlimit },
+    { "fill-rule",         Prop::FillRule         },
+    { "opacity",           Prop::Opacity          },
+    { "font-family",       Prop::FontFamily       },
+    { "font-weight",       Prop::FontWeight       },
+    { "font-style",        Prop::FontStyle        },
+    { "text-anchor",       Prop::TextAnchor       },
+    { "text-decoration",   Prop::TextDecoration   },
+    { "dominant-baseline", Prop::DominantBaseline },
+    { "rx",                Prop::Rx               },
+    { "ry",                Prop::Ry               },
+    { "stop-color",        Prop::StopColor        },
+    { "stop-opacity",      Prop::StopOpacity      },
 };
 
 std::optional<Prop> PropOf(std::string_view name) noexcept
@@ -1690,73 +1613,14 @@ std::optional<Prop> PropOf(std::string_view name) noexcept
     return std::nullopt;
 }
 
-// 要素で宣言されたカスタムプロパティ。値は var() を残したまま持ち、使う要素で解く。
-struct Vars {
-    const Vars* parent = nullptr;
-    std::vector<std::pair<std::string_view, std::string_view>> values;
-
-    const std::string_view* Find(std::string_view name) const noexcept
-    {
-        for (const Vars* v = this; v; v = v->parent) {
-            for (auto it = v->values.rbegin(); it != v->values.rend(); ++it) {
-                if (it->first == name) {
-                    return &it->second;
-                }
-            }
-        }
-        return nullptr;
-    }
+// dominant-baseline。y に合わせる基準線。
+enum class Baseline : uint8_t {
+    Alphabetic, // auto も
+    Middle,
+    Central,
+    Hanging,
+    TextBeforeEdge,
 };
-
-size_t FindVar(std::string_view s) noexcept
-{
-    return ascii_util::Find(s, "var(", 0, /*fold=*/true);
-}
-
-// var() を置き換える。参照先が無く代わりの値も無ければ false (計算値の時点で無効)。
-bool SubstituteVars(std::string_view in, const Vars* vars, std::string& out, int depth = 0)
-{
-    if (depth > kMaxFunctionNesting) {
-        return false;
-    }
-    for (;;) {
-        const size_t pos = FindVar(in);
-        if (pos == std::string_view::npos) {
-            out.append(in);
-            return true;
-        }
-        out.append(in.substr(0, pos));
-        int level = 0;
-        size_t close = std::string_view::npos;
-        for (size_t i = pos + 3; i < in.size(); ++i) {
-            level += in[i] == '(' ? 1 : in[i] == ')' ? -1
-                                                     : 0;
-            if (level == 0) {
-                close = i;
-                break;
-            }
-        }
-        if (close == std::string_view::npos) {
-            return false;
-        }
-        const auto inner = in.substr(pos + 4, close - pos - 4);
-        const size_t comma = FindTopLevel(inner, ',');
-        const auto name = Trim(inner.substr(0, comma));
-        bool done = false;
-        if (const auto* value = vars ? vars->Find(name) : nullptr) {
-            const size_t mark = out.size();
-            done = SubstituteVars(*value, vars, out, depth + 1);
-            if (!done) {
-                out.resize(mark);
-            }
-        }
-        // 参照先が無効なら代わりの値を使う。
-        if (!done && (comma == std::string_view::npos || !SubstituteVars(Trim(inner.substr(comma + 1)), vars, out, depth + 1))) {
-            return false;
-        }
-        in.remove_prefix(close + 1);
-    }
-}
 
 struct Style {
     // 継承する
@@ -1772,20 +1636,17 @@ struct Style {
     std::string_view line_cap = "butt";
     std::string_view line_join = "miter";
     bool even_odd = false;
-    bool visible = true;
     bool preserve_space = false;
     std::wstring_view font_family = L"sans-serif";
     float font_size = 16.0f;
     uint16_t weight = 400;
     bool italic = false;
     uint8_t anchor = 0; // 0 start、1 middle、2 end
-    const Vars* vars = nullptr;
+    Baseline baseline = Baseline::Alphabetic;
     // 継承しない。Compute が要素ごとに初期値へ戻す。
     struct Own {
         float opacity = 1.0f;
-        bool display_none = false;
-        uint8_t decoration = 0; // mermaid_util::kTextUnderline・kTextLineThrough
-        std::string_view baseline_shift;
+        uint8_t decoration = 0;  // mermaid_util::kTextUnderline・kTextLineThrough
         std::optional<float> rx; // nullopt は auto
         std::optional<float> ry;
         Rgba stop_color{};
@@ -1824,7 +1685,7 @@ uint16_t RelativeWeight(std::string_view v, uint16_t parent) noexcept
     return 0;
 }
 
-// font-size。smaller・larger は Chromium と同じく 1.2 倍 (pele の measurer の下付き・上付きも 1.2 で割る)。
+// font-size。smaller・larger は Chromium と同じく 1.2 倍 (mermaid の measurer の下付き・上付きも 1.2 で割る)。
 std::optional<float> ParseFontSize(std::string_view v, float parent)
 {
     constexpr std::pair<std::string_view, float> kKeywords[]{
@@ -1896,9 +1757,9 @@ bool ViewportTransform(const XmlNode& el, double x, double y, double width, doub
     return true;
 }
 
-class PeleSvgResolver {
+class SvgResolver {
 public:
-    PeleSvgResolver(const XmlDoc& doc, DiagramTextMeasurer& measurer, std::span<const PeleMathLabel> maths)
+    SvgResolver(const XmlDoc& doc, DiagramTextMeasurer& measurer, std::span<const DiagramMathLabel> maths)
         : nodes_(doc.nodes), measurer_(measurer), maths_(maths)
     {
     }
@@ -1906,42 +1767,37 @@ public:
     std::optional<mermaid_util::DiagramDrawing> Run(bool dark);
 
 private:
+    // 要素に書いた位置。x・y は塊の始まりの位置で、dx・dy は置く前に今の位置をずらす (後ろの文字にも効く)。
+    struct Position {
+        std::optional<float> x;
+        std::optional<float> y;
+        float dx = 0.0f;
+        float dy = 0.0f;
+    };
     struct Piece {
         std::string_view raw;
         Style style;
         float opacity = 1.0f;
         uint8_t decoration = 0; // 祖先の text-decoration の線も重ねる (CSS の装飾の伝播)
-        float shift = 0.0f;     // baseline-shift の合計 (下が正)
-        std::optional<float> x;
-        std::optional<float> y;
+        Position at;
         std::wstring text; // 空白を畳んだ後
         float width = 0.0f;
         float left = 0.0f;
         float top = 0.0f; // 塊の y (ずらす前のベースライン)
     };
 
-    std::string_view Keep(std::string s)
-    {
-        return strings_.emplace_back(std::move(s));
-    }
-    // Apply が持ち続ける view。var() を解いた値 (resolved_) は次の宣言で上書きされるので写す。
-    std::string_view Retain(std::string_view v)
-    {
-        return !v.empty() && IsSubrangeOf(v, resolved_) ? Keep(std::string(v)) : v;
-    }
-    Style Compute(const Style& parent, const XmlNode& el, std::string_view extra_style = {});
+    Style Compute(const Style& parent, const XmlNode& el);
     // CSS として読めた (正しい値だった) か。読めない値では s を書き換えない。
     bool Apply(Style& s, const Style& parent, Prop prop, std::string_view value);
-    std::string_view ScopedVarsFor(const XmlNode& el) const;
     bool Walk(uint32_t index, const Style& parent, const Mat& ctm, float opacity);
     bool Shape(const XmlNode& el, const Style& s, const Mat& ctm, float opacity);
     bool Text(uint32_t index, const Style& s, const Mat& ctm, float opacity);
     bool MathLabel(const XmlNode& el, const Style& s, const Mat& ctm, float opacity);
-    bool CollectText(uint32_t index, const Style& s, float opacity, uint8_t decoration, float shift, std::vector<Piece>& pieces,
-                     std::optional<float>& pending_x, std::optional<float>& pending_y);
+    // pending は位置を書いた要素の後で、まだ文字に付けていない位置。
+    bool CollectText(uint32_t index, const Style& s, float opacity, uint8_t decoration, std::vector<Piece>& pieces, Position& pending);
     void AppendPaint(std::string& out, std::string_view name, const Paint& paint, const Style& s, float paint_opacity);
     std::string_view GradientRef(std::string_view id, float alpha);
-    float BaselineShift(const Style& s);
+    float BaselineOffset(const Style& s);
 
     // 図形を書く層。図形は今の層の文字に重なるときだけ次の層へ送り、文書の順の重なりを保つ。
     // 範囲 (bounds()) は今の層に文字があるときだけ求める (path の範囲は d を読み直すので)。
@@ -1960,11 +1816,9 @@ private:
 
     const std::vector<XmlNode>& nodes_;
     DiagramTextMeasurer& measurer_;
-    std::span<const PeleMathLabel> maths_;
+    std::span<const DiagramMathLabel> maths_;
     std::deque<std::string> strings_;
     std::deque<std::wstring> wide_strings_;
-    std::deque<Vars> vars_;
-    std::string resolved_;                                                      // var() を解いた値。Apply が持ち続けるものは Retain で写す
     std::vector<std::pair<Prop, std::string_view>> declared_;                   // Compute の宣言の並び。要素ごとに確保しないよう使い回す
     std::unordered_map<std::string_view, uint32_t, StringTransparentHash> ids_; // GradientRef が初めて引くときに作る
     bool ids_ready_ = false;
@@ -1985,27 +1839,9 @@ private:
     }
     std::vector<Bounds> text_bounds_; // 今の層の文字と数式
     Style root_style_;
-    std::vector<const ScopedVars*> scoped_; // この図に当てる kLightScopedVars の行
 };
 
-std::string_view PeleSvgResolver::ScopedVarsFor(const XmlNode& el) const
-{
-    if (scoped_.empty()) {
-        return {};
-    }
-    const auto classes = el.Attr("class");
-    if (!classes) {
-        return {};
-    }
-    for (const ScopedVars* scope : scoped_) {
-        if (HasClass(*classes, scope->cls)) {
-            return scope->vars;
-        }
-    }
-    return {};
-}
-
-bool PeleSvgResolver::Apply(Style& s, const Style& parent, Prop prop, std::string_view value)
+bool SvgResolver::Apply(Style& s, const Style& parent, Prop prop, std::string_view value)
 {
     value = Trim(value);
     // 末尾の !important だけを切る。値の中の ! (書体名など) では切らない。
@@ -2020,9 +1856,6 @@ bool PeleSvgResolver::Apply(Style& s, const Style& parent, Prop prop, std::strin
         switch (prop) {
         case Prop::Opacity:
             s.own.opacity = parent.own.opacity;
-            break;
-        case Prop::BaselineShift:
-            s.own.baseline_shift = parent.own.baseline_shift;
             break;
         case Prop::Rx:
             s.own.rx = parent.own.rx;
@@ -2075,9 +1908,6 @@ bool PeleSvgResolver::Apply(Style& s, const Style& parent, Prop prop, std::strin
         if (!ParsePaint(value, s.color, paint)) {
             return false;
         }
-        if (paint.kind == Paint::Kind::Url) {
-            paint.url = Retain(paint.url);
-        }
         return true;
     }
     case Prop::FillOpacity:
@@ -2117,7 +1947,7 @@ bool PeleSvgResolver::Apply(Style& s, const Style& parent, Prop prop, std::strin
         if (normalized.empty()) {
             return false;
         }
-        s.dash_array = any ? Keep(std::move(normalized)) : std::string_view{};
+        s.dash_array = any ? std::string_view{ strings_.emplace_back(std::move(normalized)) } : std::string_view{};
         return true;
     }
     case Prop::StrokeLinecap:
@@ -2126,12 +1956,6 @@ bool PeleSvgResolver::Apply(Style& s, const Style& parent, Prop prop, std::strin
         return keyword({ "miter", "round", "bevel" }, [&](std::string_view k) { s.line_join = k; });
     case Prop::FillRule:
         return keyword({ "nonzero", "evenodd" }, [&](std::string_view k) { s.even_odd = k == "evenodd"; });
-    case Prop::Display:
-        // 描き方を変えるのは none だけ。ほかの値 (inline・block など) の読み分けはしない。
-        s.own.display_none = ascii_util::iequal(value, "none");
-        return true;
-    case Prop::Visibility:
-        return keyword({ "visible", "hidden", "collapse" }, [&](std::string_view k) { s.visible = k == "visible"; });
     case Prop::FontFamily:
         s.font_family = wide_strings_.emplace_back(string_convert::Utf8ToWide(value));
         return true;
@@ -2169,10 +1993,13 @@ bool PeleSvgResolver::Apply(Style& s, const Style& parent, Prop prop, std::strin
         s.own.decoration = (value.contains("underline") ? mermaid_util::kTextUnderline : 0) |
                            (value.contains("line-through") ? mermaid_util::kTextLineThrough : 0);
         return true;
-    case Prop::BaselineShift:
-        // 値は文字の大きさが決まってから BaselineShift が読む。
-        s.own.baseline_shift = Retain(value);
-        return true;
+    case Prop::DominantBaseline:
+        return keyword({ "auto", "alphabetic", "middle", "central", "hanging", "text-before-edge" }, [&](std::string_view k) {
+            s.baseline = k == "middle" ? Baseline::Middle : k == "central"        ? Baseline::Central
+                                                        : k == "hanging"          ? Baseline::Hanging
+                                                        : k == "text-before-edge" ? Baseline::TextBeforeEdge
+                                                                                  : Baseline::Alphabetic;
+        });
     case Prop::Rx:
     case Prop::Ry: {
         auto& r = prop == Prop::Rx ? s.own.rx : s.own.ry;
@@ -2188,14 +2015,13 @@ bool PeleSvgResolver::Apply(Style& s, const Style& parent, Prop prop, std::strin
     return false;
 }
 
-Style PeleSvgResolver::Compute(const Style& parent, const XmlNode& el, std::string_view extra_style)
+Style SvgResolver::Compute(const Style& parent, const XmlNode& el)
 {
     Style s = parent;
     s.own = {};
 
     // 表示の属性 < style 属性。style の中では後の宣言が勝つ。読めない宣言は CSS と同じく捨て、同じ性質の前の宣言 (無ければ
-    // 表示の属性、それも無ければ継承した値か初期値) を使う。var() を含む宣言は解くまで読めるか決まらないのでそのまま勝ち、
-    // 解けないか読めなければ計算値の時点で無効 (継承するものは親の値、しないものは初期値) になる。
+    // 表示の属性、それも無ければ継承した値か初期値) を使う。
     declared_.clear();
     std::array<bool, kPropCount> has{};
     const auto set = [&](Prop p, std::string_view v) {
@@ -2214,57 +2040,13 @@ Style PeleSvgResolver::Compute(const Style& parent, const XmlNode& el, std::stri
             set(*p, attr.value);
         }
     }
-    Vars* own_vars = nullptr;
-    const auto declaration = [&](std::string_view name, std::string_view value) {
-        if (name.starts_with("--")) {
-            if (!own_vars) {
-                own_vars = &vars_.emplace_back(Vars{ .parent = parent.vars });
-            }
-            own_vars->values.emplace_back(name, value);
-        }
-        else if (ascii_util::iequal(name, "font")) {
-            // [style] [weight] size[/line-height] family。大きさが無ければ宣言ごと読めない。
-            std::string_view rest = value;
-            std::string_view font_style = "normal";
-            std::string_view font_weight = "normal";
-            while (!rest.empty()) {
-                const size_t end = std::min(rest.find_first_of(kSpaces), rest.size());
-                const auto token = rest.substr(0, end);
-                const auto size_token = token.substr(0, token.find('/'));
-                // ParseFontSize は font-size="16" のために単位の無い数も読むが、一括指定の文法では数は太さ
-                // (font: 600 20px Arial)。/行の高さ を除いた部分で見分ける。
-                std::string_view number_rest = size_token;
-                double number = 0.0;
-                const bool bare_number = TakeNumber(number_rest, number) && number_rest.empty();
-                if (!bare_number && ParseFontSize(size_token, parent.font_size)) {
-                    set(Prop::FontStyle, font_style);
-                    set(Prop::FontWeight, font_weight);
-                    set(Prop::FontSize, size_token);
-                    set(Prop::FontFamily, Trim(rest.substr(end)));
-                    break;
-                }
-                if (ascii_util::iequal(token, "italic") || ascii_util::iequal(token, "oblique")) {
-                    font_style = token;
-                }
-                else if (!ascii_util::iequal(token, "normal")) {
-                    font_weight = token;
-                }
-                rest = Trim(rest.substr(end));
-            }
-        }
-        else if (const auto p = PropOf(name)) {
-            set(*p, value);
-        }
-        return true;
-    };
-    if (!extra_style.empty()) {
-        ForEachDeclaration(extra_style, declaration);
-    }
     if (style) {
-        ForEachDeclaration(*style, declaration);
-    }
-    if (own_vars) {
-        s.vars = own_vars;
+        ForEachDeclaration(*style, [&](std::string_view name, std::string_view value) {
+            if (const auto p = PropOf(name)) {
+                set(*p, value);
+            }
+            return true;
+        });
     }
     // 性質は Prop の順に当てる (color と font-size を先に)。
     for (size_t i = 0; i < kPropCount; ++i) {
@@ -2273,17 +2055,7 @@ Style PeleSvgResolver::Compute(const Style& parent, const XmlNode& el, std::stri
         }
         const auto prop = static_cast<Prop>(i);
         for (const auto& [p, value] : declared_ | std::views::reverse) {
-            if (p != prop) {
-                continue;
-            }
-            if (FindVar(value) != std::string_view::npos) {
-                resolved_.clear();
-                if (SubstituteVars(value, s.vars, resolved_)) {
-                    Apply(s, parent, prop, resolved_);
-                }
-                break;
-            }
-            if (Apply(s, parent, prop, value)) {
+            if (p == prop && Apply(s, parent, prop, value)) {
                 break;
             }
         }
@@ -2292,7 +2064,7 @@ Style PeleSvgResolver::Compute(const Style& parent, const XmlNode& el, std::stri
 }
 
 // 塗りの属性。D2D の SVG はグラデーションで塗るときの fill-opacity / stroke-opacity を無視するので、止まりの不透明度に掛ける。
-void PeleSvgResolver::AppendPaint(std::string& out, std::string_view name, const Paint& paint, const Style& s, float paint_opacity)
+void SvgResolver::AppendPaint(std::string& out, std::string_view name, const Paint& paint, const Style& s, float paint_opacity)
 {
     std::optional<Rgba> color = SolidColor(paint, s);
     if (paint.kind == Paint::Kind::Url) {
@@ -2316,7 +2088,7 @@ void PeleSvgResolver::AppendPaint(std::string& out, std::string_view name, const
     AppendAttrUnlessInitial(out, name == "fill" ? "fill-opacity"sv : "stroke-opacity"sv, color->a * paint_opacity, 1.0);
 }
 
-std::string_view PeleSvgResolver::GradientRef(std::string_view id, float alpha)
+std::string_view SvgResolver::GradientRef(std::string_view id, float alpha)
 {
     std::string key = std::format("{}|{}", id, RoundNum(alpha));
     if (const auto it = std::ranges::find(gradients_, key, &std::pair<std::string, std::string>::first); it != gradients_.end()) {
@@ -2365,7 +2137,7 @@ std::string_view PeleSvgResolver::GradientRef(std::string_view id, float alpha)
     return gradients_.back().second;
 }
 
-bool PeleSvgResolver::Shape(const XmlNode& el, const Style& s, const Mat& ctm, float opacity)
+bool SvgResolver::Shape(const XmlNode& el, const Style& s, const Mat& ctm, float opacity)
 {
     const auto length = [&](std::string_view name) { return AttrLength(el, name, s.font_size).value_or(0.0f); };
     // rx・ry の auto はもう片方の値になる。
@@ -2471,36 +2243,45 @@ bool PeleSvgResolver::Shape(const XmlNode& el, const Style& s, const Mat& ctm, f
     return true;
 }
 
-float PeleSvgResolver::BaselineShift(const Style& s)
+// dominant-baseline の基準線を y に置くための、アルファベットのベースラインのずらし (下が正)。Chromium と同じく <text> の
+// 書体で求め、middle は x の高さの半分、hanging は上端までの 8 割にする。
+float SvgResolver::BaselineOffset(const Style& s)
 {
-    const auto v = s.own.baseline_shift;
-    if (v.empty() || ascii_util::iequal(v, "baseline")) {
+    switch (s.baseline) {
+    case Baseline::Alphabetic:
         return 0.0f;
-    }
-    if (ascii_util::iequal(v, "sub") || ascii_util::iequal(v, "super")) {
-        // Chromium と同じく、その要素の書体の行の高さの半分だけずらす。
+    case Baseline::Middle:
+        return measurer_.XHeight(s.Font()) / 2.0f;
+    case Baseline::Central: {
         const auto [ascent, descent] = measurer_.Extent(s.Font());
-        const float half = (ascent + descent) / 2.0f;
-        return ascii_util::iequal(v, "sub") ? half : -half;
+        return (ascent - descent) / 2.0f;
     }
-    const auto length = ParseLengthOrPercent(v, s.font_size, s.font_size);
-    return length ? -*length : 0.0f;
+    case Baseline::Hanging:
+        return measurer_.Extent(s.Font()).first * 0.8f;
+    case Baseline::TextBeforeEdge:
+        return measurer_.Extent(s.Font()).first;
+    }
+    return 0.0f;
 }
 
-bool PeleSvgResolver::CollectText(uint32_t index, const Style& s, float opacity, uint8_t decoration, float shift, std::vector<Piece>& pieces,
-                                  std::optional<float>& pending_x, std::optional<float>& pending_y)
+bool SvgResolver::CollectText(uint32_t index, const Style& s, float opacity, uint8_t decoration, std::vector<Piece>& pieces, Position& pending)
 {
     const XmlNode& el = nodes_[index];
-    // 文字ごとの位置 (値の並び) と回転は DirectWrite の 1 行では置けない。
-    for (const std::string_view unsupported : { "dx"sv, "dy"sv, "rotate"sv, "textLength"sv }) {
+    // 文字ごとの位置と回転は DirectWrite の 1 行では置けない。
+    for (const std::string_view unsupported : { "rotate"sv, "textLength"sv }) {
         if (el.Attr(unsupported)) {
             return false;
         }
     }
-    const auto position = [&](std::string_view name, std::optional<float>& out) {
+    // 値が 1 つだけのものを読む (値の並びは文字ごとの位置)。dx・dy は長さ (mermaid は下付き・上付きを dy でずらす)。
+    const auto position = [&](std::string_view name, bool length, std::optional<float>& out) {
         const auto v = el.Attr(name);
         if (!v) {
             return true;
+        }
+        if (length) {
+            out = ParseLength(*v, s.font_size);
+            return out.has_value();
         }
         std::array<double, 1> number{};
         const auto count = ParseNumbers(*v, number);
@@ -2514,24 +2295,19 @@ bool PeleSvgResolver::CollectText(uint32_t index, const Style& s, float opacity,
     };
     std::optional<float> own_x;
     std::optional<float> own_y;
-    if (!position("x", own_x) || !position("y", own_y)) {
+    std::optional<float> own_dx;
+    std::optional<float> own_dy;
+    if (!position("x", false, own_x) || !position("y", false, own_y) || !position("dx", true, own_dx) || !position("dy", true, own_dy)) {
         return false;
     }
-    const bool positioned = own_x || own_y;
+    const bool positioned = own_x || own_y || own_dx || own_dy;
     if (positioned) {
-        pending_x = own_x;
-        pending_y = own_y;
+        pending = { .x = own_x, .y = own_y, .dx = own_dx.value_or(0.0f), .dy = own_dy.value_or(0.0f) };
     }
     for (const uint32_t child : el.children) {
         const XmlNode& node = nodes_[child];
         if (node.name.empty()) {
-            pieces.push_back({ .raw = node.text,
-                               .style = s,
-                               .opacity = opacity,
-                               .decoration = decoration,
-                               .shift = shift,
-                               .x = std::exchange(pending_x, std::nullopt),
-                               .y = std::exchange(pending_y, std::nullopt) });
+            pieces.push_back({ .raw = node.text, .style = s, .opacity = opacity, .decoration = decoration, .at = std::exchange(pending, {}) });
             continue;
         }
         if (node.name == "title" || node.name == "desc") {
@@ -2541,27 +2317,22 @@ bool PeleSvgResolver::CollectText(uint32_t index, const Style& s, float opacity,
             return false;
         }
         const Style ts = Compute(s, node);
-        if (ts.own.display_none) {
-            continue;
-        }
-        if (!CollectText(child, ts, opacity * ts.own.opacity, decoration | ts.own.decoration, shift + BaselineShift(ts), pieces, pending_x, pending_y)) {
+        if (!CollectText(child, ts, opacity * ts.own.opacity, decoration | ts.own.decoration, pieces, pending)) {
             return false;
         }
     }
     // 文字の無い要素の位置は捨てる (位置は文字に付く)。
     if (positioned) {
-        pending_x.reset();
-        pending_y.reset();
+        pending = {};
     }
     return true;
 }
 
-bool PeleSvgResolver::Text(uint32_t index, const Style& s, const Mat& ctm, float opacity)
+bool SvgResolver::Text(uint32_t index, const Style& s, const Mat& ctm, float opacity)
 {
     std::vector<Piece> pieces;
-    std::optional<float> pending_x;
-    std::optional<float> pending_y;
-    if (!CollectText(index, s, opacity, s.own.decoration, 0.0f, pieces, pending_x, pending_y)) {
+    Position pending;
+    if (!CollectText(index, s, opacity, s.own.decoration, pieces, pending)) {
         return false;
     }
     bool after_space = true;
@@ -2592,11 +2363,15 @@ bool PeleSvgResolver::Text(uint32_t index, const Style& s, const Mat& ctm, float
             break;
         }
     }
-    // 空になった並びの位置は次の並びへ送る。
+    // 空になった並びの位置は次の並びへ送る (x・y は次の並びに書いたほうが勝ち、ずらす量は足す)。
     for (size_t i = 0; i + 1 < pieces.size(); ++i) {
         if (pieces[i].text.empty()) {
-            pieces[i + 1].x = pieces[i + 1].x ? pieces[i + 1].x : pieces[i].x;
-            pieces[i + 1].y = pieces[i + 1].y ? pieces[i + 1].y : pieces[i].y;
+            const Position& empty = pieces[i].at;
+            Position& next = pieces[i + 1].at;
+            next.x = next.x ? next.x : empty.x;
+            next.y = next.y ? next.y : empty.y;
+            next.dx += empty.dx;
+            next.dy += empty.dy;
         }
     }
     std::erase_if(pieces, [](const Piece& p) { return p.text.empty(); });
@@ -2620,13 +2395,15 @@ bool PeleSvgResolver::Text(uint32_t index, const Style& s, const Mat& ctm, float
     };
     for (size_t i = 0; i < pieces.size(); ++i) {
         Piece& piece = pieces[i];
-        if (i == 0 || piece.x || piece.y) {
+        if (i == 0 || piece.at.x || piece.at.y) {
             finish_chunk(i);
-            x = piece.x.value_or(static_cast<float>(x));
-            y = piece.y.value_or(static_cast<float>(y));
+            x = piece.at.x.value_or(static_cast<float>(x));
+            y = piece.at.y.value_or(static_cast<float>(y));
             chunk_start = i;
             chunk_left = x;
         }
+        x += piece.at.dx;
+        y += piece.at.dy;
         piece.width = measurer_.Width(piece.text, piece.style.Font());
         piece.left = static_cast<float>(x);
         piece.top = static_cast<float>(y);
@@ -2635,16 +2412,17 @@ bool PeleSvgResolver::Text(uint32_t index, const Style& s, const Mat& ctm, float
     finish_chunk(pieces.size());
 
     const auto transform = ToArray(ctm);
+    const float baseline = BaselineOffset(s);
     for (Piece& piece : pieces) {
         const Style& ps = piece.style;
         const auto color = SolidColor(ps.fill, ps);
-        if (piece.text.find_first_not_of(L' ') == std::wstring::npos || !ps.visible || piece.opacity <= 0.0f || !color) {
+        if (piece.text.find_first_not_of(L' ') == std::wstring::npos || piece.opacity <= 0.0f || !color) {
             continue;
         }
         const mermaid_util::DrawingPlacement at{
             .transform = transform,
             .x = piece.left,
-            .y = piece.top + piece.shift,
+            .y = piece.top + baseline,
             .font_size = ps.font_size,
             .rgb = ToRgb(*color),
             .alpha = std::clamp(color->a * ps.fill_opacity * piece.opacity, 0.0f, 1.0f),
@@ -2670,42 +2448,33 @@ bool PeleSvgResolver::Text(uint32_t index, const Style& s, const Mat& ctm, float
     return true;
 }
 
-// <svg class="pele-math" x y width height color opacity><g data-mendo-math="番号"/></svg>。pele は箱を行の中央に置く。
-bool PeleSvgResolver::MathLabel(const XmlNode& el, const Style& s, const Mat& ctm, float opacity)
+// 数式の箱 <g class="mendo-math" data-id="番号"/>。箱の左上が原点で、色は文字と同じく受け継いだ fill。
+bool SvgResolver::MathLabel(const XmlNode& el, const Style& s, const Mat& ctm, float opacity)
 {
-    const auto number = [&]() -> std::optional<size_t> {
-        if (el.children.size() != 1) {
-            return std::nullopt;
-        }
-        const auto attr = nodes_[el.children[0]].Attr("data-mendo-math");
-        size_t n = 0;
-        if (!attr || std::from_chars(attr->data(), attr->data() + attr->size(), n).ec != std::errc{} || n >= maths_.size()) {
-            return std::nullopt;
-        }
-        return n;
-    }();
-    if (!number || !maths_[*number].drawing) {
+    const auto attr = el.Attr("data-id");
+    size_t number = 0;
+    if (!attr || std::from_chars(attr->data(), attr->data() + attr->size(), number).ec != std::errc{} || number >= maths_.size() ||
+        !maths_[number].drawing) {
         return false;
     }
-    const PeleMathLabel& label = maths_[*number];
+    const DiagramMathLabel& label = maths_[number];
     const MathDrawing& math = *label.drawing;
-    const float x = AttrLength(el, "x", s.font_size).value_or(0.0f);
-    const float top = AttrLength(el, "y", s.font_size).value_or(0.0f);
+    const Rgba color = SolidColor(s.fill, s).value_or(s.color);
     const mermaid_util::DrawingPlacement at{
         .transform = ToArray(ctm),
-        .x = x,
-        .y = top + math.height,
+        .x = 0.0f,
+        .y = math.height,
         .font_size = label.font_size,
-        .rgb = ToRgb(s.color),
-        .alpha = std::clamp(s.color.a * opacity, 0.0f, 1.0f),
+        .rgb = ToRgb(color),
+        .alpha = std::clamp(color.a * s.fill_opacity * opacity, 0.0f, 1.0f),
     };
     // 文字と同じく、描けない置き方の数式は描かない。
     if (!IsDrawable(at)) {
         return true;
     }
     Bounds box;
-    box.Add(x, top);
-    box.Add(x + math.width, top + math.height + math.depth);
+    box.Add(0.0f, 0.0f);
+    box.Add(math.width, math.height + math.depth);
     text_bounds_.push_back(box.Transformed(ctm));
     layers_.back().maths.push_back({
         .at = at,
@@ -2715,23 +2484,25 @@ bool PeleSvgResolver::MathLabel(const XmlNode& el, const Style& s, const Mat& ct
     return true;
 }
 
-bool PeleSvgResolver::Walk(uint32_t index, const Style& parent, const Mat& ctm, float opacity)
+bool SvgResolver::Walk(uint32_t index, const Style& parent, const Mat& ctm, float opacity)
 {
     const XmlNode& el = nodes_[index];
     const std::string_view tag = el.name;
-    if (tag.empty() || tag == "defs" || tag == "title" || tag == "desc" || tag == "metadata" || tag == "linearGradient" ||
-        tag == "radialGradient" || tag == "symbol") {
+    // 描かないもの。image: 外の画像は読みに行かず (文書を開いただけで外と通信しない)、場所を空けたまま描く。
+    // style: cssVariables が false なら、段ごとに動く辺のアニメーションを止める規則しか書かれない。animate も動きなので描かない。
+    if (tag.empty() || tag == "defs" || tag == "title" || tag == "desc" || tag == "linearGradient" || tag == "image" || tag == "style" ||
+        tag == "animate" || tag == "animateMotion") {
         return true;
     }
     const bool shape = tag == "path" || tag == "rect" || tag == "circle" || tag == "ellipse" || tag == "line" || tag == "polyline" || tag == "polygon";
     const bool container = tag == "g" || tag == "svg" || tag == "a";
     if (!shape && !container && tag != "text") {
-        // foreignObject・image・use・style など。一部だけ描いた図は誤解を招くので、図ごと描かない。
+        // 許可された要素のほかは来ないはずだが、一部だけ描いた図は誤解を招くので、図ごと描かない。
         return false;
     }
-    const Style s = Compute(parent, el, ScopedVarsFor(el));
+    const Style s = Compute(parent, el);
     const float own_opacity = opacity * s.own.opacity;
-    if (s.own.display_none || own_opacity <= 0.0f) {
+    if (own_opacity <= 0.0f) {
         return true;
     }
     Mat m = ctm;
@@ -2741,7 +2512,7 @@ bool PeleSvgResolver::Walk(uint32_t index, const Style& parent, const Mat& ctm, 
             m = Compose(m, t);
         }
     }
-    if (tag == "svg" && el.Attr("class") == "pele-math"sv) {
+    if (tag == "g" && el.Attr("class") == "mendo-math"sv) {
         return MathLabel(el, s, m, own_opacity);
     }
     if (tag == "svg") {
@@ -2760,30 +2531,26 @@ bool PeleSvgResolver::Walk(uint32_t index, const Style& parent, const Mat& ctm, 
     if (tag == "text") {
         return Text(index, s, m, own_opacity);
     }
-    return !s.visible || Shape(el, s, m, own_opacity);
+    return Shape(el, s, m, own_opacity);
 }
 
-std::optional<mermaid_util::DiagramDrawing> PeleSvgResolver::Run(bool dark)
+std::optional<mermaid_util::DiagramDrawing> SvgResolver::Run(bool dark)
 {
     const XmlNode& root = nodes_[0];
     if (root.name != "svg") {
         return std::nullopt;
     }
-    if (!dark) {
-        const auto root_classes = root.Attr("class").value_or(""sv);
-        for (const auto& scope : kLightScopedVars) {
-            if (scope.diagram.empty() || HasClass(root_classes, scope.diagram)) {
-                scoped_.push_back(&scope);
-            }
-        }
-    }
-    root_style_ = Compute(Style{}, root, dark ? kDarkVars : kLightVars);
+    root_style_ = Compute(Style{}, root);
     const Style& rs = root_style_;
+    // mermaid の根は width="100%" (幅の上限まで縮める) と viewBox で、縮めない大きさ (style の max-width) は viewBox の大きさ。
+    // それを描画命令の大きさにする。
+    std::array<double, 4> vb{};
+    const auto view_box = root.Attr("viewBox");
+    const bool has_view_box = view_box && ParseNumbers(*view_box, vb) == vb.size();
     const auto attr_w = AttrLength(root, "width", rs.font_size);
     const auto attr_h = AttrLength(root, "height", rs.font_size);
-    // SVG の style の max-width:100% (幅の上限まで縮める) は読まず、縮めない大きさで作る
-    const float w = std::floor(attr_w.value_or(0.0f) * 64.0f) / 64.0f;
-    const float h = std::floor(attr_h.value_or(0.0f) * 64.0f) / 64.0f;
+    const float w = std::floor(attr_w.value_or(has_view_box ? static_cast<float>(vb[2]) : 0.0f) * 64.0f) / 64.0f;
+    const float h = std::floor(attr_h.value_or(has_view_box ? static_cast<float>(vb[3]) : 0.0f) * 64.0f) / 64.0f;
     // 1/64 px に切り捨てて 0 になる大きさと、64 倍で float に収まらない大きさの図は描かない (切り上げても変わらない)。
     if (!IsDrawableSize(w, h)) {
         return std::nullopt;
@@ -2792,7 +2559,7 @@ std::optional<mermaid_util::DiagramDrawing> PeleSvgResolver::Run(bool dark)
     if (!ViewportTransform(root, 0.0, 0.0, w, h, root_ctm)) {
         return std::nullopt;
     }
-    if (!rs.own.display_none && !std::ranges::all_of(root.children, [&](uint32_t child) { return Walk(child, rs, root_ctm, rs.own.opacity); })) {
+    if (!std::ranges::all_of(root.children, [&](uint32_t child) { return Walk(child, rs, root_ctm, rs.own.opacity); })) {
         return std::nullopt;
     }
     return mermaid_util::DiagramDrawing{
@@ -4539,6 +4306,32 @@ std::pair<float, float> DiagramTextMeasurer::Extent(const DiagramFont& font)
     return *entry.extent;
 }
 
+float DiagramTextMeasurer::XHeight(const DiagramFont& font)
+{
+    FontEntry& entry = Entry(font);
+    if (!entry.x_height) {
+        // 書体が読めなければ、よくある書体の値 (Segoe UI は 0.5em) にする。
+        entry.x_height = font.size * 0.5f;
+        ComPtr<IDWriteFontCollection> fonts;
+        UINT32 index = 0;
+        BOOL exists = FALSE;
+        ComPtr<IDWriteFontFamily> family;
+        ComPtr<IDWriteFont> face;
+        wchar_t name[LF_FACESIZE]{};
+        if (entry.format && SUCCEEDED(entry.format->GetFontCollection(&fonts)) && fonts &&
+            SUCCEEDED(entry.format->GetFontFamilyName(name, static_cast<UINT32>(std::size(name)))) &&
+            SUCCEEDED(fonts->FindFamilyName(name, &index, &exists)) && exists && SUCCEEDED(fonts->GetFontFamily(index, &family)) &&
+            SUCCEEDED(family->GetFirstMatchingFont(entry.format->GetFontWeight(), entry.format->GetFontStretch(), entry.format->GetFontStyle(), &face))) {
+            DWRITE_FONT_METRICS metrics{};
+            face->GetMetrics(&metrics);
+            if (metrics.designUnitsPerEm > 0) {
+                entry.x_height = font.size * metrics.xHeight / metrics.designUnitsPerEm;
+            }
+        }
+    }
+    return *entry.x_height;
+}
+
 std::string DrawingToSvg(const mermaid_util::DiagramDrawing& drawing)
 {
     std::string out;
@@ -4587,15 +4380,15 @@ std::string DrawingToSvg(const mermaid_util::DiagramDrawing& drawing)
     return out;
 }
 
-std::optional<mermaid_util::DiagramDrawing> DrawingFromPeleSvg(
+std::optional<mermaid_util::DiagramDrawing> DrawingFromMermaidSvg(
     std::string_view svg, bool dark, DiagramTextMeasurer& measurer,
-    std::span<const PeleMathLabel> maths)
+    std::span<const DiagramMathLabel> maths)
 {
     XmlDoc doc;
     if (!ParseXml(svg, doc)) {
         return std::nullopt;
     }
-    auto drawing = PeleSvgResolver(doc, measurer, maths).Run(dark);
+    auto drawing = SvgResolver(doc, measurer, maths).Run(dark);
     if (drawing) {
         // 画面外の図もこのまま覚えるので、書き足しで伸ばした余りを持たない。
         mermaid_util::ShrinkToFit(*drawing);

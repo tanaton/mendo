@@ -13,7 +13,7 @@
 - **描画**: Direct2D (`ID2D1Factory1` + `ID2D1DeviceContext`)
 - **テキスト**: DirectWrite (`IDWriteTextLayout`)
 - **Markdownパーサ**: md4c (SAX型コールバック、`third_party/md4c/`)
-- **ダイアグラム**: pele + QuickJS-ng (`third_party/pele/`)
+- **ダイアグラム**: mermaid + QuickJS-ng (`third_party/mermaid/`)
 - **数式**: KaTeX + QuickJS-ng (`third_party/katex/`)
 - **ハッシュ**: rapidhash (`third_party/rapidhash/`)
 - **テスト**: Google Test v1.18.0

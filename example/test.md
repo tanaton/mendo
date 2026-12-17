@@ -71,7 +71,7 @@ graph TB
     subgraph "外部・OS"
         MD[md4c]
         QJS[QuickJS-ng]
-        MJ[pele / KaTeX]
+        MJ[mermaid / KaTeX]
         D2D_OS[Direct2D / DirectWrite / WIC]
         OS[Win32 API]
     end
@@ -1349,7 +1349,7 @@ public:
 
 今のテーマは `ThemeService` が 1 つだけ持ち、`Renderer`（`const Theme*`）・`DWriteTextMeasurer` / `LayoutEngine`・`AppState::theme`・ポップアップ（`PopupEnv::theme`）はそれを参照する。切り替えは同じ場所を書き換え、ベーステーマから作り直すので倍率の累積誤差は溜まらない。起動時は `App::Init` が `session::LoadDarkMode` / `session::LoadZoomLevel` の値で `ThemeService::Init` を呼び、テーマを作ってフォントを決めてから `Renderer::Init(hwnd, theme)` に渡す。書式とブラシは 1 回の生成で済み、ライトテーマで作ってから作り直す二重生成を避ける。フォントの解決は DirectWrite の共有ファクトリだけを使い、D3D デバイスを待つより前に済む。
 
-ライト/ダークの切替はフォントと寸法が共通なので色だけの変更として扱う。`ThemeService::ToggleDarkMode` の後の `Renderer::OnThemeColorsChanged` は書式やテキストレイアウトを作り直さず、固定ブラシを作り直すだけである（ズーム変更は `ThemeService::ApplyZoom` の後に計測側の `RecreateFormats` と `Renderer::OnThemeMetricsChanged` で書式を作り直す。描画側が作り直すのは本文の記号・番号・プレースホルダの書式だけ）。テキストレイアウトに付けた描画効果はブラシ ID の印（`BrushEffect`）なので付け直しも要らない。`App::ToggleDarkMode` もテキストレイアウトと描画エフェクトを維持し、テーマ色を焼き込んだ図だけは、後始末（`App::FinishLayout`）の図の要求がテーマの変化を見て描き直させる（`ResourceManager::InvalidateDiagramsForRequestChange`。テーマの切り替えは reducer を通さず、`App::RunCommand` が `App::ToggleDarkMode` を直接呼ぶ）。
+ライト/ダークの切替はフォントと寸法が共通なので色だけの変更として扱う。`ThemeService::ToggleDarkMode` の後の `Renderer::OnThemeColorsChanged` は書式やテキストレイアウトを作り直さず、固定ブラシを作り直すだけである（ズーム変更は `ThemeService::ApplyZoom` の後に計測側の `RecreateFormats` と `Renderer::OnThemeMetricsChanged` で書式を作り直す。描画側が作り直すのは本文の記号・番号・プレースホルダの書式だけ）。テキストレイアウトに付けた描画効果はブラシ ID の印（`BrushEffect`）なので付け直しも要らない。`App::ToggleDarkMode` もテキストレイアウトと描画エフェクトを維持し、テーマ色を焼き込んだ図だけは `ResourceManager::OnThemeChanged` が全部 stale にし、後始末（`App::FinishLayout`）の図の要求で描き直させる（テーマの切り替えは reducer を通さず、`App::RunCommand` が `App::ToggleDarkMode` を直接呼ぶ）。
 
 #### 3.9.3 ズームシステム
 
@@ -1651,11 +1651,11 @@ sequenceDiagram
     participant RM as ResourceManager
     participant MR as MermaidRenderer
     participant DC as DiagramCache
-    participant PE as PeleEngine (bg のワーカー)
+    participant PE as MermaidEngine (bg のワーカー)
 
     APP->>RM: RequestMermaidRenders()
-    RM->>MR: RequestRender(node, diagram_entry, max_width, dark_mode)
-    MR->>DC: Find(width_free_hash, hash, max_width)
+    RM->>MR: RequestRender(node, diagram_entry, dark_mode)
+    MR->>DC: Find(hash)
     alt 記録した図かエラーがある
         MR-->>RM: 結果を DiagramEntry へ書いて true（高さは RM が寸法から決める）
     else 描画命令だけがある (画面外へ出たか、デバイスを作り直した)
@@ -1665,13 +1665,13 @@ sequenceDiagram
         MR->>DC: Put（コマンドリストも持たせる）
         MR-->>RM: on_update → RequestMermaidRenders（要求し直して受け取る）
     else キャッシュミス
-        MR->>PE: worker で Render(code)（QuickJS-ng で pele.render を動かす。ラベルの $$ は KaTeX）
-        PE->>PE: SVG を DrawingFromPeleSvg で描画命令にし、文字を組む (LayoutDiagramTexts)
+        MR->>PE: worker で Render(code)（QuickJS-ng で mermaid.renderSync を動かす。ラベルの $$ は KaTeX）
+        PE->>PE: SVG を DrawingFromMermaidSvg で描画命令にし、文字を組む (LayoutDiagramTexts)
         PE-->>APP: WM_APP+7 MERMAID_JOB_DONE
         APP->>MR: ProcessJobResults → コマンドリストに記録 (RecordDiagram)
         MR->>DC: Put（描画命令・コマンドリスト）
         MR-->>RM: on_update → RequestMermaidRenders
-    else 描画命令にできない要素のある図 (PeleEngine が Unsupported を返した)
+    else 描画命令にできない要素のある図 (MermaidEngine が Unsupported を返した)
         MR->>DC: Put（DiagramError::Kind::Unsupported。「この図は描画できません」）
         MR-->>RM: on_update → RequestMermaidRenders
     end
@@ -1686,12 +1686,12 @@ public:
 
     // 結果 (記録した図かエラー) が出ていれば diagram_entry に書いて true。まだなら文字の組みか描画を始めて false
     // (始めていれば何もしない)。結果が出たら初期化時に渡した通知で知らせ、呼び出し側が要求し直す。
-    // 要求と結果はコードのハッシュで引くので、ノードや diagram_entry を持ち続けない。
-    virtual bool RequestRender(const Node& node, DiagramEntry& diagram_entry,
-                               float max_width, bool dark_mode) = 0;
+    // 要求と結果はコードのハッシュで引くので、ノードや diagram_entry を持ち続けない。図は本文の幅に依らず同じに
+    // 描くので、幅は渡さない。
+    virtual bool RequestRender(const Node& node, DiagramEntry& diagram_entry, bool dark_mode) = 0;
     // 前に描いた図の縮めない大きさ (CSS px)。文書を開くときと読み直すときに、描く前に図の高さを決めるのに使う。
     // 実装し忘れると開くたびに図の高さが跳ねるので、既定の実装を置かない。
-    virtual std::optional<mermaid_util::DiagramSize> KnownSize(const Node& node, float max_width, bool dark_mode) const = 0;
+    virtual std::optional<mermaid_util::DiagramSize> KnownSize(const Node& node, bool dark_mode) const = 0;
     // 描画待ちと、投入済みでまだ始まっていない表示用の要求 (戻った図の文字の組みを含む) を捨て、
     // 描いている途中の表示用の描画も止める (インライン数式の要求は維持)。捨てた図は再要求される。
     virtual void DropQueued() {}
@@ -1706,48 +1706,42 @@ public:
 };
 ```
 
-`ResourceManager` は `FlushPendingResources`・結果の通知（`on_update` から `RequestMermaidRenders`）から、再レイアウトしない `RequestVisibleDiagrams` で可視範囲 → 下 → 上の順に図を走査し、1 図ずつ `RequestDiagramRender` で要求する（拡大表示の図は本文の範囲に依らず先に頼む）。その場で結果が出た図は呼び出しごとの `changed` に積み、`RequestMermaidRenders` が再レイアウトを 1 回にまとめる（`RecomputeLayout`。Y の再計算は変わった範囲に限る）。大きく移動したとき・幅やテーマが変わったとき・文書を切り替えたときは `DropQueued` で不要になった描画待ちを捨てる。保持範囲の外へ出た図は `EvictOffscreenResources` がコマンドリストと描画命令を捨て（`DiagramEntry::ReleaseImage`。寸法は残すので組み直さない。仮表示中の絵も、見えない所では代わりが要らないので捨てる）、続く要求の回の終わりに `RequestMermaidRenders` が `ReleaseIdleDrawings` で覚えている結果からもコマンドリストを外させる。戻ってきたら `RequestRender` が、覚えた描画命令の文字を worker で組んで記録し直す（JS は動かさない）。
+`ResourceManager` は `FlushPendingResources`・結果の通知（`on_update` から `RequestMermaidRenders`）から、再レイアウトしない `RequestVisibleDiagrams` で可視範囲 → 下 → 上の順に図を走査し、1 図ずつ `RequestDiagramRender` で要求する（拡大表示の図は本文の範囲に依らず先に頼む）。その場で結果が出た図は呼び出しごとの `changed` に積み、`RequestMermaidRenders` が再レイアウトを 1 回にまとめる（`RecomputeLayout`。Y の再計算は変わった範囲に限る）。大きく移動したとき・テーマが変わったとき・文書を切り替えたときは `DropQueued` で不要になった描画待ちを捨てる。保持範囲の外へ出た図は `EvictOffscreenResources` がコマンドリストと描画命令を捨て（`DiagramEntry::ReleaseImage`。寸法は残すので組み直さない。仮表示中の絵も、見えない所では代わりが要らないので捨てる）、続く要求の回の終わりに `RequestMermaidRenders` が `ReleaseIdleDrawings` で覚えている結果からもコマンドリストを外させる。戻ってきたら `RequestRender` が、覚えた描画命令の文字を worker で組んで記録し直す（JS は動かさない）。
 
-要求と結果のキーは、ノードのテキストだけで決まる `DiagramCodeHash`（rapidhash）に量子化幅とテーマを混ぜた `DiagramRequestHash`。pele は幅の上限（要求に含めて渡す）より狭く描けた図（`IsWidthFree`）をどの幅でも同じに描く（mermaid の文書の例と本書の図、計 559 図で確かめた）。その結果は幅を混ぜない `DiagramWidthFreeHash` で持って先に引き、いまの幅の上限より狭いときだけ使う。幅の上限より広いフローチャートも、別の幅で描き直した描画命令のハッシュ（`DrawingHash`）が `last_drawn_` に覚えた前の幅のものと同じなら、どの幅でも使える結果（`any_width`）として幅なしのキーに置き、前の幅の結果は捨てる。ウィンドウやペインの幅を変えても、描き直すのは幅に縛られる図（gantt など）とエラーだけになる。同じコードは同じ結果になるので、失敗も成功と同じく覚えて描き直さない。待ち・文字を組んでいる・描画中の要求は `inflight_`（ハッシュの集合）で重複を弾く。要求はコードを UTF-8 のまま持つ。
+要求と結果のキーは、ノードのテキスト（rapidhash）にテーマを混ぜた `DiagramRequestHash`。mermaid には本文の幅（`availableWidth`）を渡さず、図は mermaid が描く大きさのまま使うので、幅はキーに混ぜない。本文より広い図は描くときに本文の幅まで縮め、小さく見える図は拡大表示で見る。ウィンドウやペインの幅を変えても図は描き直さない。同じコードは同じ結果になるので、失敗も成功と同じく覚えて描き直さない。待ち・文字を組んでいる・描画中の要求は `inflight_`（ハッシュの集合）で重複を弾く。要求はコードを UTF-8 のまま持つ。
 
-図はブラウザを使わずに描く。`PeleEngine` が bg の `TaskScheduler` のワーカーで pele を QuickJS-ng で動かし、文字の幅は pele の `measurer` オプションを `DiagramTextMeasurer`（DirectWrite）につないで測る。出てきた SVG は `DrawingFromPeleSvg` がブラウザの `getComputedStyle` の代わりに CSS 変数・`color-mix()`・継承・変換・`text-anchor` を自分で解いて、描画命令（`DiagramDrawing`）にする。結果は `Job` 経路で UI に戻り、描画命令のまま図の結果のキャッシュ（`DiagramCache`。3.12.3）に置く。`<foreignObject>` のように描画命令にできない要素を含む図は描かず、`DiagramError::Kind::Unsupported`（「この図は描画できません」）にする。今の pele は数式を描けたラベルを `<svg class="pele-math">`、描けなかったラベルを TeX の文字で書き、画像は `images: false` で出させないので、mermaid の文書の例と本書の図（575 図）でこのエラーになる図は無い。
+図はブラウザを使わずに描く。`MermaidEngine` が bg の `TaskScheduler` のワーカーで mermaid（v13。DOM を使わずに SVG を作る）を QuickJS-ng で動かし、文字の幅と行の高さは mermaid の `measurer`（`width` と `metrics`）を `DiagramTextMeasurer`（DirectWrite）につないで測る。設定は `securityLevel: 'strict'`、テーマは GitHub と同じ見た目の `classic`（ダークは `classic-dark`。図に書いた設定が優先する）、`output.cssVariables: false` で、mermaid は色と書体を表示の属性に確定させて書く。出てきた SVG は `DrawingFromMermaidSvg` が mermaid の SVG の許可リスト（要素と属性）の範囲で、継承・`color-mix()`・変換・`text-anchor`・`dominant-baseline`（Chromium と同じ位置）・`dx` / `dy` を解いて、描画命令（`DiagramDrawing`）にする。結果は `Job` 経路で UI に戻り、描画命令のまま図の結果のキャッシュ（`DiagramCache`。3.12.3）に置く。外の画像（`<image>`）は文書を開いただけで外と通信しないよう読まずに場所を空けたまま描き、辺の動き（`<animate>` と、動きを止める規則だけの `<style>`）は描かない。許可リストのほかの要素を含む図は描かず、`DiagramError::Kind::Unsupported`（「この図は描画できません」）にする。mermaid が受け付けないコード（ASCII だけを受け付ける sankey に日本語を書いた図など）は、mermaid の文言の 1 行目を枠に出す。本書の図でこれになるのは、その sankey の 1 つだけである。
 
-数式もブラウザを使わずに描く。`PeleEngine` の同じランタイムで KaTeX（`katex.min.js`）を動かして HTML 出力（`output: 'html'`、`displayMode`）を作り、`LayoutKatexHtml` が katex.css の使う範囲の CSS（vlist の表・inline-block・相対位置・絶対位置の SVG・`.katex-sizing` の大きさ）を解いて描画命令（`MathDrawing`。字形の並び・枠の矩形・SVG の path）にする。KaTeX は縦の位置と高さを自分で決めて em で書くので、解くのは横の並びと字幅だけでよい。書体は KaTeX の 20 書体（woff2、260KB）を EXE に埋め込み、使う書体だけを初めて使うときに DirectWrite で展開して読む（`KatexAssets`。展開したものを DirectWrite に写させない）。KaTeX の書体は GSUB・GPOS・kern の表を持たないので、字幅は送り幅の和で Chrome と一致する。KaTeX の書体に無い文字（`\text{}` の日本語など）は、本文と同じくシステムのフォールバックに尋ねる。描き方は Chrome に合わせ、罫線（分数の線など）の太さは CSS px に切り捨てて 1px 未満は 1px、SVG の箱とベースラインは装置の画素に合わせる。KaTeX の対応一覧と本書の 927 式を Edge で描いた KaTeX と比べると、幅の差は中央値 0.008px、1 画素のずれを許した画素の差は中央値 0% だった。大きさは KaTeX の CSS と同じ本文の 1.21 倍、`align` などの自動の式番号は数式ごとに (1) から振って式の右に置く。数式は `\color` などで指定した色だけを持ち、指定の無い部分は描くときに周りの文字の色で描く（指定した色はダークモードでも変えず、`\colorbox` の背景も指定どおり描く。GitHub と同じ。#412）。
+数式もブラウザを使わずに描く。`MermaidEngine` の同じランタイムで KaTeX（`katex.min.js`）を動かして HTML 出力（`output: 'html'`、`displayMode`）を作り、`LayoutKatexHtml` が katex.css の使う範囲の CSS（vlist の表・inline-block・相対位置・絶対位置の SVG・`.katex-sizing` の大きさ）を解いて描画命令（`MathDrawing`。字形の並び・枠の矩形・SVG の path）にする。KaTeX は縦の位置と高さを自分で決めて em で書くので、解くのは横の並びと字幅だけでよい。書体は KaTeX の 20 書体（woff2、260KB）を EXE に埋め込み、使う書体だけを初めて使うときに DirectWrite で展開して読む（`KatexAssets`。展開したものを DirectWrite に写させない）。KaTeX の書体は GSUB・GPOS・kern の表を持たないので、字幅は送り幅の和で Chrome と一致する。KaTeX の書体に無い文字（`\text{}` の日本語など）は、本文と同じくシステムのフォールバックに尋ねる。描き方は Chrome に合わせ、罫線（分数の線など）の太さは CSS px に切り捨てて 1px 未満は 1px、SVG の箱とベースラインは装置の画素に合わせる。KaTeX の対応一覧と本書の 927 式を Edge で描いた KaTeX と比べると、幅の差は中央値 0.008px、1 画素のずれを許した画素の差は中央値 0% だった。大きさは KaTeX の CSS と同じ本文の 1.21 倍、`align` などの自動の式番号は数式ごとに (1) から振って式の右に置く。数式は `\color` などで指定した色だけを持ち、指定の無い部分は描くときに周りの文字の色で描く（指定した色はダークモードでも変えず、`\colorbox` の背景も指定どおり描く。GitHub と同じ。#412）。
 
-KaTeX は 1 式 平均 0.2ms（最大 3ms ほど）、配置は 15µs ほどなので、インライン数式は文書の順に重複を除いて、最初は 16 個（開いた直後の画面の数式を早く出す）、後は 64 個ずつ区切った組（`InlineMathPlan`）ごとに bg のワーカーで描き（`MermaidRenderer::RequestMathBatch`）、図の結果のキャッシュには置かない。組は文書で初めて数式を頼まれたときに作り、1 回に描くのは組のうちまだ描画に出していない分だけなので（`InlineMathTable::TakeUnsentChunks`）、読み直しでは変わった数式とその近くのまだ描いていない数式しか描かない。図のラベルの `$$...$$` は pele の `math` オプションで描く。KaTeX は JS のスタックを深く使い、pele の配置の奥で動かすと pele の使う分だけ描ける入れ子の段数が減るので、pele と同じ正規表現でコードから TeX を拾って最上位で HTML にしておき、配置の途中では `LayoutKatexHtml`（C++ だけ）を呼ぶ（pele が切り出した TeX が拾ったものと違ったときだけ、もう一度配置する）。描画命令の層にはラベルの数式（`DrawingMath`。TeX と数式の描画命令）を置くので、戻った図を記録し直すときに KaTeX は動かさない（3.12.3）。起動から最初に見える数式がそろうまでは、数式の見本の文書で 553 → 86ms、KaTeX の対応一覧で 563 → 95ms、mendo + WebView2 のメモリは 202 → 62MB と 211 → 59MB になった（WebView2 で描いていた頃との比較。キャッシュなし、3 回交互の中央値）。
+KaTeX は 1 式 平均 0.2ms（最大 3ms ほど）、配置は 15µs ほどなので、インライン数式は文書の順に重複を除いて、最初は 16 個（開いた直後の画面の数式を早く出す）、後は 64 個ずつ区切った組（`InlineMathPlan`）ごとに bg のワーカーで描き（`MermaidRenderer::RequestMathBatch`）、図の結果のキャッシュには置かない。組は文書で初めて数式を頼まれたときに作り、1 回に描くのは組のうちまだ描画に出していない分だけなので（`InlineMathTable::TakeUnsentChunks`）、読み直しでは変わった数式とその近くのまだ描いていない数式しか描かない。図のラベルの `$$...$$` は mermaid の inline の拡張（`registerPlugins` で足す `mendo-math`）で描く。拡張の箱は数式の描画命令の寸法を返し、中身は `<g class="mendo-math" data-id="番号"/>` にしておいて、`DrawingFromMermaidSvg` が番号で描画命令に置き換える（数式の色は mermaid が箱に付けた塗り）。KaTeX は JS のスタックを深く使い、mermaid の配置の奥で動かすと mermaid の使う分だけ描ける入れ子の段数が減るので、コードから `$$...$$` の TeX を拾って最上位で HTML にしておき、箱の中では `LayoutKatexHtml`（C++ だけ）を呼ぶ（mermaid が切り出した TeX が拾ったものと違ったときだけ、HTML を足してもう一度描く）。描画命令の層にはラベルの数式（`DrawingMath`。TeX と数式の描画命令）を置くので、戻った図を記録し直すときに KaTeX は動かさない（3.12.3）。起動から最初に見える数式がそろうまでは、数式の見本の文書で 553 → 86ms、KaTeX の対応一覧で 563 → 95ms、mendo + WebView2 のメモリは 202 → 62MB と 211 → 59MB になった（WebView2 で描いていた頃との比較。キャッシュなし、3 回交互の中央値）。
 
-拡大表示（窓 1 枚を `ZoomViewer` が持ち、`ZoomWindow` が描く。`ui/zoom_viewer.*`）とクリップボードの SVG も本文と同じ描画命令から作る。描画命令は本文の幅で組んだ縮めない大きさ（幅の上限より広いことがある）で、本文は描くときに幅まで縮めるが、拡大表示と SVG は縮めずに描く。拡大表示は本文と同じ幅・テーマで要求して本文と同じ結果（`cache_`）を使う（`ResourceManager` が本文の図と同じ回の中で `ResourceManagerHost::RequestViewerDrawing` を呼び、`ZoomViewer::RequestDiagram` が `MermaidRenderer::FindOrRequest` で引く。本文が描いた図は pele で描き直さず、本文と同じ折り返しになる）。拡大表示は本体の描画デバイスで窓のスワップチェーンを作り（`WindowSwapTarget`）、描画命令をコマンドリストに記録して、倍率と位置の変換を掛けて描く（別のデバイスの `HwndRenderTarget` で描いていた頃は、開くたびに最初の描画まで 34〜40ms かかり、ドライバのデバイスの分の commit 約 30MB が閉じた後も残った）。操作は右上のボタン・ホイールでスクロール・ドラッグ・`+` `-` `0` `Esc`・全体表示のまま窓に追従・保存とテーマの切り替えで倍率と位置を保つ。描けない図は窓を閉じて「図を開けませんでした」を出す（書き換えで描けなくなったときは、出ている図を残す）。クリップボードの SVG は描画命令をそのまま 1 枚の SVG にする（`DrawingToSvg`。図形は層の SVG の中身、文字は 1 行ずつの `<text>`、CSS は使わない）。数式のラベルは Office や Inkscape で読めるよう、ラベルに書いたとおりの `$$TeX$$` の文字で書く。保存・コピーの画像は本体の窓の DPR でその場で描く（`DiagramBitmap`。本文の幅に収まらない図はその幅まで縮め、大きな図は画素数の上限まで縮める）。コピーは描いた画像をそのまま CF_DIB にし、SVG もその場で作って一緒に置く。保存は保存先を選んでから描いて PNG にする。
+拡大表示（窓 1 枚を `ZoomViewer` が持ち、`ZoomWindow` が描く。`ui/zoom_viewer.*`）とクリップボードの SVG も本文と同じ描画命令から作る。描画命令は mermaid が描いた縮めない大きさ（本文の幅より広いことがある）で、本文は描くときに幅まで縮めるが、拡大表示と SVG は縮めずに描く。拡大表示は本文と同じテーマで要求して本文と同じ結果（`cache_`）を使う（`ResourceManager` が本文の図と同じ回の中で `ResourceManagerHost::RequestViewerDrawing` を呼び、`ZoomViewer::RequestDiagram` が `MermaidRenderer::FindOrRequest` で引く。本文が描いた図は mermaid で描き直さない）。拡大表示は本体の描画デバイスで窓のスワップチェーンを作り（`WindowSwapTarget`）、描画命令をコマンドリストに記録して、倍率と位置の変換を掛けて描く（別のデバイスの `HwndRenderTarget` で描いていた頃は、開くたびに最初の描画まで 34〜40ms かかり、ドライバのデバイスの分の commit 約 30MB が閉じた後も残った）。操作は右上のボタン・ホイールでスクロール・ドラッグ・`+` `-` `0` `Esc`・全体表示のまま窓に追従・保存とテーマの切り替えで倍率と位置を保つ。描けない図は窓を閉じて「図を開けませんでした」を出す（書き換えで描けなくなったときは、出ている図を残す）。クリップボードの SVG は描画命令をそのまま 1 枚の SVG にする（`DrawingToSvg`。図形は層の SVG の中身、文字は 1 行ずつの `<text>`、CSS は使わない）。数式のラベルは Office や Inkscape で読めるよう、ラベルに書いたとおりの `$$TeX$$` の文字で書く。保存・コピーの画像は本体の窓の DPR でその場で描く（`DiagramBitmap`。本文の幅に収まらない図はその幅まで縮め、大きな図は画素数の上限まで縮める）。コピーは描いた画像をそのまま CF_DIB にし、SVG もその場で作って一緒に置く。保存は保存先を選んでから描いて PNG にする。
 
 本文の画像も同じ窓で拡大表示する（issue #468）。リンクの外の画像をクリックすると開き（GitHub と同じ。リンクの中の画像はリンクを開く）、開ける画像の上ではポインタを手の形にする。どちらも、ヒットテストが当たった layout の inline object が描いている画像か（`HitResult::on_image`）で決める。本文のビットマップは本文の幅に縮めたもので見えている範囲の分しか持たないので、`ZoomViewer` が開いたときに worker で原寸に読み直し（`ImageLoader::DecodeFullSize`。画素数は 32Mi px、辺は GPU の最大までに縮める）、本体の描画先で GPU に載せて窓に渡し、閉じたら捨てる。読み終えたことは `app_msg::VIEWER_IMAGE_DECODED` で知らせ、中身を替える・閉じるたびに進める世代で古い結果を捨てる。画像のファイルが更新されたら（`ResourceManager::OnImageReloadTimer` が返すパス）位置と倍率を保って読み直し、載せる前に古い絵を外す。デバイスを作り直したら読み直す（描画先が無い間に読み終えた画像は持たない）。100% は本文と同じく画像の 1 px を物理 1 px で描き、左上を物理 px の境目に置く。縮小表示では今の倍率の画素数へ高品質に縮めた版を持ち、描くたびに縮め直さない（窓の大きさを変えている間は作らない）。
 
-`PeleEngine` は同時に動く数だけ QuickJS のランタイムを作って使い回す（pele を読んだもので約 2.9MB、KaTeX を読んだもので約 2.6MB）。pele と KaTeX はビルドの時に QuickJS のバイトコードにして exe に埋め込み（`js_compile`。実行時にコンパイルすると最初の図で約 65ms、最初の数式で約 20ms かかっていた）、各ランタイムは使うときにそれを読む（pele 約 5ms、KaTeX 約 3ms）。スレッドのスタックは 8MB（`CMakeLists.txt` の `/STACK`）にし、JS のスタックの上限は 4MB にする（512KB では分数 3 段・行列 2 段までしか描けなかった）。同時に描く数は bg のワーカーの数より 1 つ少なくし（`PumpRenders`）、配置の重い図が画像のデコードや戻った図の文字の組みを待たせないようにする。描き終えて待ちが空になったら、同時に描いた分のランタイムを 1 個まで減らし（`ProcessJobResults`）、残りの 1 個は最後に描き終えてから `PELE_TRIM_MS`（10 秒）か、別のアプリへ切り替わった時点で捨てる（`app_timer::Id::PELE_TRIM` / `App::OnActivateApp` → `TrimIdleRuntimes`。図 4 個の文書で mendo の private bytes が 63 → 52MB）。捨てる処理は全オブジェクトをたどる（1 個約 3.5ms）ので bg のワーカーで行う（`PeleEngine::Trim`）。切り替えた時点で捨てるのは、ランタイムを捨てると全オブジェクトをたどり、ヒープも遅れて decommit するので、ワーキングセットを空にした後だと外したページを触り直させるため。起動から図がそろうまでは図 4 個の文書で 473 → 149ms、mendo + WebView2 のメモリは 194 → 61MB になった（WebView2 で描いていた頃との比較。3 回交互の中央値）。インタプリタなので配置の重い図は遅く、本書の図のうち subgraph のある LR の 1 つは約 0.8 秒かかる（V8 の JIT では 0.07 秒）。
+`MermaidEngine` は同時に動く数だけ QuickJS のランタイムを作って使い回す（mermaid を読んだもので約 9MB、KaTeX を読んだもので約 2.6MB）。mermaid と KaTeX はビルドの時に QuickJS のバイトコードにして exe に埋め込み（`js_compile`。実行時のコンパイルを最初の図と数式から省く）、各ランタイムは使うときにそれを読む（mermaid 約 16ms、KaTeX 約 3ms）。スレッドのスタックは 8MB（`CMakeLists.txt` の `/STACK`）にし、JS のスタックの上限は 4MB にする（512KB では分数 3 段・行列 2 段までしか描けなかった）。同時に描く数は bg のワーカーの数より 1 つ少なくし（`PumpRenders`）、配置の重い図が画像のデコードや戻った図の文字の組みを待たせないようにする。描き終えて待ちが空になったら、同時に描いた分のランタイムを 1 個まで減らし（`ProcessJobResults`）、残りの 1 個は最後に描き終えてから `RUNTIME_TRIM_MS`（10 秒）か、別のアプリへ切り替わった時点で捨てる（`app_timer::Id::JS_TRIM` / `App::OnActivateApp` → `TrimIdleRuntimes`）。捨てる処理は全オブジェクトをたどるので bg のワーカーで行う（`MermaidEngine::Trim`）。切り替えた時点で捨てるのは、ランタイムを捨てると全オブジェクトをたどり、ヒープも遅れて decommit するので、ワーキングセットを空にした後だと外したページを触り直させるため。インタプリタなので配置の重い図は遅く、本書の図のうち subgraph のある LR の 1 つは JS だけで約 0.23 秒かかる（本書の図を続けて描くと約 0.55 秒。`BM_DiagramRender`）。
 
-`PeleEngine` は KaTeX の出力を覚えておき、同じ入力では JS を走らせない。pele の出力（SVG）は覚えず、テーマを切り替えたときも JS で描き直す（テーマの切り替えのためだけに最大 4MB を持つのをやめた。描き直す間は旧テーマの絵を仮に出す）。KaTeX の HTML は TeX のハッシュをキーに持つ（KaTeX が描けなかった TeX は null を覚え、取り消しで止めた式は覚えない）。KaTeX に渡すのは TeX だけで、文字の大きさは配置（`LayoutKatexHtml`）にしか使わないので、ズームや見出しと本文の同じ式では、配置だけをやり直す（根号や行列の多い 707 式で 650 → 32ms。`BM_MathRender`）。合計は `kMaxHtmlBytes`（4MB。1 件ごとに表の分の 128 バイトを足して数える）までで、超えたら古い順を持たずに全部捨てる（上限は文書 1 つの数式が収まる大きさなので、超えるのは文書を渡り歩いた後）。KaTeX の HTML は 1 式 0.5〜2.2KB で、上限いっぱいだと commit 約 9%・private WS 約 17% 増える。private WS の 1 割に収まる 2MB では根号や行列の多い式が約 840 個で溢れ、溢れると全部捨ててズームに効かなくなるので、4MB（同じ式で約 1700 個、軽い式で約 6000 個）を選んだ。
+`MermaidEngine` は KaTeX の出力を覚えておき、同じ入力では JS を走らせない。mermaid の出力（SVG）は覚えず、テーマを切り替えたときも JS で描き直す（テーマの切り替えのためだけに最大 4MB を持つのをやめた。描き直す間は旧テーマの絵を仮に出す）。KaTeX の HTML は TeX のハッシュをキーに持ち、インライン数式と図のラベルの数式で共有する（KaTeX が描けなかった TeX は null を覚え、取り消しで止めた式は覚えない。図をテーマの切り替えで描き直すときも、ラベルの数式では KaTeX を動かさない）。KaTeX に渡すのは TeX だけで、文字の大きさは配置（`LayoutKatexHtml`）にしか使わないので、ズームや見出しと本文の同じ式では、配置だけをやり直す（根号や行列の多い 707 式で 650 → 32ms。`BM_MathRender`）。合計は `kMaxHtmlBytes`（4MB。1 件ごとに表の分の 128 バイトを足して数える）までで、超えたら古い順を持たずに全部捨てる（上限は文書 1 つの数式が収まる大きさなので、超えるのは文書を渡り歩いた後）。KaTeX の HTML は 1 式 0.5〜2.2KB で、上限いっぱいだと commit 約 9%・private WS 約 17% 増える。private WS の 1 割に収まる 2MB では根号や行列の多い式が約 840 個で溢れ、溢れると全部捨ててズームに効かなくなるので、4MB（同じ式で約 1700 個、軽い式で約 6000 個）を選んだ。
 
-`MermaidRenderer` は `mendo_core` に入る。埋め込みリソース（pele・KaTeX・書体）から `PeleEngine` を作るのは `Init` に渡す `PeleFactory` で、本番は `CreateBundledPele` を、テストはビルドで作ったバイトコードから作る（テストの exe はリソースを持たない）。`ResourceManager` と `ClipboardManager` は `IMermaidRenderer` 越しに使い、テストでは mock を渡す。
+`MermaidRenderer` は `mendo_core` に入る。埋め込みリソース（mermaid・KaTeX・書体）から `MermaidEngine` を作るのは `Init` に渡す `EngineFactory` で、本番は `CreateBundledEngine` を、テストはビルドで作ったバイトコードから作る（テストの exe はリソースを持たない）。`ResourceManager` と `ClipboardManager` は `IMermaidRenderer` 越しに使い、テストでは mock を渡す。
 
-描画と図の文字の組みは UI スレッドで行わない。どちらも `Job` 経路に流し、バックグラウンド `TaskScheduler` で描画命令を作るか、覚えた描画命令の文字を組む。`Job` は仕事の種類（`JobWork`: pele で描く `Render`・キャッシュにある描画命令の文字を組む `Layout`）と、結果（`JobOutcome` の variant: 返しただけの `JobDropped`・描画命令の `JobDrawing`・描けなかった `JobFailed`・インライン数式の `JobMaths`）を持つ。同時に描く数の枠を使うのは `Render` だけ。`JobDrawing` には worker で組んだ図の文字の並び（`DiagramTextLayouts`）も入れ、UI スレッドの記録では描くだけにする（記録の 8 割は文字を組む手間）。完了は `app_msg::MERMAID_JOB_DONE` で通知され、UI スレッドの `ProcessJobResults` が描画命令をコマンドリストに記録して図の結果のキャッシュに置き、結果が出たものがあれば `on_update_` をまとめて 1 回呼ぶ。記録した後の文字の並びは worker で捨てる。1 回の転送は `kImportSliceBudget`（4ms）までで、残した分は `HasLeftoverJobResults` が真になり、メッセージループの空き時間（`App::RunIdleWork`）で続ける。覚えた図を記録できなければその項目を捨てて描き直し、描いた直後の図が記録できなければエラーとして確定させる。投入済みでまだ始まっていない表示用の要求（描画も文字の組みも）は `DropQueued` / `Shutdown` で世代（`drop_gen_`）を進めて取り消す（ImageLoader の `drop_gen_` と同じ）。worker は世代が変わっていれば描かず・組まずに `JobDropped` で返し、UI は要求中の印だけを外す。`PeleEngine` は描き始める前にも世代を確かめ、描いている途中の表示用の図も割り込みで止める（`PeleEngine::Render` の `StaleWhen`。`Shutdown` は `PeleEngine::Cancel` で止める）。インライン数式は取り消すと頼み直す契機が無いので、世代が変わっても描く。
+描画と図の文字の組みは UI スレッドで行わない。どちらも `Job` 経路に流し、バックグラウンド `TaskScheduler` で描画命令を作るか、覚えた描画命令の文字を組む。`Job` は仕事の種類（`JobWork`: mermaid で描く `Render`・キャッシュにある描画命令の文字を組む `Layout`）と、結果（`JobOutcome` の variant: 返しただけの `JobDropped`・描画命令の `JobDrawing`・描けなかった `JobFailed`・インライン数式の `JobMaths`）を持つ。同時に描く数の枠を使うのは `Render` だけ。`JobDrawing` には worker で組んだ図の文字の並び（`DiagramTextLayouts`）も入れ、UI スレッドの記録では描くだけにする（記録の 8 割は文字を組む手間）。完了は `app_msg::MERMAID_JOB_DONE` で通知され、UI スレッドの `ProcessJobResults` が描画命令をコマンドリストに記録して図の結果のキャッシュに置き、結果が出たものがあれば `on_update_` をまとめて 1 回呼ぶ。記録した後の文字の並びは worker で捨てる。1 回の転送は `kImportSliceBudget`（4ms）までで、残した分は `HasLeftoverJobResults` が真になり、メッセージループの空き時間（`App::RunIdleWork`）で続ける。覚えた図を記録できなければその項目を捨てて描き直し、描いた直後の図が記録できなければエラーとして確定させる。投入済みでまだ始まっていない表示用の要求（描画も文字の組みも）は `DropQueued` / `Shutdown` で世代（`drop_gen_`）を進めて取り消す（ImageLoader の `drop_gen_` と同じ）。worker は世代が変わっていれば描かず・組まずに `JobDropped` で返し、UI は要求中の印だけを外す。`MermaidEngine` は描き始める前にも世代を確かめ、描いている途中の表示用の図も割り込みで止める（`MermaidEngine::Render` の `StaleWhen`。`Shutdown` は `MermaidEngine::Cancel` で止める）。インライン数式は取り消すと頼み直す契機が無いので、世代が変わっても描く。
 
 #### 3.12.3 DiagramCache — 図の結果のキャッシュ
 
 ```cpp
-// mermaid.h。UI スレッドから使う。キーは DiagramRequestHash か DiagramWidthFreeHash。
+// mermaid.h。UI スレッドから使う。キーは DiagramRequestHash (コードとテーマ)。
 class DiagramCache {
 public:
     static constexpr size_t MAX_BYTES = 4u * 1024 * 1024;  // 描画命令・ラベルの数式・エラーの文言・項目の器を数える上限
     static constexpr size_t ITEM_BYTES = 256;              // 上限に数える、項目の器の見込み
     static constexpr size_t LABEL_MATH_BYTES = 1024;       // 上限に数える、ラベルの数式 1 つの見込み
 
-    struct Hit {
-        uint64_t key = 0;  // 当たったキー (幅なしか幅つきか)
-        const DiagramResult* result = nullptr;
-    };
-
-    // 幅に縛られない結果 (max_width より狭いか、どの幅でも使えるときだけ) を先に、無ければ幅つきで引き、使ったことにする。
-    Hit Find(uint64_t width_free_key, uint64_t sized_key, float max_width);
+    // key の項目を引き、使ったことにする。
+    const DiagramResult* Find(uint64_t key);
     // 寸法を見るだけなので捨てる順を変えない (KnownSize)。
-    const DiagramResult* Peek(uint64_t width_free_key, uint64_t sized_key, float max_width) const;
-    const DiagramResult* Peek(uint64_t key) const;  // テスト用
+    const DiagramResult* Peek(uint64_t key) const;
     // 描画命令かエラーのある結果を置く。同じキーは置き換える。上限を超えても置くときには捨てない。
     void Put(uint64_t key, DiagramResult result);
     void Erase(uint64_t key);
@@ -1758,19 +1752,19 @@ public:
 };
 ```
 
-図の結果は、ディスクに置かず RAM の `DiagramCache` 1 つに持つ（ファイルを書かない。設定はレジストリ。起動し直すと空から始まる）。描けた図は描画命令（`DiagramDrawing`）を持ち、表示している間だけコマンドリストも持つ。描画命令はラベルの数式の描画命令も持つので、画面に戻っても KaTeX も pele も動かさない。DPR に依らないので、キーに DPR を混ぜない。
+図の結果は、ディスクに置かず RAM の `DiagramCache` 1 つに持つ（ファイルを書かない。設定はレジストリ。起動し直すと空から始まる）。描けた図は描画命令（`DiagramDrawing`）を持ち、表示している間だけコマンドリストも持つ。描画命令はラベルの数式の描画命令も持つので、画面に戻っても KaTeX も mermaid も動かさない。DPR に依らないので、キーに DPR を混ぜない。
 
 描画命令は画面外でも詰めた 1 つの形で持つ。文字の本文と書体は図ごとに 1 本（`DiagramDrawing::chars`）にまとめ、書体は同じものを重ねない。表示中に同じ図を二重に持たず、戻るときに文字列から解き直さない。文字列に直して持つのに比べると、画面外では長い英字・数式ラベルの図と極小の図は大きく、和文の図は小さい。
 
 表示中かどうかは持ち主の数で決め、どの図（`DiagramEntry`）も拡大表示も worker の仕事も持たなくなった図（描画命令の `use_count` が 1）のコマンドリストを `ReleaseIdleDrawings` で外す。持ち主を増やすのは UI スレッドだけなので、1 と読めたら持ち主はこの表だけである。呼ぶのは要求の回（`ResourceManager::RequestMermaidRenders`）の終わりの 1 か所で、画面外の図を捨てた後（`EvictOffscreenResources` の後には要求の回が続く）・結果の通知・文書を開いたときの回がここを通る。図が受け取った後なので、この回で置き換わった結果・前の文書の図・閉じた拡大表示の分・届く前に画面外へ出た図の結果もここで外れ、新しい文書に同じ図があれば手放す前に受け取る。結果を取り込む `ProcessJobResults` では手放さない。表示が終わる経路ごとに知らせてはもらわない。同じコードの図が 2 つあれば描画命令とコマンドリストを共有し、片方が画面外へ出ても外さない。
 
-上限 `MAX_BYTES`（4MB）は描画命令・ラベルの数式（1 つ `LABEL_MATH_BYTES` と見込む）・エラーの文言・項目の器（`ITEM_BYTES`）を数え、コマンドリストは数えない。超えたら `ReleaseIdleDrawings` の最後に、表の外に持ち主のいない項目を使っていない順に捨てる（捨てるのは上限を超えたときだけなので、順序の構造は持たず、捨てるときに候補を 1 回だけ集めて `last_used` の古い順にヒープで取り出す。手放した時を使った時とし、画面を離れたばかりの図を後まで残す）。表示中の項目は捨てず、それだけで上限を超えるなら超えたままにする。置くとき（`Put`）には捨てない。表示中の図だけで上限を超えていると、置いたばかりのエラーを図が受け取る前に捨て、同じ図を JS で描き直し続けるためである。ほかを全部捨てても入らない図は上限に数えず、表示している間だけ置く（手放したら JS で描き直す）。エラーの件数には上限を設けない（書きかけの図を保存するたびに増えても、ほかの項目と同じく古い順に捨てる）。前の幅の記録（`last_drawn_`）は描画命令のハッシュで覚えるので、前の幅の結果がこの表から捨てられていても（上限を超えたか、上限より大きい図を手放した）比べられる。描くたびに引くので `FlatHashMap`（3.28.1）で持ち、この表の上限には数えない（どちらも速さを選んだ）。件数は表に入りうる件数（`MAX_BYTES / ITEM_BYTES` = 16384 件）までで、達したら全部捨てる（`TryEmplaceBounded`）。
+上限 `MAX_BYTES`（4MB）は描画命令・ラベルの数式（1 つ `LABEL_MATH_BYTES` と見込む）・エラーの文言・項目の器（`ITEM_BYTES`）を数え、コマンドリストは数えない。超えたら `ReleaseIdleDrawings` の最後に、表の外に持ち主のいない項目を使っていない順に捨てる（捨てるのは上限を超えたときだけなので、順序の構造は持たず、捨てるときに候補を 1 回だけ集めて `last_used` の古い順にヒープで取り出す。手放した時を使った時とし、画面を離れたばかりの図を後まで残す）。表示中の項目は捨てず、それだけで上限を超えるなら超えたままにする。置くとき（`Put`）には捨てない。表示中の図だけで上限を超えていると、置いたばかりのエラーを図が受け取る前に捨て、同じ図を JS で描き直し続けるためである。ほかを全部捨てても入らない図は上限に数えず、表示している間だけ置く（手放したら JS で描き直す）。エラーの件数には上限を設けない（書きかけの図を保存するたびに増えても、ほかの項目と同じく古い順に捨てる）。
 
 描画デバイスが変わったら（`ResetDevice`）コマンドリストと、旧デバイスで確定したかもしれないエラーを捨てる。表示中の図は、描画命令の文字を worker で組んで記録し直す。前の版が `%LOCALAPPDATA%\mendo` に残した設定・図のディスクキャッシュ（`MermaidCache`）・WebView2 のデータ（`WebView2Data`）は消さず、README でユーザーに手で消してもらう。
 
 #### 3.12.4 初期化
 
-`PeleEngine` は起動時には作らず、最初に図か数式を描くとき（`StartRender`）に `EnsurePele` が作る（キャッシュの図を記録し直すだけなら作らない）。pele・KaTeX・KaTeX の書体は RCDATA（`IDR_PELE_JS`・`IDR_KATEX_JS`・`IDR_KATEX_FONT_FIRST` から 20 個）から無圧縮のまま渡す。ランタイムが作れない・pele を読み込めないときは、図のせいにせず、その図は汎用の失敗（`DiagramError::Kind::Render` で文言が空。「図の描画に失敗しました」）になる。
+`MermaidEngine` は起動時には作らず、最初に図か数式を描くとき（`StartRender`）に作る（キャッシュの図を記録し直すだけなら作らない）。mermaid・KaTeX・KaTeX の書体は RCDATA（`IDR_MERMAID_JS`・`IDR_KATEX_JS`・`IDR_KATEX_FONT_FIRST` から 20 個）から無圧縮のまま渡す。ランタイムが作れない・mermaid を読み込めないときは、図のせいにせず、その図は汎用の失敗（`DiagramError::Kind::Render` で文言が空。「図の描画に失敗しました」）になる。
 
 ---
 
@@ -2714,6 +2708,8 @@ public:
     void DropQueues();
     // 旧デバイスのビットマップと図のコマンドリストを捨て、新しい RT で読み直す。
     void OnRenderDeviceRecreated();
+    // 図はテーマの色を焼き込むので、テーマを切り替えたら図を全部 stale にし、旧テーマの描画待ちを捨てる。
+    void OnThemeChanged();
 
 private:
     // 再レイアウトはしない。寸法が変わった画像は update に、高さが変わった図のノードは changed に積む。
@@ -2723,8 +2719,6 @@ private:
     std::array<std::span<const size_t>, 3> PrioritizedSlices(std::span<const size_t> indices);
     // 前回の要求位置から EVICT_BUFFER_SCREENS 画面を越えて移動していたら、図と画像の待ちを捨てる。
     void DropQueuesIfJumped();
-    // 前回の要求から量子化幅かテーマが変わっていれば、描き直す図を stale にして旧条件の描画待ちを捨てる。
-    void InvalidateDiagramsForRequestChange(float content_width, bool dark_mode);
     // 解決結果は src 単位で覚える。開かない src も空文字列で覚える。
     const std::wstring* ResolveImagePath(std::string_view src, const std::wstring& doc_dir);
 };
@@ -2736,7 +2730,7 @@ private:
 
 画像と図は `PrioritizedSlices` で、先読み範囲（可視範囲 ± `PREFETCH_BUFFER_SCREENS` 画面）を見えている分 → 下側 → 上側の順に要求する。要求キューは FIFO なので、スクロール位置の復元やジャンプの直後に画面より上の分が先に処理されないようにするためである。前回の要求位置から `EVICT_BUFFER_SCREENS` 画面を越えて移動していたら（TOC ジャンプや Ctrl+End）、`DropQueuesIfJumped` が図の描画待ち（`IMermaidRenderer::DropQueued`）と画像のデコード待ち（`ImageLoader::DropQueued`）を捨てる。
 
-図は `IMermaidRenderer::RequestRender` で要求する。結果（描画命令を記録したコマンドリストかエラー）が出ていればその場で `DiagramEntry` に書かれ、`DiagramNodeHeight` が高さを決める。描けなかった図の枠は、文言を省略記号で切るので、推定（コードの行数）が 1 行ぶんの短い図でも数行見せるよう、本文 3 行ぶん（`ErrorPlaceholderHeight`）以上にする。まだなら描画が始まり、結果が出ると `MermaidRenderer` が初期化時に渡された通知で `RequestMermaidRenders` を呼び、待っていた図を要求し直させる。要求と結果はコードのハッシュで引くので、リロード・幅・テーマの変更でも出来上がった結果を使い回す（3.12）。`RequestVisibleDiagrams` 自体は再レイアウトせず、高さの変化を呼び出しごとの `changed` に積む。`RequestMermaidRenders` はその後に見ている位置を保つ再レイアウト（`ResourceManagerHost::RecomputeLayout`）を 1 回だけ行う。量子化した本文幅かテーマが前回の要求から変わると、`InvalidateDiagramsForRequestChange` が描き直す図を stale にし（幅だけが変わったときは新旧どちらの幅にも収まる図を除く）、旧条件の描画待ちを捨てる。
+図は `IMermaidRenderer::RequestRender` で要求する。結果（描画命令を記録したコマンドリストかエラー）が出ていればその場で `DiagramEntry` に書かれ、`DiagramNodeHeight` が高さを決める。描けなかった図の枠は、文言を省略記号で切るので、推定（コードの行数）が 1 行ぶんの短い図でも数行見せるよう、本文 3 行ぶん（`ErrorPlaceholderHeight`）以上にする。まだなら描画が始まり、結果が出ると `MermaidRenderer` が初期化時に渡された通知で `RequestMermaidRenders` を呼び、待っていた図を要求し直させる。要求と結果はコードのハッシュで引くので、リロード・幅・テーマの変更でも出来上がった結果を使い回す（3.12）。`RequestVisibleDiagrams` 自体は再レイアウトせず、高さの変化を呼び出しごとの `changed` に積む。`RequestMermaidRenders` はその後に見ている位置を保つ再レイアウト（`ResourceManagerHost::RecomputeLayout`）を 1 回だけ行う。テーマを切り替えると、`OnThemeChanged`（`App::ToggleDarkMode` が呼ぶ）が全部の図を stale にし、旧テーマの描画待ちを捨てる（図は本文の幅に依らないので、幅が変わっても描き直さない）。
 
 可視範囲外の画像のビットマップと図のコマンドリストは解放する（前後 `EVICT_BUFFER_SCREENS` = 2.5 画面分は保持、`PREFETCH_BUFFER_SCREENS` = 2 画面分は先読み）。保持範囲は先読み範囲より広くする（狭いと evict 直後の flush で範囲外の画像を毎回読み直し、同じだと境目の画像を小刻みなスクロールのたびに捨てて読み直す）。表の画像は保持範囲に掛かる行の分だけを残す。図はコマンドリストだけを捨て、寸法と描画命令は残すので組み直さず、先読み範囲に戻ったら描画命令から記録し直す。遅延レイアウトの計測範囲は `DEFERRED_LAYOUT_BUFFER_SCREENS`（2 画面）で、範囲外へのスクロールは `EnsureVisibleLayout` が同期計測で拾う。text_layout と表のセルは、文書の大きさによらず前後 `LAYOUT_EVICT_BUFFER_SCREENS`（8 画面）の外で捨てる。2 画面と比べてメモリに差が出ず、少し戻るだけで作り直しになるのを避けられる。小さい文書で全部残すと、1MB の文書を読み終えたときに物理メモリが約 4 割増えたため、全部残す扱いは持たない。`ScheduleResourceManage` は前回の flush から 50ms 以上経っていれば、スクロールの停止を待たずに evict と flush を行い、`RESOURCE_MANAGE` タイマー（150ms）を仕掛け直す。スクロール停止後の `OnResourceManageTimer` は evict → flush を行い、flush でリソースを適用してレイアウトが変わったときだけ再描画を要求する（evict 対象は可視範囲外なので見た目は変わらない）。App の後始末（`App::FinishLayout`）は計測の直後に `FlushPendingResources` で画像と図を要求するので、続く `ScheduleResourceManage` はスロットルに当たり、evict は最大 150ms 後のタイマーで行う。タイマー ID は `app_constants.h` の `app_timer::Id` enum で集約管理される。
 
@@ -2778,7 +2772,7 @@ struct SystemCursors {
 
 #### 3.28.1 FlatHashMap — ハッシュ値をキーにする表
 
-`utility.h` の開番地法（線形探索）の表。キーはハッシュ値（`uint64_t`）で、要素を 1 本の配列に並べ、`unordered_map` のように要素ごとに確保しない。負荷率が 1/2 を超えると配列を 2 倍にする。要素は配列の中で動くので、`Find` や `TryEmplace` のポインタは次に表を変えるまでしか使えない。非スレッド安全。`TryEmplaceBounded` は、無いキーを足すときに上限に達していれば先に全部捨てる（失っても作り直せる手掛かりの表を増え続けさせない。画像の寸法の表 `ImageLoader::infos_` と、幅の上限より広いフローチャートの前の幅の記録 `MermaidRenderer::last_drawn_`）。
+`utility.h` の開番地法（線形探索）の表。キーはハッシュ値（`uint64_t`）で、要素を 1 本の配列に並べ、`unordered_map` のように要素ごとに確保しない。負荷率が 1/2 を超えると配列を 2 倍にする。要素は配列の中で動くので、`Find` や `TryEmplace` のポインタは次に表を変えるまでしか使えない。非スレッド安全。`TryEmplaceBounded` は、無いキーを足すときに上限に達していれば先に全部捨てる（失っても作り直せる手掛かりの表を増え続けさせない。画像の寸法の表 `ImageLoader::infos_`）。
 
 ```cpp
 template <class V>
@@ -3122,7 +3116,7 @@ classDiagram
 
 `TableLayoutData` は `unique_ptr` でテーブルノードのみ確保される。セルレイアウトは行ごとの配列（`row_layouts_`。初めてセルを置くときに作り、layout を持たない行は null）で持ち、セルは `CellIndex`（`row * col_count + col`）で引く（セルごとに持つと、巨大な表で可視 ±数画面の行のほかは null の `ComPtr` が並び、20 万行 20 列の表を組むと commit 64.3MB、行ごとにして 34.9MB）。`natural_col_widths` / `cell_natural_widths` などをまとめて管理する。セルのレイアウトは自然幅を測るために無限幅で作り（列の揃えは作るときに付ける）、左揃えで列幅に収まるセルはそのまま使う（`ApplyCellWidth`。折り返さないので行組みは同じで、列幅を付けると組み直しになる）。幅が変わったかはレイアウト自身の `GetMaxWidth` で判定し、変わらなければ `GetMetrics` が計測済みの高さを返すだけなので、セルごとの高さや適用幅は持たない。エントリは中身の同じノードの間でしか移らないので、行数と列数は確保したときに決まり、セル単位・行単位の配列もそのときに表の大きさで確保する。`MeasureTable` は `BuildTable` でローカルに組み、全セルを測って幾何を確定（`FinalizeTableLayout` の `CommitGeometry`）してから `NodeLayoutEntry::set_table_layout` で置くので（1 万セルを超える表の最初の計測は、`TableMeasureJobs` が計測ワーカーで `BuildTable` を呼んで組み、組み終えるまで表は推定の高さのまま中身を描かない）、`table_layout()` があれば描画とヒットテストに要る幾何（`col_widths` / `row_heights` / `col_cum_x` / `row_cum_y`）は揃っている。幅も合っているかは `GeometryValidAt` で分かる。幅が変わっても組み直すまでは前の幅の幾何のまま残り（見えている表は描く前に組み直す）、推定が `entry.height` だけを伸ばしても、同じ幅の早道は幾何の高さ（`TotalHeight`）で確定し直す。`table_layout()` の無いテーブルは描かず、ヒットテストもしない（推定の行高さで描く線形のフォールバックは持たない）。表の総幅は `TableWidth`（`col_cum_x` の末尾）、列の刻み幅は `ColumnStep`、セル本文の原点は `TableCellTextOrigin` で求め、描画とヒットテストが同じ式を使う。インラインコードの背景は行ごとの配列 `row_code_bgs`（各行は列の昇順）で持ち、インラインコードを含むテーブルだけ `row_count` 分確保して行の計測で作り直す。描画は行の背景を列の昇順に読み進め、セルごとに行の全件を見ない。行単位 evict（`EvictInvisibleTableRows` が呼ぶ `TableLayoutData::EvictRowsOutside`）はセルレイアウトが生存しうる行範囲 `live_rows_`（`IndexRange`。ノードの `text_layout` の `live_nodes_` も同じ型）のうち keep 範囲外の差分だけを捨て、背景は幅が変わらない限り有効なので残す。evict 済みの行の印（`row_evicted_`）・その数・生存範囲は互いに揃っている必要があるので private にし、`TableLayoutData` のメンバ（`EvictRowsOutside` / `MarkRowRestored` / `MarkAllRowsEvicted`）だけが書き換える。初回の計測（`MeasureTableCells`）は列幅を決めるために全セルを測るが、`kMaxKeptTableCells`（1024）を超える表はセルの自然幅と折り返さない高さ（`cell_nowrap_heights`）だけを残してレイアウトを捨て、全行を evict 済みにする（セルのレイアウトは 1 個 7KB ほどあり、5 万行 6 列の表で 2GB になる）。このとき列ごとに中身（テキストと装飾）が同じセルは最初の 1 つだけを測り、残りはその値を使う（`FindRepresentativeCells`。状態や種別のような同じ値が並ぶ表では計測が 4 割ほど縮む）。見出し行は書式が違うので対象にしない。evict 中の行の高さは、列幅に収まるセルは折り返さない高さそのもの、収まらないセルは折り返しの行数を見積もった値で、行が可視になって `RestoreEvictedTableRows` が作り直したときに実測へ揃える。
 
-`DiagramEntry` の `width` / `height` は描画した図の実寸で、再計測（幅変更・ズーム）でも表示高さの計算に使う。デバイスロスト時の `InvalidateAllDiagramCommands()` はコマンドリストと描画命令を捨てても寸法は残す。図はビットマップを持たず、`commands`（描画命令を記録したコマンドリスト）を描き（スクロールの間だけ、見えている図を `DiagramBitmapCache` がビットマップに描いて写す）、`drawing`（描画命令）をクリップボードコピー・保存に使う。画面外へ出た図は `commands` と `drawing` を捨て（`ReleaseImage`。仮表示中の絵も）、寸法は残す（戻ったら図の結果のキャッシュの描画命令から記録し直す。3.12.3）。`error`（`DiagramError`。失敗の種類と、pele が返した文言）は描画失敗の理由で、空でなければ再要求しない（コードの書き換え・幅変更・テーマ変更・デバイスロストで消えて再試行の契機になる）。言語で変わる文言は持たずに描くときに引くので、言語を切り替えても前の言語の文言は残らない。`stale` は幅・テーマ・コードの変更で描き直す間、前の結果を仮に表示している印（`MarkStale`）で、プレースホルダへ戻って高さが 2 回変わるのを避ける。`DiagramEntry` は図のノードでしか使わないため、`diagrams_` は全ノード分の枠を持たず、ノード番号をキーにした `std::unordered_map<size_t, DiagramEntry>` として持つ。Mermaid の処理待ちは `DiagramEntry` を指さず、結果は `MermaidRenderer` のキャッシュに置かれ、要求し直したときに `RequestRender` が書き込む。確保は結果を書き込む `EnsureDiagram(i)` だけが行い、読み取り・描画・破棄は未確保なら `nullptr` を返す `FindDiagram(i)` を使うので、表示していない図ノードには確保しない。検索・選択のハイライトの矩形はキャッシュせず、可視範囲の前後の行にかかる分を毎フレーム引く（全選択のまま画面いっぱいの 15KB の和文を描いて 1 フレーム 34〜43µs）。
+`DiagramEntry` の `width` / `height` は描画した図の実寸で、再計測（幅変更・ズーム）でも表示高さの計算に使う。デバイスロスト時の `InvalidateAllDiagramCommands()` はコマンドリストと描画命令を捨てても寸法は残す。図はビットマップを持たず、`commands`（描画命令を記録したコマンドリスト）を描き（スクロールの間だけ、見えている図を `DiagramBitmapCache` がビットマップに描いて写す）、`drawing`（描画命令）をクリップボードコピー・保存に使う。画面外へ出た図は `commands` と `drawing` を捨て（`ReleaseImage`。仮表示中の絵も）、寸法は残す（戻ったら図の結果のキャッシュの描画命令から記録し直す。3.12.3）。`error`（`DiagramError`。失敗の種類と、mermaid が返した文言）は描画失敗の理由で、空でなければ再要求しない（コードの書き換え・幅変更・テーマ変更・デバイスロストで消えて再試行の契機になる）。言語で変わる文言は持たずに描くときに引くので、言語を切り替えても前の言語の文言は残らない。`stale` は幅・テーマ・コードの変更で描き直す間、前の結果を仮に表示している印（`MarkStale`）で、プレースホルダへ戻って高さが 2 回変わるのを避ける。`DiagramEntry` は図のノードでしか使わないため、`diagrams_` は全ノード分の枠を持たず、ノード番号をキーにした `std::unordered_map<size_t, DiagramEntry>` として持つ。Mermaid の処理待ちは `DiagramEntry` を指さず、結果は `MermaidRenderer` のキャッシュに置かれ、要求し直したときに `RequestRender` が書き込む。確保は結果を書き込む `EnsureDiagram(i)` だけが行い、読み取り・描画・破棄は未確保なら `nullptr` を返す `FindDiagram(i)` を使うので、表示していない図ノードには確保しない。検索・選択のハイライトの矩形はキャッシュせず、可視範囲の前後の行にかかる分を毎フレーム引く（全選択のまま画面いっぱいの 15KB の和文を描いて 1 フレーム 34〜43µs）。
 
 ### 4.3 Document
 
@@ -3185,7 +3179,7 @@ private:
 enum class NodeType : uint8_t {
     Heading, Paragraph, CodeBlock, HorizontalRule,
     ListItem, Table, TaskListItem,
-    Diagram  // Mermaid の図。テキストではなく描画命令 (pele の SVG から作る) で描くコードブロック
+    Diagram  // Mermaid の図。テキストではなく描画命令 (mermaid の SVG から作る) で描くコードブロック
 };
 
 enum class AlertType : uint8_t {
@@ -3250,7 +3244,7 @@ flowchart TD
     INIT --> CFG[session::LoadDarkMode + LoadZoomLevel<br>の値で ThemeService::Init、テーマを作りフォントを決める]
     CFG --> D2D[Renderer::Init&#40;hwnd, theme&#41;<br>D2D / DWrite / WIC ファクトリ + Formats<br>+ LayoutEngine::Init で計測の書式]
     D2D --> LSCHED[measurer の SetScheduler<br>ワーカーは初回 Post で起動]
-    LSCHED --> MERM[MermaidRenderer::Init<br>PeleEngine は初回描画で作る]
+    LSCHED --> MERM[MermaidRenderer::Init<br>MermaidEngine は初回描画で作る]
     MERM --> PANES[session::LoadPanes<br>ペインの表示・幅・倍率]
     PANES --> SHOWW[DWMWA_CLOAK で隠したまま<br>RestoreWindowPlacement / ShowWindow]
     SHOWW --> ATTACH{LoadInitialDocument<br>Attach で通知先を渡す}
@@ -3338,8 +3332,8 @@ graph TD
     CORE -.->|MENDO_USE_TRACY=ON| TRACY[Tracy v0.15.0<br>FetchContent]
     EXE --> CORE
     EXE --> RC[mendo.rc<br>リソース]
-    RC --> JSB[mendo_js_bytecode<br>pele.qbc / katex.qbc]
-    JSB --> JSC[mendo_js_compile<br>ビルド時に pele と KaTeX をバイトコードにする]
+    RC --> JSB[mendo_js_bytecode<br>mermaid.qbc / katex.qbc]
+    JSB --> JSC[mendo_js_compile<br>ビルド時に mermaid と KaTeX をバイトコードにする]
     JSC --> QJS
     TEST --> CORE
     TEST --> GTEST[Google Test v1.18.0<br>FetchContent]
@@ -3387,23 +3381,23 @@ build/tests/Release/mendo_tests.exe --gtest_brief=1
 | ターゲット | 種別 | 説明 |
 |:-----------|:-----|:-----|
 | `md4c` | 静的ライブラリ | サードパーティ Markdown パーサ |
-| `quickjs` | 静的ライブラリ | QuickJS-ng（pele と KaTeX を動かす JS エンジン。FetchContent で v0.18.0 を SHA-256 で検証して取得し、ライブラリの 4 ファイルだけを組む） |
+| `quickjs` | 静的ライブラリ | QuickJS-ng（mermaid と KaTeX を動かす JS エンジン。FetchContent で v0.18.0 を SHA-256 で検証して取得し、ライブラリの 4 ファイルだけを組む） |
 | `rapidhash` | INTERFACE ライブラリ | ハッシュ（ヘッダーのみ、`third_party/rapidhash`） |
-| `mendo_js_compile` | 実行ファイル（ビルド時に使う） | pele と KaTeX を QuickJS-ng のバイトコード（`pele.qbc` / `katex.qbc`）にする。`mendo_js_bytecode` が実行し、`res/mendo.rc` が埋め込む |
+| `mendo_js_compile` | 実行ファイル（ビルド時に使う） | mermaid と KaTeX を QuickJS-ng のバイトコード（`mermaid.qbc` / `katex.qbc`）にする。`mendo_js_bytecode` が実行し、`res/mendo.rc` が埋め込む |
 | `mendo_core` | 静的ライブラリ | テスト可能なコアロジック（WinMain・ウィンドウ・`App`・レンダラ実装を含まない） |
 | `mendo` | 実行ファイル (WIN32) | メインアプリケーション |
 | `mendo_tests` | テスト | 全テストを含む単一バイナリ |
 | `mendo_bench` | ベンチマーク | Google Benchmark v1.10.0 のベンチ（`-DMENDO_BUILD_BENCHMARKS=ON` のときだけ） |
 
-`mendo_core` には **DirectWrite / 図の描画の抽象化越し** のサービスが入る — `ITextMeasurer` / `IMermaidRenderer` を通して使い、`Renderer`（Direct2D）と `App` / `Win32Window` は `mendo` 実行ファイル側に置く。`MermaidRenderer` は `mendo_core` に入り、pele をテストから差し込む（`PeleFactory`）。`DWriteTextMeasurer` は `mendo_core` に含まれ、`dwrite.lib` への依存を持つ。
+`mendo_core` には **DirectWrite / 図の描画の抽象化越し** のサービスが入る — `ITextMeasurer` / `IMermaidRenderer` を通して使い、`Renderer`（Direct2D）と `App` / `Win32Window` は `mendo` 実行ファイル側に置く。`MermaidRenderer` は `mendo_core` に入り、mermaid のエンジンをテストから差し込む（`EngineFactory`）。`DWriteTextMeasurer` は `mendo_core` に含まれ、`dwrite.lib` への依存を持つ。
 
-### 6.4 pele と KaTeX の埋め込み
+### 6.4 mermaid と KaTeX の埋め込み
 
-図は [pele](https://pele.run/)（mermaid 記法を SVG に描くライブラリ。ESM の 1 ファイル版 `pele.mjs`）、数式は KaTeX（UMD の縮小版 `katex.min.js`）で描く。どちらも `scripts/update_js_libs.ps1` が npm の tarball を integrity で検証してから `third_party/pele` と `third_party/katex` に置き（KaTeX は描画に使う 20 書体の woff2 も `third_party/katex/fonts` に置く）、JS はビルド時に `mendo_js_compile` が QuickJS-ng のバイトコード（`pele.qbc` / `katex.qbc`）にして実行時のコンパイル（約 60ms と約 20ms）を省き、`res/mendo.rc` が数値 ID（`IDR_PELE_JS` / `IDR_KATEX_JS`、書体は `IDR_KATEX_FONT_FIRST` から `kKatexFontFiles` の順）の RCDATA として無圧縮のまま EXE に埋め込む。どちらも `PeleEngine` が QuickJS-ng で動かす。JS はビルド時に圧縮しない。配布は zip なので事前圧縮しても配布サイズはほぼ変わらず、展開の方が高くつくためである。
+図は [mermaid](https://mermaid.js.org/)（v13。DOM を使わずに SVG を描く。1 ファイルの IIFE の縮小版 `mermaid.min.js` で、`globalThis.mermaid` に入る）、数式は KaTeX（UMD の縮小版 `katex.min.js`）で描く。どちらも `scripts/update_js_libs.ps1` が npm の tarball を integrity で検証してから `third_party/mermaid` と `third_party/katex` に置き（mermaid は同梱した外部のコードの告知 `THIRD_PARTY_NOTICES` も置き、KaTeX は描画に使う 20 書体の woff2 も `third_party/katex/fonts` に置く）、JS はビルド時に `mendo_js_compile` が QuickJS-ng のバイトコード（`mermaid.qbc` / `katex.qbc`）にして実行時のコンパイルを省き、`res/mendo.rc` が数値 ID（`IDR_MERMAID_JS` / `IDR_KATEX_JS`、書体は `IDR_KATEX_FONT_FIRST` から `kKatexFontFiles` の順）の RCDATA として無圧縮のまま EXE に埋め込む。どちらも `MermaidEngine` が QuickJS-ng で動かす。JS はビルド時に圧縮しない。配布は zip なので事前圧縮しても配布サイズはほぼ変わらず、展開の方が高くつくためである。
 
-pele の見た目は mermaid.js と違う（文字を 16px に保って折り返すので、図全体を縮めて文字を読めなくすることはない）。ダークテーマの配色は `DrawingFromPeleSvg` が SVG のルートの style の先頭に CSS 変数として足す（`kDarkVars`）。
+図の見た目と大きさは mermaid が描いたまま使う（テーマは GitHub と同じ見た目の `classic`、ダークは `classic-dark`）。本文より広い図は本文の幅まで縮めて描くので、文字が小さく見える図は拡大表示で見る。
 
-表示用の図は描画命令（`DiagramDrawing`）にして、UI スレッドが `DrawDiagram` で `ID2D1CommandList` に記録する（`RecordDiagram`。描画中の Renderer とは別の DeviceContext を同じデバイスから作って使う）。図は止まっている間はビットマップを持たず、毎フレームそのコマンドリストを枠の幅に合わせて縮めて描く（`DrawDiagramCmd`）。図形は色・不透明度・変換を属性に確定させた SVG にして `ID2D1SvgDocument` で、文字は D2D の SVG が描かないので 1 行ずつの並びにして DirectWrite で描く。文字の位置は `text-anchor` と DirectWrite の字幅から求め、書体は pele の `measurer` と同じく本文と同じ Segoe UI にロケールで決まるフォールバック先を明示するので、pele の配置と一致する（明示しないと日本語のフォールバック先が分かれて最大 86px ずれる）。図形が前の文字に重なるときだけ層を分け、文書の順の重なりを保つ。D2D の SVG はグラデーションで塗るときの塗りの不透明度を無視するので、止まりの不透明度に掛けて書き出す。描画命令にできない要素のある図は描かず、描けないことを図の枠に出す。
+表示用の図は描画命令（`DiagramDrawing`）にして、UI スレッドが `DrawDiagram` で `ID2D1CommandList` に記録する（`RecordDiagram`。描画中の Renderer とは別の DeviceContext を同じデバイスから作って使う）。図は止まっている間はビットマップを持たず、毎フレームそのコマンドリストを枠の幅に合わせて縮めて描く（`DrawDiagramCmd`）。図形は色・不透明度・変換を属性に確定させた SVG にして `ID2D1SvgDocument` で、文字は D2D の SVG が描かないので 1 行ずつの並びにして DirectWrite で描く。文字の位置は `text-anchor` と DirectWrite の字幅から求め、書体は mermaid の `measurer` と同じく本文と同じ Segoe UI にロケールで決まるフォールバック先を明示するので、mermaid の配置と一致する（明示しないと日本語のフォールバック先が分かれて最大 86px ずれる）。図形が前の文字に重なるときだけ層を分け、文書の順の重なりを保つ。D2D の SVG はグラデーションで塗るときの塗りの不透明度を無視するので、止まりの不透明度に掛けて書き出す。描画命令にできない要素のある図は描かず、描けないことを図の枠に出す。
 
 ベクタのまま持つのは、ビットマップがメモリの大半を占めるためである。図 30 個を持つと、ビットマップ（DPR 1.5）では GPU +161MB・private +125MB、コマンドリストでは GPU +0.8MB・private +4.3MB だった。代わりに毎フレーム描く手間が 1 図 0.1〜1.7ms（多くは 0.15〜0.4ms、ビットマップは 0.01〜0.11ms）かかる。mendo と WebView2 の合計は、図 4 個の文書で 221 → 201MB、test.md の図 8〜11 で 277 → 222MB、200 ノードで 243 → 179MB になった（WebView2 で描いていた頃の計測）。どの倍率でもくっきり描け、ビットマップの大きさの上限も無くなる（1000 メッセージのシーケンス図も描ける）。毎フレーム描く手間を省くため、スクロールの間だけ、見えている図の上下に 1/4 画面ずつ足した帯を装置の画素のビットマップに描いて写し（`DiagramBitmapCache`）、止まって 0.5 秒（`SCROLL_SETTLE_MS`）でビットマップを捨ててベクタで描き直す。コマンドリストと描画命令は保持範囲（上下 2.5 画面）の外へ出たら捨て（寸法は残す）、先読みの範囲に戻ったら図の結果のキャッシュの描画命令から記録し直す。デバイスロストではコマンドリストを捨てて、描画命令から記録し直す。保存・コピーの PNG は、そのときに `RasterizeDiagram` で CPU で描く。クリップボードの SVG は、Office や Inkscape が CSS 変数と `color-mix()` を読めないので、解決した値を属性だけで書く（`DrawingToSvg`）。
 
@@ -3471,7 +3465,7 @@ pele の見た目は mermaid.js と違う（文字を 16px に保って折り返
 | `test_help.cpp` | ヘルプドキュメント |
 | `test_mermaid_util.cpp` | Mermaidユーティリティ |
 | `test_render_device_state.cpp` | RenderDeviceState（描画デバイスとフレームの段階） |
-| `test_mermaid_renderer.cpp` | MermaidRenderer（pele で描く・図の結果のキャッシュ (DiagramCache)・取り消し・同時に描く数の枠） |
+| `test_mermaid_renderer.cpp` | MermaidRenderer（mermaid で描く・図の結果のキャッシュ (DiagramCache)・取り消し・同時に描く数の枠） |
 | `test_app_controller.cpp` | app_controller・TooltipTarget |
 | `test_reducer.cpp` | Reducer |
 | `test_resource_manager.cpp` | ResourceManager |
@@ -3591,7 +3585,7 @@ enum class Id : UINT_PTR {
     TOOLTIP,               // 4
     RESOURCE_MANAGE,       // 5
     FILE_RELOAD,           // 6 文書の変更通知のデバウンスと読み直しの再試行
-    PELE_TRIM,             // 7 使っていない QuickJS のランタイムを捨てる
+    JS_TRIM,               // 7 使っていない QuickJS のランタイムを捨てる
     DEVICE_RECREATE_RETRY, // 8
     INLINE_TABLES,         // 9 数式か画像を待つ表の組み直しを、前回から App::kInlineTableRelayoutInterval (1 秒) 空けて行う
     TRIM_WORKING_SET,      // 10 別のアプリへ切り替わった後にワーキングセットを空にする
@@ -3727,9 +3721,9 @@ src/
 │   ├── mermaid.h / mermaid.cpp    # MermaidRenderer + DiagramCache (図の結果のキャッシュ)
 │   ├── mermaid_renderer_interface.h # IMermaidRenderer
 │   ├── mermaid_util.h / .cpp      # ヘルパー
-│   ├── pele_engine.h / .cpp       # PeleEngine (pele と KaTeX を QuickJS-ng で動かす)
-│   ├── diagram_raster.h / .cpp    # pele の SVG の解決 (DrawingFromPeleSvg)・図の記録と描画 (DrawDiagram / RasterizeDiagram)・KaTeX の HTML の配置
-│   └── js_compile.cpp             # pele と KaTeX をビルド時にバイトコードにする (mendo_js_compile)
+│   ├── mermaid_engine.h / .cpp    # MermaidEngine (mermaid と KaTeX を QuickJS-ng で動かす)
+│   ├── diagram_raster.h / .cpp    # mermaid の SVG の解決 (DrawingFromMermaidSvg)・図の記録と描画 (DrawDiagram / RasterizeDiagram)・KaTeX の HTML の配置
+│   └── js_compile.cpp             # mermaid と KaTeX をビルド時にバイトコードにする (mendo_js_compile)
 ├── ui/                            # UI層 (Win32/D2D 依存ありの可視層)
 │   ├── titlebar.h / titlebar.cpp  # TitleBar + ウィンドウのタイトル (BuildTitleString)
 │   ├── context_menu.h / .cpp      # ContextMenu (D2D描画)
@@ -3767,9 +3761,9 @@ src/
 |:-----------|:----------|:-----|:----------|
 | md4c | 0.6.0 | Markdown パース | MIT |
 | Google Test | 1.18.0 | ユニットテスト | BSD-3-Clause |
-| pele | 1.13.0 | ダイアグラム描画 | MIT |
+| mermaid | 13.0.0 | ダイアグラム描画 | MIT |
 | KaTeX | 0.19.1 | 数式描画（20 書体の woff2 を同梱） | MIT（書体は SIL OFL 1.1） |
-| QuickJS-ng | 0.18.0 | pele と KaTeX を動かす JS エンジン | MIT |
+| QuickJS-ng | 0.18.0 | mermaid と KaTeX を動かす JS エンジン | MIT |
 | rapidhash | V3 | ハッシュ | MIT |
 | Tracy | 0.15.0 | プロファイラ（`MENDO_USE_TRACY=ON` 時のみ） | BSD-3-Clause |
 | Google Benchmark | 1.10.0 | ベンチマーク（`MENDO_BUILD_BENCHMARKS=ON` 時のみ） | Apache-2.0 |
@@ -3976,7 +3970,7 @@ if __name__ == "__main__":
 ```javascript
 /**
  * Mermaidダイアグラムのレンダリング
- * ブラウザで描く例 (mendo は pele + QuickJS-ng で描く)
+ * ブラウザで描く例 (mendo は mermaid + QuickJS-ng で描く)
  */
 async function renderMermaid(code, config) {
     const { mermaid } = await import('./mermaid.esm.min.mjs');
@@ -4443,7 +4437,7 @@ exit /b 0
   "dependencies": [
     { "name": "md4c",        "version": "latest",       "license": "MIT" },
     { "name": "QuickJS-ng",  "version": "0.18.0",       "license": "MIT" },
-    { "name": "pele",        "version": "1.13.0",       "license": "MIT" },
+    { "name": "mermaid",     "version": "13.0.0",       "license": "MIT" },
     { "name": "KaTeX",       "version": "0.19.1",       "license": "MIT" },
     { "name": "rapidhash",   "version": "3",            "license": "MIT" },
     { "name": "Google Test", "version": "1.18.0",       "license": "BSD-3-Clause" }
@@ -4475,7 +4469,7 @@ exit /b 0
     "TOOLTIP":               4,
     "RESOURCE_MANAGE":       5,
     "FILE_RELOAD":           6,
-    "PELE_TRIM":             7,
+    "JS_TRIM":               7,
     "DEVICE_RECREATE_RETRY": 8,
     "INLINE_TABLES":         9,
     "TRIM_WORKING_SET":      10,
@@ -5187,8 +5181,8 @@ printf("%d 点\n", numel(x));  % 末尾のコメント
 | 47 | StringConvert | string_convert.h | mendo_core | あり |
 | 48 | Profiler | profiler.h | mendo_core | なし |
 | 49 | ZoomWindow + ZoomViewer | zoom_viewer.h/cpp | mendo_core | 倍率 (FitZoom / NextZoom) と ZoomViewer (窓は偽物) |
-| 50 | PeleEngine | pele_engine.h/cpp | mendo_core | あり |
-| 51 | DrawingFromPeleSvg + RasterizeDiagram | diagram_raster.h/cpp | mendo_core | あり |
+| 50 | MermaidEngine | mermaid_engine.h/cpp | mendo_core | あり |
+| 51 | DrawingFromMermaidSvg + RasterizeDiagram | diagram_raster.h/cpp | mendo_core | あり |
 | 52 | ClipboardManager | clipboard_manager.h/cpp | mendo_core | あり |
 | 53 | StartupPlan + DecideStartupPlan | startup_plan.h/cpp | mendo_core | あり |
 | 54 | TableMeasureJobs | layout.h/cpp | mendo_core | あり |
@@ -5220,7 +5214,7 @@ ___
 
 #### C.9 Mermaid ダイアグラムテスト
 
-pele で描ける図の種類を一通り並べる。
+mermaid で描ける図の種類を一通り並べる。
 
 ##### フローチャート
 
@@ -5440,7 +5434,7 @@ mindmap
       表
       コードブロック
     図と数式
-      pele
+      mermaid
       KaTeX
     操作
       検索

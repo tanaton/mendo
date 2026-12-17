@@ -221,9 +221,9 @@ private:
     {
         return reload_.IsLoadingOther();
     }
-    void RequestViewerDrawing(float max_width, bool dark_mode) override
+    void RequestViewerDrawing(bool dark_mode) override
     {
-        zoom_viewer_.RequestDiagram(mermaid_renderer_, max_width, dark_mode);
+        zoom_viewer_.RequestDiagram(mermaid_renderer_, dark_mode);
     }
     void ShowToast(std::wstring_view message);
     // 関連付けの解決やブラウザの起動で数百 ms 止まりうるので、UI スレッドを待たせずに開く。

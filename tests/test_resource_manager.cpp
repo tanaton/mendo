@@ -34,19 +34,15 @@ namespace {
 class MockMermaidRenderer : public IMermaidRenderer {
 public:
     std::vector<const Node*> requested;
-    float last_max_width = 0.0f;
     bool last_dark_mode = false;
     // true のとき RequestRender でキャッシュヒットを模し、同期でコマンドリストを設定して true を返す。
     bool sync_apply_commands = false;
     // true のとき RequestRender でエラーの確定を模し、コマンドリストなしで true を返す。
     bool sync_error = false;
 
-    bool RequestRender(
-        const Node& node,
-        DiagramEntry& diagram_entry, float max_width, bool dark_mode) override
+    bool RequestRender(const Node& node, DiagramEntry& diagram_entry, bool dark_mode) override
     {
         requested.push_back(&node);
-        last_max_width = max_width;
         last_dark_mode = dark_mode;
         if (sync_error) {
             diagram_entry.error = { DiagramError::Kind::Render, L"Parse error" };
@@ -61,7 +57,7 @@ public:
         return true;
     }
 
-    std::optional<mermaid_util::DiagramSize> KnownSize(const Node&, float, bool) const override
+    std::optional<mermaid_util::DiagramSize> KnownSize(const Node&, bool) const override
     {
         return std::nullopt;
     }
@@ -94,11 +90,12 @@ struct TestResourceManagerHost final : ResourceManagerHost {
     {
         return loading_other;
     }
-    void RequestViewerDrawing(float max_width, bool dark_mode) override
+    void RequestViewerDrawing(bool dark_mode) override
     {
-        viewer_requests.emplace_back(max_width, dark_mode);
+        viewer_requests.push_back(dark_mode);
     }
-    std::vector<std::pair<float, bool>> viewer_requests;
+    // 頼んだときのテーマ (暗いか)。
+    std::vector<bool> viewer_requests;
     void SetTimer(app_timer::Id id, UINT) override
     {
         last_set_timer_id = id;
@@ -890,7 +887,6 @@ TEST_F(ResourceManagerTest, RequestMermaidRendersInvokesRendererForVisibleDiagra
     rm_.RequestMermaidRenders();
     EXPECT_EQ(host_.recompute_layout, 0); // mock は描画命令をセットしない
     EXPECT_EQ(mock_mermaid_.requested.size(), 1u);
-    EXPECT_FLOAT_EQ(mock_mermaid_.last_max_width, kContentWidth);
     EXPECT_FALSE(mock_mermaid_.last_dark_mode);
 
     // 保留だった図は、次の要求で結果が揃えば適用して組み直す。
@@ -953,52 +949,34 @@ TEST_F(ResourceManagerTest, ApplyCachedImageSizesDoesNotCarryChangeRange)
     EXPECT_EQ(host_.last_change.begin, diagram);
 }
 
-// 量子化幅が変わると旧幅の描画待ちを捨て、エラーもクリアして再試行する (issue #271)。
-// 図の結果のキャッシュは幅込みのキーなので残す。
-TEST_F(ResourceManagerTest, DiagramWidthChangeClearsError)
+// 図は本文の幅に依らず同じに描くので、幅が変わっても描き直さず、描画待ちもエラーも残す。
+TEST_F(ResourceManagerTest, DiagramWidthChangeKeepsResults)
 {
-    LoadMarkdown("```mermaid\ngraph TD;A-->B\n```\n");
-    ASSERT_FALSE(doc_.GetDiagramNodeIndices().empty());
-    const size_t diagram_index = doc_.GetDiagramNodeIndices()[0];
-
-    SetContentWidth(800.0f);
-    rm_.RequestMermaidRenders();
-    ASSERT_EQ(mock_mermaid_.requested.size(), 1u);
-
-    cache_.EnsureDiagram(diagram_index).error = { DiagramError::Kind::Render, L"Parse error on line 1" };
-    const int initial_drop = mock_mermaid_.drop_queued_count;
-
-    SetContentWidth(1000.0f);
-    rm_.RequestMermaidRenders();
-    EXPECT_GT(mock_mermaid_.drop_queued_count, initial_drop);
-    EXPECT_TRUE(cache_.FindDiagram(diagram_index)->error.empty());
-    EXPECT_EQ(mock_mermaid_.requested.size(), 2u);
-}
-
-// 幅の変化で描き直す図は、新しい結果が届くまで旧幅の結果を仮表示として残す (プレースホルダに戻して跳ねさせない)。
-TEST_F(ResourceManagerTest, DiagramWidthChangeKeepsCommandsAsStale)
-{
-    LoadMarkdown("```mermaid\ngraph TD;A-->B\n```\n");
-    const size_t diagram_index = doc_.GetDiagramNodeIndices()[0];
+    LoadMarkdown("```mermaid\ngraph TD;A-->B\n```\n\n```mermaid\ngraph TD;C-->D\n```\n");
+    const auto indices = doc_.GetDiagramNodeIndices();
+    ASSERT_EQ(indices.size(), 2u);
     mock_mermaid_.sync_apply_commands = true;
     SetContentWidth(800.0f);
     rm_.RequestMermaidRenders();
-    auto& diagram = *cache_.FindDiagram(diagram_index);
-    ASSERT_TRUE(diagram.commands);
-    // 幅の上限より広い図 (幅に縛られる結果) なので、幅が変われば描き直しになる。
-    diagram.width = 2000.0f;
+    auto& drawn = *cache_.FindDiagram(indices[0]);
+    ASSERT_TRUE(drawn.commands);
+    drawn.width = 2000.0f;
+    auto& failed = cache_.EnsureDiagram(indices[1]);
+    failed = {};
+    failed.error = { DiagramError::Kind::Render, L"Parse error on line 1" };
+    const int initial_drop = mock_mermaid_.drop_queued_count;
+    const size_t initial_requests = mock_mermaid_.requested.size();
 
-    mock_mermaid_.sync_apply_commands = false;
     SetContentWidth(1000.0f);
     rm_.RequestMermaidRenders();
-
-    EXPECT_TRUE(diagram.commands) << "描き直しの間も旧結果を表示する";
-    EXPECT_TRUE(diagram.stale);
-    EXPECT_TRUE(diagram.NeedsRender());
-    EXPECT_EQ(mock_mermaid_.requested.size(), 2u);
+    EXPECT_EQ(mock_mermaid_.drop_queued_count, initial_drop);
+    EXPECT_FALSE(drawn.stale);
+    EXPECT_FALSE(drawn.NeedsRender());
+    EXPECT_FALSE(failed.error.empty());
+    EXPECT_EQ(mock_mermaid_.requested.size(), initial_requests);
 }
 
-// テーマが変わると、幅に収まって幅の変化では残す図も含めて全部を仮表示にし、旧テーマの描画待ちを捨てる。
+// テーマが変わると、全部の図を仮表示にし、旧テーマの描画待ちを捨てる。
 // 仮表示の間は旧テーマの絵を保存・コピーさせない (今のテーマの図と食い違う)。
 TEST_F(ResourceManagerTest, DiagramThemeChangeMarksAllStale)
 {
@@ -1020,6 +998,7 @@ TEST_F(ResourceManagerTest, DiagramThemeChangeMarksAllStale)
 
     mock_mermaid_.sync_apply_commands = false;
     theme_.dark = true;
+    rm_.OnThemeChanged();
     rm_.RequestMermaidRenders();
     EXPECT_TRUE(diagram.commands) << "描き直しの間も旧結果を表示する";
     EXPECT_TRUE(diagram.stale);
@@ -1208,19 +1187,18 @@ TEST_F(ResourceManagerTest, NoDiagramRequestsWhileLoadingOtherDocument)
     EXPECT_EQ(mock_mermaid_.release_idle_count, 2);
 }
 
-// 拡大表示の図は本文の図と同じ走査で、今の本文の幅とテーマで頼む。本文に図が無くても、範囲の外でも頼む。
-TEST_F(ResourceManagerTest, ViewerDrawingRequestedWithBodyWidthAndTheme)
+// 拡大表示の図は本文の図と同じ走査で、今の本文のテーマで頼む。本文に図が無くても、範囲の外でも頼む。
+TEST_F(ResourceManagerTest, ViewerDrawingRequestedWithBodyTheme)
 {
     LoadMarkdown("text\n");
     rm_.RequestMermaidRenders();
     ASSERT_EQ(host_.viewer_requests.size(), 1u);
-    EXPECT_FLOAT_EQ(host_.viewer_requests[0].first, kContentWidth);
-    EXPECT_FALSE(host_.viewer_requests[0].second);
+    EXPECT_FALSE(host_.viewer_requests[0]);
 
     theme_.dark = true;
     rm_.FlushPendingResources();
     ASSERT_EQ(host_.viewer_requests.size(), 2u);
-    EXPECT_TRUE(host_.viewer_requests[1].second);
+    EXPECT_TRUE(host_.viewer_requests[1]);
 }
 
 // 別の文書を読み込んでいる間は、拡大表示の図も頼まない (開いた文書の最初の図を待たせる)。差し替えずに終わったら頼む。

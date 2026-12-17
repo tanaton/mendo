@@ -92,12 +92,12 @@ bool App::Init(HWND hwnd)
     // 結果を待っていた図と、拡大表示に出す図を要求し直して反映する。
     const auto request_diagrams = [this] { resource_manager_.RequestMermaidRenders(); };
     mermaid_renderer_.Init(hwnd_, renderer_.GetD2DFactory(), renderer_.GetWICFactory(), renderer_.GetDWriteFactory(), scheduler_,
-                           &MermaidRenderer::CreateBundledPele,
+                           &MermaidRenderer::CreateBundledEngine,
                            {
                                .on_update = request_diagrams,
                                .wake = PostTo(hwnd_, app_msg::MERMAID_JOB_DONE),
-                               .set_trim_timer = [this](UINT ms) { SetTimer(app_timer::Id::PELE_TRIM, ms); },
-                               .kill_trim_timer = [this] { KillTimer(app_timer::Id::PELE_TRIM); },
+                               .set_trim_timer = [this](UINT ms) { SetTimer(app_timer::Id::JS_TRIM, ms); },
+                               .kill_trim_timer = [this] { KillTimer(app_timer::Id::JS_TRIM); },
                            });
     zoom_viewer_.Init(hwnd_, renderer_.GetDWriteFactory(), renderer_.GetWICFactory(), scheduler_, &ZoomWindow::Open,
                       {
@@ -670,7 +670,7 @@ void App::HandleTimer(UINT_PTR timer_id)
     case RESOURCE_MANAGE:
         resource_manager_.OnResourceManageTimer();
         return;
-    case PELE_TRIM:
+    case JS_TRIM:
         mermaid_renderer_.TrimIdleRuntimes();
         return;
     case DEVICE_RECREATE_RETRY:
@@ -1245,6 +1245,7 @@ void App::ToggleDarkMode()
     // 色のみの変更なのでテキストレイアウトは残す
     const bool dark = theme_service_.ToggleDarkMode();
     renderer_.OnThemeColorsChanged();
+    resource_manager_.OnThemeChanged();
     ApplyDarkModeToWindow(hwnd_, dark);
     tooltip_.ApplyDarkMode(dark);
     FinishLayout(LayoutChange::Remeasure, LayoutCaller::Message);

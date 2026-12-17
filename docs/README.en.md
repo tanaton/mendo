@@ -98,7 +98,7 @@ Type `mendo` into the File Explorer address bar and press Enter.
 | 2D rendering | Direct2D (`ID2D1DeviceContext`) |
 | Text rendering | DirectWrite (`IDWriteTextLayout`) |
 | Markdown parser | [md4c](https://github.com/mity/md4c) (SAX-style callbacks) |
-| Mermaid diagrams | [pele](https://pele.run/) + [QuickJS-ng](https://github.com/quickjs-ng/quickjs) |
+| Mermaid diagrams | [mermaid](https://mermaid.js.org/) + [QuickJS-ng](https://github.com/quickjs-ng/quickjs) |
 | Math | [KaTeX](https://katex.org/) + [QuickJS-ng](https://github.com/quickjs-ng/quickjs) |
 | Hashing | [rapidhash](https://github.com/Nicoshev/rapidhash) |
 | Tests | Google Test v1.18.0 |
