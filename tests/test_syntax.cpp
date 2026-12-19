@@ -225,11 +225,10 @@ TEST(Syntax, TokenCount)
     static constexpr std::string_view kLispReader = "#'car #\\Space :key &optional #xFF #|c|#";
     static constexpr std::string_view kLispCond = "(cond ((> x 0) 'pos) (t 'neg))";
     static constexpr std::string_view kElispDefun = "(defun my-cmd (arg)\n  (interactive \"p\")\n  (message \"%d\" arg))";
-    static constexpr std::string_view kScheme = "#t #f #;(ignored form) ; c\n#| block |#";
+    static constexpr std::string_view kScheme = "#t #f ; c\n#| block |#";
     static constexpr std::string_view kRacket = "#lang racket\n(λ (x) x)";
     static constexpr std::string_view kClojure =
         "(ns app.core\n  (:require [clojure.string :as str]))\n\n(defn greet\n  \"Say hi.\"\n  [name]\n  (str \"Hello, \" name \\!))";
-    static constexpr std::string_view kClojureDiscard = "#_(println \"x\") (inc 1)";
     static constexpr std::string_view kVimrc =
         "\" settings\nset number \" show numbers\nlet g:mapleader = \",\"\nif has('nvim')\n  echo \"neovim\"\nendif\n"
         "nnoremap <silent> <leader>w :w<CR>";
@@ -438,7 +437,7 @@ TEST(Syntax, TokenCount)
         { "EmacsLispDefun/Function", kElispDefun, EmacsLisp, Function, 2 },
         { "EmacsLispDefun/Keyword", kElispDefun, EmacsLisp, Keyword, 2 },
         { "Scheme/Keyword", kScheme, Scheme, Keyword, 2 },
-        { "Scheme/Comment", kScheme, Scheme, Comment, 3 },
+        { "Scheme/Comment", kScheme, Scheme, Comment, 2 },
         { "SchemeDefine", "(define (square x) (* x x))", Scheme, Function, 2 },
         { "Racket/Preprocessor", kRacket, Scheme, Preprocessor, 1 },
         { "Racket/Keyword", kRacket, Scheme, Keyword, 1 },
@@ -448,8 +447,6 @@ TEST(Syntax, TokenCount)
         { "Clojure/Function", kClojure, Clojure, Function, 2 },
         { "Clojure/Type", kClojure, Clojure, Type, 2 },
         { "Clojure/String", kClojure, Clojure, String, 3 },
-        { "ClojureDiscard/Comment", kClojureDiscard, Clojure, Comment, 1 },
-        { "ClojureDiscard/Function", kClojureDiscard, Clojure, Function, 1 },
         { "ClojureAnonFn", "#(+ % 1)", Clojure, Function, 1 },
         { "ClojureRegex", "#\"\\d+\" #{1 2}", Clojure, String, 1 },
         // Clojure の cond は節を持たないので (pos? x) は呼び出し
@@ -677,7 +674,6 @@ TEST(Syntax, WholeInputIsSingleToken)
         { "ZigLineStringOnly", "\\\\raw text", Zig, String },
         { "HaskellBlockCommentUnterminated", "{- never closed", Haskell, Comment },
         { "LispNestedBlockComment", "#| a #| b |# c |#", CommonLisp, Comment },
-        { "SchemeDatumComment", "#;(a (b) \"c)\")", Scheme, Comment },
         { "ClojureNamedCharOnly", "\\newline", Clojure, String },
         { "LuaLevelLongComment", "--[==[ x ]] y ]==]", Lua, Comment },
         { "LuaLongStringUnterminated", "[[never closed", Lua, String },
@@ -1658,17 +1654,17 @@ TEST(SyntaxSequence, LispSyntax)
                         { { "defun", Keyword }, { "f", Function }, { "interactive", Keyword }, { "let", Keyword }, { "?a", String },
                           { "?\\n", String }, { "?\\(", String }, { "?\\C-a", String }, { "setq", Keyword }, { "; c", Comment },
                           { "message", Function }, { "\"a?b\"", String }, { "?\\\"", String } });
-    ExpectTokenSequence("(defn f [x] {:a 1 :b/c 2} #{3} (let [a \\a b \\newline c \\( d a\\b] (.m x) @y ^z #(+ % 1) #\"re\" #_ign #inst \"t\" 1N 2M 3/4 ,))", Clojure,
+    ExpectTokenSequence("(defn f [x] {:a 1 :b/c 2} #{3} (let [a \\a b \\newline c \\( d a\\b] (.m x) @y ^z #(+ % 1) #\"re\" #inst \"t\" 1N 2M 3/4 ,))", Clojure,
                         { { "defn", Keyword }, { "f", Function }, { ":a", Type }, { "1", Number }, { ":b/c", Type }, { "2", Number },
                           { "3", Number }, { "let", Keyword }, { "\\a", String }, { "\\newline", String }, { "\\(", String }, { ".m", Function },
-                          { "+", Function }, { "1", Number }, { "#\"re\"", String }, { "#_ign", Comment }, { "#inst", Preprocessor },
+                          { "+", Function }, { "1", Number }, { "#\"re\"", String }, { "#inst", Preprocessor },
                           { "\"t\"", String }, { "1N", Number }, { "2M", Number }, { "3/4", Number } });
     ExpectTokenSequence("(cond a b :else c) (ns x (:require [y :as z])) ; c\n#!shebang\n(comment x) ;; d", Clojure,
                         { { "cond", Keyword }, { ":else", Type }, { "ns", Keyword }, { ":require", Type }, { ":as", Type }, { "; c", Comment },
                           { "#!shebang", Comment }, { "comment", Keyword }, { ";; d", Comment } });
-    ExpectTokenSequence("(define (f x) (let loop ((i 0)) (if #t #f)) #\\a #\\space '(a . b) `(c ,d) #(1 2) #;(ig) #| b |# 1.5 #e1 #xFF)", Scheme,
+    ExpectTokenSequence("(define (f x) (let loop ((i 0)) (if #t #f)) #\\a #\\space '(a . b) `(c ,d) #(1 2) #| b |# 1.5 #e1 #xFF)", Scheme,
                         { { "define", Keyword }, { "f", Function }, { "let", Keyword }, { "0", Number }, { "if", Keyword }, { "#t", Keyword },
-                          { "#f", Keyword }, { "#\\a", String }, { "#\\space", String }, { "1", Number }, { "2", Number }, { "#;(ig)", Comment },
+                          { "#f", Keyword }, { "#\\a", String }, { "#\\space", String }, { "1", Number }, { "2", Number },
                           { "#| b |#", Comment }, { "1.5", Number }, { "#e1", Number }, { "#xFF", Number } });
     ExpectTokenSequence("#lang racket\n#!r6rs\n(define-syntax s (syntax-rules () ((_ a) a))) (lambda (x) x) #:key #rx\"a\" #true x#y", Scheme,
                         { { "#lang racket", Preprocessor }, { "#!r6rs", Comment }, { "define-syntax", Keyword }, { "syntax-rules", Keyword },

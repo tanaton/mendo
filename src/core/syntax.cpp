@@ -2209,50 +2209,6 @@ constexpr size_t ScanLispCharBody(std::string_view text, size_t pos) noexcept
     return SkipWhile(text, e, [](char c) static noexcept { return IsAsciiAlnum(c) || c == '-'; });
 }
 
-// #_ / #; が読み飛ばす次の 1 データの終端。リストは括弧の対応を数える。
-constexpr size_t ScanLispDatum(std::string_view text, size_t pos) noexcept
-{
-    const size_t n = text.size();
-    static constexpr CharSet kOpens{ "([{" };
-    static constexpr CharSet kCloses{ ")]}" };
-    static constexpr CharSet kPrefixes{ " \t\n'`#@^~," };
-    pos = SkipChars(text, pos, kPrefixes);
-    if (pos >= n) {
-        return n;
-    }
-    if (text[pos] == '"') {
-        return ScanString(text, pos, '"', true);
-    }
-    if (!kOpens.contains(text[pos])) {
-        return SkipLispSymbol(text, pos);
-    }
-    int depth = 0;
-    for (size_t k = pos; k < n;) {
-        const char ch = text[k];
-        if (ch == '"') {
-            k = ScanString(text, k, '"', true);
-            continue;
-        }
-        if (ch == ';') {
-            k = SkipToEol(text, k);
-            continue;
-        }
-        // \( や #\( の括弧は数えない
-        if (ch == '\\') {
-            k = k + 1 < n ? NextCodePoint(text, k + 1) : n;
-            continue;
-        }
-        if (kOpens.contains(ch)) {
-            depth++;
-        }
-        else if (kCloses.contains(ch) && --depth == 0) {
-            return k + 1;
-        }
-        k++;
-    }
-    return n;
-}
-
 // 符号・小数・分数 (1/2)・指数・Clojure の 0x1F / 36rZ / 1N / 1.5M。末尾が + や - の 1+ 等は関数名。
 constexpr bool IsLispNumber(std::string_view w) noexcept
 {
@@ -2275,11 +2231,6 @@ size_t ScanLispDispatch(std::string_view text, size_t i, std::vector<SyntaxToken
     SyntaxTokenType type = SyntaxTokenType::Plain;
     if (next == '|') {
         e = ScanNestedComment(text, i, "#|", "|#");
-        type = SyntaxTokenType::Comment;
-    }
-    else if (next == ';' || next == '_') {
-        // データ単位のコメント: Scheme の #; と Clojure の #_
-        e = ScanLispDatum(text, i + 2);
         type = SyntaxTokenType::Comment;
     }
     else if (next == '\\') {
