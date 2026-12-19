@@ -828,7 +828,8 @@ std::optional<std::string_view> DecodeXmlText(std::string_view in, XmlDoc& doc)
     }
 }
 
-// 要素・属性・文字だけの XML。
+// 要素・属性・文字だけの XML。mermaid の書き出しは要素・属性・文字だけで (許可リストも < の後ろが英字でない記述を通さない)、
+// KaTeX も同じなので、コメント・CDATA・処理命令・DOCTYPE は読まない (どれも描けない SVG になる)。
 bool ParseXml(std::string_view s, XmlDoc& doc)
 {
     constexpr auto npos = std::string_view::npos;
@@ -842,11 +843,6 @@ bool ParseXml(std::string_view s, XmlDoc& doc)
         attr_ends.push_back(static_cast<uint32_t>(doc.attrs.size()));
         return index;
     };
-    const auto add_text = [&](std::string_view text) {
-        if (!open.empty() && !text.empty()) {
-            add(XmlNode{ .text = text });
-        }
-    };
     size_t i = 0;
     while (i < s.size()) {
         if (s[i] != '<') {
@@ -855,38 +851,13 @@ bool ParseXml(std::string_view s, XmlDoc& doc)
             if (!text) {
                 return false;
             }
-            add_text(*text);
+            if (!open.empty() && !text->empty()) {
+                add(XmlNode{ .text = *text });
+            }
             i = end;
             continue;
         }
-        const auto rest = s.substr(i);
-        const auto skip_past = [&](std::string_view terminator) {
-            const size_t e = s.find(terminator, i);
-            i = e == npos ? npos : e + terminator.size();
-            return e != npos;
-        };
-        if (rest.starts_with("<!--")) {
-            if (!skip_past("-->")) {
-                return false;
-            }
-            continue;
-        }
-        if (rest.starts_with("<![CDATA[")) {
-            const size_t e = s.find("]]>", i);
-            if (e == npos) {
-                return false;
-            }
-            add_text(s.substr(i + 9, e - i - 9));
-            i = e + 3;
-            continue;
-        }
-        if (rest.starts_with("<?") || rest.starts_with("<!")) {
-            if (!skip_past(rest[1] == '?' ? "?>"sv : ">"sv)) {
-                return false;
-            }
-            continue;
-        }
-        if (rest.starts_with("</")) {
+        if (s.substr(i).starts_with("</")) {
             const size_t e = s.find('>', i);
             if (e == npos || open.empty() || nodes[open.back()].name != Trim(s.substr(i + 2, e - i - 2))) {
                 return false;
@@ -1434,8 +1405,7 @@ struct Paint {
     };
     Kind kind = Kind::None;
     Rgba color{};
-    std::string_view url;      // Url のときの id
-    bool has_fallback = false; // Url の後ろの色。無ければ none
+    std::string_view url; // Url のときの id
 };
 
 bool ParsePaint(std::string_view v, const Rgba& current, Paint& out)
@@ -1449,24 +1419,13 @@ bool ParsePaint(std::string_view v, const Rgba& current, Paint& out)
         out = { .kind = Paint::Kind::CurrentColor };
         return true;
     }
+    // mermaid が書く url() はグラデーションを指す url(#id) だけ (許可リストも、後ろに代わりの色を書いた値を通さない)。
     if (ascii_util::istarts_with(v, "url(")) {
-        const auto close = v.find(')');
-        if (close == std::string_view::npos) {
-            return false;
-        }
-        const auto ref = Unquote(Trim(v.substr(4, close - 4)));
+        const auto ref = v.ends_with(')') ? Unquote(Trim(v.substr(4, v.size() - 5))) : std::string_view{};
         if (ref.empty() || ref[0] != '#') {
             return false;
         }
-        Paint paint{ .kind = Paint::Kind::Url, .url = ref.substr(1) };
-        const auto fallback = Trim(v.substr(close + 1));
-        if (!fallback.empty() && !ascii_util::iequal(fallback, "none")) {
-            if (!ParseColor(fallback, current, paint.color)) {
-                return false;
-            }
-            paint.has_fallback = true;
-        }
-        out = paint;
+        out = { .kind = Paint::Kind::Url, .url = ref.substr(1) };
         return true;
     }
     Rgba c;
@@ -2006,7 +1965,6 @@ Style SvgResolver::Compute(const Style& parent, const XmlNode& el)
 // 塗りの属性。D2D の SVG はグラデーションで塗るときの fill-opacity / stroke-opacity を無視するので、止まりの不透明度に掛ける。
 void SvgResolver::AppendPaint(std::string& out, std::string_view name, const Paint& paint, const Style& s, float paint_opacity)
 {
-    std::optional<Rgba> color = SolidColor(paint, s);
     if (paint.kind == Paint::Kind::Url) {
         if (const auto gradient = GradientRef(paint.url, paint_opacity); !gradient.empty()) {
             AppendAttrWith(out, name, [&] {
@@ -2016,10 +1974,8 @@ void SvgResolver::AppendPaint(std::string& out, std::string_view name, const Pai
             });
             return;
         }
-        if (paint.has_fallback) {
-            color = paint.color;
-        }
     }
+    const std::optional<Rgba> color = SolidColor(paint, s);
     if (!color) {
         AppendAttr(out, name, "none"sv);
         return;
@@ -2043,16 +1999,15 @@ std::string_view SvgResolver::GradientRef(std::string_view id, float alpha)
     }
     const auto found = ids_.find(id);
     const XmlNode* g = found == ids_.end() ? nullptr : &nodes_[found->second];
-    if (!g || (g->name != "linearGradient" && g->name != "radialGradient")) {
+    // mermaid の許可リストが通す勾配は linearGradient だけで、属性は id のほかに gradientUnits と x1・y1・x2・y2 だけ。
+    if (!g || g->name != "linearGradient") {
         gradients_.emplace_back(std::move(key), std::string{});
         return {};
     }
     std::string name = "g" + std::to_string(gradients_.size());
-    defs_ += '<';
-    defs_ += g->name;
+    defs_ += "<linearGradient";
     AppendAttr(defs_, "id", name);
-    for (const std::string_view attr : { "gradientUnits"sv, "gradientTransform"sv, "spreadMethod"sv, "x1"sv, "y1"sv, "x2"sv, "y2"sv, "cx"sv,
-                                         "cy"sv, "r"sv, "fx"sv, "fy"sv }) {
+    for (const std::string_view attr : { "gradientUnits"sv, "x1"sv, "y1"sv, "x2"sv, "y2"sv }) {
         if (const auto value = g->Attr(attr)) {
             AppendAttr(defs_, attr, *value);
         }
@@ -2070,9 +2025,7 @@ std::string_view SvgResolver::GradientRef(std::string_view id, float alpha)
         AppendAttr(defs_, "stop-opacity", ss.own.stop_color.a * ss.own.stop_opacity * alpha);
         defs_ += "/>";
     }
-    defs_ += "</";
-    defs_ += g->name;
-    defs_ += '>';
+    defs_ += "</linearGradient>";
     gradients_.emplace_back(std::move(key), std::move(name));
     return gradients_.back().second;
 }

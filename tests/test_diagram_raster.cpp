@@ -503,7 +503,7 @@ TEST_F(MermaidSvgTest, FoldsPaintOpacityIntoGradientStops)
 {
     const auto drawing = Resolve(R"svg(<defs><linearGradient id="g" gradientUnits="userSpaceOnUse" x1="0" x2="10">)svg"
                                  R"svg(<stop offset="0" stop-color="#ececff"/><stop offset="1" stop-color="red"/></linearGradient></defs>)svg"
-                                 R"svg(<path d="M0 0H10V10Z" fill="url(#g) red" fill-opacity="0.5"/>)svg");
+                                 R"svg(<path d="M0 0H10V10Z" fill="url(#g)" fill-opacity="0.5"/>)svg");
     ASSERT_TRUE(drawing);
     const auto& defs = drawing->defs;
     EXPECT_NE(defs.find(R"svg(<linearGradient id="g0" gradientUnits="userSpaceOnUse" x1="0" x2="10">)svg"), std::string::npos) << defs;
@@ -1082,10 +1082,6 @@ TEST_F(MermaidSvgTest, DecodesEntityReferences)
         { "&#12a;", std::nullopt },
         { "&#xZZ;", std::nullopt },
         { "&#-1;", std::nullopt },
-        // CDATA の中は参照もタグも解かない。コメントと処理命令は読み飛ばす。
-        { "<![CDATA[a<b&amp;]]>", L"a<b&amp;" },
-        { "a<!-- x > y -->b", L"ab" },
-        { "a<?pi x > y?>b", L"ab" },
     };
     for (const auto& c : kCases) {
         SCOPED_TRACE(c.text);
@@ -1093,12 +1089,8 @@ TEST_F(MermaidSvgTest, DecodesEntityReferences)
         ASSERT_EQ(drawing.has_value(), c.decoded.has_value());
         if (drawing) {
             ASSERT_EQ(drawing->layers.size(), 1u);
-            // コメントや CDATA で分かれた文字は別の並びになるので、つないで比べる。
-            std::wstring joined;
-            for (const auto& text : drawing->layers[0].texts) {
-                joined += drawing->Chars(text.text);
-            }
-            EXPECT_EQ(joined, *c.decoded);
+            ASSERT_EQ(drawing->layers[0].texts.size(), 1u);
+            EXPECT_EQ(drawing->Chars(drawing->layers[0].texts[0].text), *c.decoded);
         }
     }
     // 属性値の中の参照。
@@ -1119,8 +1111,6 @@ TEST_F(MermaidSvgTest, ReadsXmlSyntaxVariants)
         R"svg(<rect x="0" y="0" width="10" height="10" fill="red"></rect>)svg",
         R"svg(<rect x="0" y="0" width="10" height="10" fill="red"></rect >)svg",
         R"svg(<g data-a="x>y" data-b='say "hi"' data-c="it's"><rect x="0" y="0" width="10" height="10" fill="red"/></g >)svg",
-        R"svg(<!-- <rect/> --><rect x="0" y="0" width="10" height="10" fill="red"/><!---->)svg",
-        R"svg(<?pi?><rect x="0" y="0" width="10" height="10" fill="red"/>)svg",
     };
     for (const auto body : kBodies) {
         SCOPED_TRACE(body);
@@ -1128,7 +1118,7 @@ TEST_F(MermaidSvgTest, ReadsXmlSyntaxVariants)
     }
 }
 
-// 壊れた XML は読まない (途中まで描かない)。
+// 壊れた XML は読まない (途中まで描かない)。mermaid と KaTeX が書かないコメント・CDATA・処理命令・DOCTYPE も読まない。
 TEST_F(MermaidSvgTest, RejectsMalformedXml)
 {
     constexpr std::string_view kBodies[] = {
@@ -1143,10 +1133,10 @@ TEST_F(MermaidSvgTest, RejectsMalformedXml)
         R"svg(<g></h>)svg",            // 対応しない閉じタグ
         R"svg(<g>)svg",                // 閉じない要素
         R"svg(</g>)svg",
-        R"svg(<!-- 閉じないコメント)svg",
-        R"svg(<![CDATA[ 閉じない)svg",
-        R"svg(<?pi 閉じない)svg",
-        R"svg(<!DOCTYPE 閉じない)svg",
+        R"svg(<!-- c -->)svg",
+        R"svg(<![CDATA[a]]>)svg",
+        R"svg(<?pi?>)svg",
+        R"svg(<!DOCTYPE svg>)svg",
     };
     ASSERT_TRUE(Resolve(R"svg(<g></g>)svg"));
     for (const auto body : kBodies) {
@@ -1154,16 +1144,15 @@ TEST_F(MermaidSvgTest, RejectsMalformedXml)
         EXPECT_FALSE(Resolve(body));
     }
 
-    // 文書全体: 根の要素は 1 つ。前後の宣言・コメント・文字は読み飛ばす。
+    // 文書全体: 根の要素は 1 つ。前後の文字は読み飛ばす。
     constexpr std::string_view kRoot = R"svg(<svg xmlns="http://www.w3.org/2000/svg" width="20" height="10"><rect x="0" y="0" width="10" height="10"/></svg>)svg";
     EXPECT_TRUE(ResolveRaw(kRoot));
-    EXPECT_TRUE(ResolveRaw(std::format("<?xml version=\"1.0\"?>\n<!DOCTYPE svg>\n<!-- c -->\n{}\n<!-- d -->\n", kRoot)));
     EXPECT_TRUE(ResolveRaw(std::format("text{}text", kRoot)));
+    EXPECT_FALSE(ResolveRaw(std::format("<?xml version=\"1.0\"?>{}", kRoot)));
     EXPECT_FALSE(ResolveRaw(std::format("{}{}", kRoot, kRoot)));
     EXPECT_FALSE(ResolveRaw(std::format("{}<g/>", kRoot)));
     EXPECT_FALSE(ResolveRaw(""));
     EXPECT_FALSE(ResolveRaw("text only"));
-    EXPECT_FALSE(ResolveRaw("<!-- only a comment -->"));
     // テキストの途中で終わる SVG。
     for (const std::string_view cut : { "<svg", "<svg ", "<svg/", "<svg a", "<svg a=", "<svg a=\"1", "<svg a=\"1\"", "<svg>", "<svg><", "<svg></svg" }) {
         SCOPED_TRACE(cut);
@@ -1358,8 +1347,9 @@ TEST_F(MermaidSvgTest, ShapeBoundsDecideLayerSplit)
     }
 }
 
-// 塗りの url(#id) はグラデーションの定義を指すときだけ使う。指す先が無いか別の要素なら、後ろに書いた色、それも無ければ塗らない。
-TEST_F(MermaidSvgTest, PaintUrlFallsBackWhenNotGradient)
+// 塗りの url(#id) は linearGradient の定義を指すときだけ使い、指す先が無いか別の要素なら塗らない。mermaid が書かない、後ろに
+// 代わりの色を書いた値は読めない宣言として捨てる。
+TEST_F(MermaidSvgTest, PaintUrlRefersOnlyToLinearGradient)
 {
     constexpr std::string_view kDefs = R"svg(<defs><linearGradient id="lin"><stop offset="0" stop-color="red"/></linearGradient>)svg"
                                        R"svg(<radialGradient id="rad"><stop offset="1" stop-color="blue"/></radialGradient></defs>)svg"
@@ -1369,8 +1359,11 @@ TEST_F(MermaidSvgTest, PaintUrlFallsBackWhenNotGradient)
         std::string_view written;
     };
     constexpr Case kCases[] = {
-        { "url(#lin)", "url(#g0)" },   { "url(#rad)", "url(#g0)" },    { "url(#lin) blue", "url(#g0)" }, { "url(#missing)", "none" },
-        { "url(#missing) blue", "#0000ff" }, { "url(#group)", "none" }, { "url(#group) blue", "#0000ff" },
+        { "url(#lin)",      "url(#g0)" },
+        { "url(#rad)",      "none"     },
+        { "url(#missing)",  "none"     },
+        { "url(#group)",    "none"     },
+        { "url(#lin) blue", "#1f1f1f"  },
     };
     for (const auto& c : kCases) {
         SCOPED_TRACE(c.fill);
