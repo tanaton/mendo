@@ -136,8 +136,6 @@ INSTANTIATE_TEST_SUITE_P(
         // ---- worker 差分判定済みのリロード ----
         Case{ .label = "ReloadNoChange", .kind = ResultKind::Reload, .reload_op = ReloadOp::NoChange,
               .step = ParseCompleteStep::ReloadUnchanged },
-        Case{ .label = "ReloadDeferPrefixShrink", .kind = ResultKind::Reload, .reload_op = ReloadOp::DeferPrefixShrink, .reload_diff_pos = 7,
-              .step = ParseCompleteStep::DeferPrefixShrink },
         Case{ .label = "ReloadReplace", .kind = ResultKind::Reload, .reload_op = ReloadOp::Replace, .reload_diff_pos = 9,
               .step = ParseCompleteStep::ApplyReload },
         Case{ .label = "ReloadStillGrowingRetries", .kind = ResultKind::Reload, .reload_op = ReloadOp::StillGrowing,
@@ -166,14 +164,13 @@ TEST(ReloadBaseFor, OnlyForTheShownFile)
 {
     const Document current = Document::FromMarkdown(std::string(kText), kPath);
     for (const bool accept : { false, true }) {
-        const auto base = ReloadBaseFor(current, kPath, accept, !accept);
+        const auto base = ReloadBaseFor(current, kPath, accept);
         EXPECT_EQ(base.data, current.ShareData());
-        EXPECT_EQ(base.accept_prefix_shrink, accept);
-        EXPECT_EQ(base.accept_growing, !accept);
+        EXPECT_EQ(base.accept_growing, accept);
     }
-    EXPECT_EQ(ReloadBaseFor(current, kPathOtherCase, false, false).data, current.ShareData()) << "パスの大小は区別しない";
-    EXPECT_EQ(ReloadBaseFor(current, kOtherPath, false, false).data, nullptr);
-    EXPECT_EQ(ReloadBaseFor(Document{}, kPath, false, false).data, nullptr) << "文書が無い (起動直後)";
+    EXPECT_EQ(ReloadBaseFor(current, kPathOtherCase, false).data, current.ShareData()) << "パスの大小は区別しない";
+    EXPECT_EQ(ReloadBaseFor(current, kOtherPath, false).data, nullptr);
+    EXPECT_EQ(ReloadBaseFor(Document{}, kPath, false).data, nullptr) << "文書が無い (起動直後)";
 }
 
 namespace {
@@ -413,37 +410,6 @@ TEST(ReloadScheduler, GrowingCountEndsWithReload)
     EXPECT_FALSE(s.AcceptGrowing());
 }
 
-// 末尾を削っただけの保存は上限まで defer し、超えたら縮んだ内容を受け入れる。
-TEST(ReloadScheduler, PrefixShrinkAcceptedAfterLimit)
-{
-    auto s = StartedReload();
-    for (int i = 0; i < RS::kMaxPrefixShrinkDefers; ++i) {
-        ASSERT_FALSE(s.AcceptPrefixShrink()) << i;
-        ASSERT_EQ(s.OnLoadFinished(Step::DeferPrefixShrink, false).set_timer_ms, kRetryMs);
-        ASSERT_TRUE(s.OnTimer(false).start_reload);
-    }
-    EXPECT_TRUE(s.AcceptPrefixShrink());
-    (void)s.OnLoadFinished(Step::ApplyReload, false);
-    EXPECT_FALSE(s.AcceptPrefixShrink());
-}
-
-// 読み直しを終えたら (失敗を含む)、次の変更の読み直しに defer の回数を持ち越さない。
-TEST(ReloadScheduler, PrefixShrinkCountEndsWithReload)
-{
-    for (const Step end : { Step::Fail, Step::ReloadUnchanged, Step::ApplyReload }) {
-        auto s = StartedReload();
-        for (int i = 0; i < RS::kMaxPrefixShrinkDefers; ++i) {
-            (void)s.OnLoadFinished(Step::DeferPrefixShrink, false);
-            (void)s.OnTimer(false);
-        }
-        ASSERT_TRUE(s.AcceptPrefixShrink());
-        (void)s.OnLoadFinished(end, false);
-        (void)s.OnFileChanged();
-        ASSERT_TRUE(s.OnTimer(false).start_reload);
-        EXPECT_FALSE(s.AcceptPrefixShrink());
-    }
-}
-
 // テキスト選択のドラッグ中は差し替えず、終わるまで短い間隔で待つ。
 TEST(ReloadScheduler, WaitsWhileSelecting)
 {
@@ -561,7 +527,7 @@ TEST(ReloadScheduler, DocumentReplacedStopsWaiting)
 TEST(ReloadScheduler, TimerAndLoadFollowStateUnderRandomEvents)
 {
     static constexpr Step kOtherResults[] = { Step::Fail, Step::ReplaceWithResult };
-    static constexpr Step kReloadResults[] = { Step::Fail, Step::Retry, Step::RetryGrowing, Step::RetryLocked, Step::ReloadUnchanged, Step::DeferPrefixShrink, Step::ApplyReload };
+    static constexpr Step kReloadResults[] = { Step::Fail, Step::Retry, Step::RetryGrowing, Step::RetryLocked, Step::ReloadUnchanged, Step::ApplyReload };
     std::mt19937 rng(12345);
     for (int run = 0; run < 200; ++run) {
         ReloadScheduler s;

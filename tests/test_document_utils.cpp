@@ -982,16 +982,6 @@ TEST(FindFirstDifference, ReturnsFirstDifferingByte)
     }
 }
 
-// 上限後は prefix shrink を受け入れ、縮んだ位置へ差し替える。それ以外の判定は変わらない。
-TEST(AnalyzeReloadDiff, AcceptPrefixShrinkReplaces)
-{
-    EXPECT_EQ(AnalyzeReloadDiff("abcdef", "abc", true).op, ReloadOp::Replace);
-    EXPECT_EQ(AnalyzeReloadDiff("abcdef", "abc", true).diff_pos, 3u);
-    EXPECT_EQ(AnalyzeReloadDiff("old content", "", true).op, ReloadOp::Replace);
-    EXPECT_EQ(AnalyzeReloadDiff("abc", "abc", true).op, ReloadOp::NoChange);
-    EXPECT_EQ(AnalyzeReloadDiff("abc", "abcdef", true).op, ReloadOp::Replace);
-}
-
 // diff_pos は UTF-8 byte。NoChange のときのみ npos。
 TEST(AnalyzeReloadDiff, ClassifiesEdit)
 {
@@ -1008,16 +998,16 @@ TEST(AnalyzeReloadDiff, ClassifiesEdit)
         { "abc", "abcdef", ReloadOp::Replace, 3 },
         { "", "new content", ReloadOp::Replace, 0 },
         { "あいう", "あいうえお", ReloadOp::Replace, 9 },
-        // truncate→rewrite の前半の可能性があるため defer
-        { "abcdef", "abc", ReloadOp::DeferPrefixShrink, 3 },
-        { "old content", "", ReloadOp::DeferPrefixShrink, 0 },
+        // 末尾を削った保存も、縮んだ位置へ差し替える
+        { "abcdef", "abc", ReloadOp::Replace, 3 },
+        { "old content", "", ReloadOp::Replace, 0 },
         { "abcdef", "abcXef", ReloadOp::Replace, 3 },
         { "abc", "Xbc", ReloadOp::Replace, 0 },
         { "abcdef", "abcYYYz", ReloadOp::Replace, 3 },
     };
     for (const auto& c : kCases) {
         SCOPED_TRACE(::testing::PrintToString(c.old_text) + " -> " + ::testing::PrintToString(c.new_text));
-        const auto d = AnalyzeReloadDiff(c.old_text, c.new_text, false);
+        const auto d = AnalyzeReloadDiff(c.old_text, c.new_text);
         EXPECT_EQ(d.op, c.op);
         EXPECT_EQ(d.diff_pos, c.diff_pos);
     }

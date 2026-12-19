@@ -805,7 +805,7 @@ void App::BeginAsyncLoad(std::wstring path, bool show_animation)
     if (show_animation) {
         ScheduleLoadingAnimation();
     }
-    ReloadBase reload_base = ReloadBaseFor(state_.document.doc, path, reload_.AcceptPrefixShrink(), reload_.AcceptGrowing());
+    ReloadBase reload_base = ReloadBaseFor(state_.document.doc, path, reload_.AcceptGrowing());
     load_started_ = std::chrono::steady_clock::now();
     // 進行中の読み込み (preload を含む) は置き換える。
     load_coordinator_.Start(std::move(path), theme_service_.GetTheme(), MdContentWidth(state_), std::move(reload_base));
@@ -914,7 +914,6 @@ void App::OnParseComplete()
     case ParseCompleteStep::IgnoreStale:
     case ParseCompleteStep::RetryLocked:
     case ParseCompleteStep::ReloadUnchanged:
-    case ParseCompleteStep::DeferPrefixShrink:
         break;
     case ParseCompleteStep::Fail:
         MENDO_TRACE("OnParseComplete: load failed");

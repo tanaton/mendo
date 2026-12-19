@@ -231,31 +231,27 @@ TEST_F(AsyncLoadCoordinatorTest, LoadWithoutBaseOpensEvenWhileGrowing)
 }
 
 // 表示中のファイルを開き直すと (ReloadBaseFor)、worker の差分判定を UI がそのまま使う。
-// prefix shrink は defer し、上限後の読み直しでは縮んだ内容に差し替える。
+// 末尾を削っただけの内容も、縮んだ内容に差し替える。
 TEST_F(AsyncLoadCoordinatorTest, ReopeningShownFileIsJudgedOnWorker)
 {
     const auto tmp = WriteTempFile(L"aload_reopen", "# Title\n");
     const Document current = Document::FromMarkdown(std::string("# Title\n\nbody\n"), tmp.native());
-    for (const bool accept : { false, true }) {
-        SCOPED_TRACE(accept ? "accept" : "defer");
+    {
         AsyncLoadCoordinator c{ scheduler_ };
-        c.Start(tmp.native(), GetLightTheme(), 0.0f, ReloadBaseFor(current, tmp.native(), accept, false));
+        c.Start(tmp.native(), GetLightTheme(), 0.0f, ReloadBaseFor(current, tmp.native(), false));
         const auto outcome = WaitForOutcome(scheduler_, c);
-        ASSERT_EQ(PlanParseComplete(outcome, current), accept ? ParseCompleteStep::ApplyReload : ParseCompleteStep::DeferPrefixShrink);
+        ASSERT_EQ(PlanParseComplete(outcome, current), ParseCompleteStep::ApplyReload);
         const auto& decision = (*outcome)->reload->decision;
-        EXPECT_EQ(decision.op, accept ? ReloadOp::Replace : ReloadOp::DeferPrefixShrink);
+        EXPECT_EQ(decision.op, ReloadOp::Replace);
         EXPECT_EQ(decision.diff_pos, 8u);
-        EXPECT_EQ((*outcome)->doc.IsEmpty(), !accept);
-        if (accept) {
-            EXPECT_EQ((*outcome)->doc.GetNodes().size(), 1u);
-            EXPECT_EQ((*outcome)->reload->ends.head, 1u);
-            EXPECT_EQ((*outcome)->reload->ends.old_count, 2u);
-        }
+        EXPECT_EQ((*outcome)->doc.GetNodes().size(), 1u);
+        EXPECT_EQ((*outcome)->reload->ends.head, 1u);
+        EXPECT_EQ((*outcome)->reload->ends.old_count, 2u);
     }
     // 別のファイルはリロードとして扱わない。
     const auto other = WriteTempFile(L"aload_reopen_other", "# Title\n");
     AsyncLoadCoordinator c{ scheduler_ };
-    c.Start(other.native(), GetLightTheme(), 0.0f, ReloadBaseFor(current, other.native(), false, false));
+    c.Start(other.native(), GetLightTheme(), 0.0f, ReloadBaseFor(current, other.native(), false));
     EXPECT_EQ(PlanParseComplete(WaitForOutcome(scheduler_, c), current), ParseCompleteStep::ReplaceWithResult);
 }
 

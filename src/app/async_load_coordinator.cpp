@@ -22,17 +22,10 @@ size_t FindFirstDifference(std::string_view old_text, std::string_view new_text)
     return pos;
 }
 
-ReloadDecision AnalyzeReloadDiff(std::string_view old_text, std::string_view new_text, bool accept_prefix_shrink) noexcept
+ReloadDecision AnalyzeReloadDiff(std::string_view old_text, std::string_view new_text) noexcept
 {
     const size_t diff_pos = FindFirstDifference(old_text, new_text);
-    if (diff_pos == std::string_view::npos) {
-        return { ReloadOp::NoChange, std::string_view::npos };
-    }
-    // 新しい方が古い方の prefix (エディタの truncate→rewrite の途中)。
-    if (diff_pos == new_text.size() && !accept_prefix_shrink) {
-        return { ReloadOp::DeferPrefixShrink, diff_pos };
-    }
-    return { ReloadOp::Replace, diff_pos };
+    return { diff_pos == std::string_view::npos ? ReloadOp::NoChange : ReloadOp::Replace, diff_pos };
 }
 
 namespace {
@@ -166,7 +159,7 @@ void AsyncLoadCoordinator::RunWorker(const std::wstring& path, const Theme& them
             publish_retry(ReloadOp::StillGrowing);
             return;
         }
-        reload.emplace(ReloadCheck{ AnalyzeReloadDiff(reload_base.data->raw, file->text, reload_base.accept_prefix_shrink), reload_base.data });
+        reload.emplace(ReloadCheck{ AnalyzeReloadDiff(reload_base.data->raw, file->text), reload_base.data });
         // 以降のパース中に UI が文書を差し替えても旧文書を延命しない。
         reload_base.data.reset();
         if (reload->decision.op != ReloadOp::Replace) {
@@ -385,11 +378,6 @@ ReloadCommand ReloadScheduler::OnLoadFinished(ParseCompleteStep step, bool selec
         cmd.notify_locked = attempts.locked_retries == kLockedRetriesBeforeNotice;
         return cmd;
     }
-    case ParseCompleteStep::DeferPrefixShrink:
-        // 正確な差分を取り直す。上限に達したら、次の読み直しで worker が縮んだ内容を受け入れる (AcceptPrefixShrink)。
-        ++attempts.prefix_shrink_defers;
-        attempts.locked_retries = 0;
-        return Enter(Waiting{ Wait::Retry, attempts });
     case ParseCompleteStep::ApplyReload: {
         // 読み始めた後にテキスト選択のドラッグが始まった。読み直しはドラッグの後に回す。待つ間 (OnTimer) と同じく回数は
         // 持ち越すので、書き続けられているファイルは追ったまま読み直す。

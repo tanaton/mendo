@@ -306,8 +306,7 @@ private:
     // スピナーは読み込みが長引いたときだけ出し、出ている間はタイマーごとに回す。
     // LOADING_ANIM のタイマーは Delayed (出すまでの遅延) と Spinning (コマ送り) の間だけ掛かっている。
     std::variant<SpinnerOff, SpinnerDelayed, SpinnerSpinning> spinner_;
-    // 表示中のファイルの読み直しの状態機械。末尾を削っただけの保存は何度読み直しても prefix shrink に
-    // なるので、延期の回数の上限 (ReloadScheduler::kMaxPrefixShrinkDefers = 10) もこの中で数える
+    // 表示中のファイルの読み直しの状態機械。読み込みを始める・取り消す・結果を取り出すたびに知らせる
     ReloadScheduler    reload_;
 
     // 全状態集約
@@ -337,7 +336,7 @@ private:
 | `reducer.h / .cpp` | `Reduce(state, action, layout, resource)`（in-place 更新、副作用リストを返す。計測は `NodeLayoutAccess` で App に頼む）と、アクションごとの処理 `On(ReduceContext&, const XxxAction&)`（`std::visit` で振り分ける）。`On` と補助関数は無名名前空間に置き、キャプチャの取得・解放は `Reduce` が前後の状態（`CaptureRequired`）を比べて積む |
 | `side_effect.h` | `SideEffect`（`effect::*` の variant）と `SideEffectList`。実行は `App::Execute` |
 | `resource_manager.h` / `.cpp` | 画像・Mermaid 図の要求と取り込み、画面外の画像・図・レイアウトを捨てる整理（`ScheduleResourceManage`）、本文中の画像のフォルダの監視と、App に頼むことの抽象インターフェース `ResourceManagerHost` |
-| `async_load_coordinator.h / .cpp` | `AsyncLoadCoordinator`（読み込みとパースを worker で行い結果を受け渡す）、`PlanParseComplete`（非同期ロード完了時の分岐判定。リロードの判定（変わらない `ReloadUnchanged`・保存途中 `DeferPrefixShrink`・伸び続けている `RetryGrowing`・差し替え `ApplyReload`）まで決める純粋関数）、`ReloadScheduler`（表示中のファイルの読み直しの状態機械） |
+| `async_load_coordinator.h / .cpp` | `AsyncLoadCoordinator`（読み込みとパースを worker で行い結果を受け渡す）、`PlanParseComplete`（非同期ロード完了時の分岐判定。リロードの判定（変わらない `ReloadUnchanged`・伸び続けている `RetryGrowing`・差し替え `ApplyReload`）まで決める純粋関数）、`ReloadScheduler`（表示中のファイルの読み直しの状態機械） |
 | `startup_plan.h / .cpp` | `DecideStartupPlan`（起動引数・前回ファイル・カレントディレクトリから初期表示を決める） |
 | `theme_service.h / .cpp` | `ThemeService`（今のテーマの管理、3.9.2） |
 
@@ -1544,14 +1543,14 @@ public:
 
 `MsgWaitForMultipleObjects` で `EventHandle`（本文中の画像のフォルダの監視 `ImageFolderWatcher` のイベントと一緒に `App::GetFileWatchEvents` が集める）を監視し、変化時は `App::OnFileWatchEvent` が `FileWatcher::CheckForChanges` と `ResourceManager::OnImageFolderEvent` を直接呼ぶ（Reducer は通さない）。変更を検出したコールバックは `ReloadScheduler::OnFileChanged` に知らせ、`FILE_RELOAD` タイマー（`FILE_RELOAD_DEBOUNCE_MS`）の満了でリロードする。続けて保存されてもタイマーは延ばさず、最初の通知から数える。
 
-読み直しの進み方は `ReloadScheduler`（`async_load_coordinator.h`）の状態（`Idle` / `Waiting` / `Reloading` / `LoadingOther`）で表し、変更の通知・`FILE_RELOAD` タイマー・読み込みの開始と結果ごとに、App が行うこと（`ReloadCommand`。タイマーの掛け直し・読み直しの開始・結果の適用など）を返す。読み直しの間に届いた変更は `Reloading::changed` に溜め、読み終えたら最初の通知として待ち直す。別ファイルのロード中に届いた変更と、別ファイルを開き始めて取り消した読み直しは `LoadingOther::changed` に残し、そのロードが文書を差し替えずに終わったとき（取り消し・失敗）に読み直させる。書き込みの途中（読み終えた後もファイルが伸びている `StillGrowing`、truncate→rewrite の前半の `DeferPrefixShrink`）を読んだら `FILE_RELOAD_RETRY_MS` で読み直す（prefix shrink の defer は `kMaxPrefixShrinkDefers` = 10 回まで）。共有を許さずに開かれていて読めない（`Locked`）間も読み直し、`kLockedRetriesBeforeNotice` = 50 回（約 3 秒）続いたら一度知らせ、以後は `FILE_RELOAD_LOCKED_RETRY_MS` の間隔にする。
+読み直しの進み方は `ReloadScheduler`（`async_load_coordinator.h`）の状態（`Idle` / `Waiting` / `Reloading` / `LoadingOther`）で表し、変更の通知・`FILE_RELOAD` タイマー・読み込みの開始と結果ごとに、App が行うこと（`ReloadCommand`。タイマーの掛け直し・読み直しの開始・結果の適用など）を返す。読み直しの間に届いた変更は `Reloading::changed` に溜め、読み終えたら最初の通知として待ち直す。別ファイルのロード中に届いた変更と、別ファイルを開き始めて取り消した読み直しは `LoadingOther::changed` に残し、そのロードが文書を差し替えずに終わったとき（取り消し・失敗）に読み直させる。書き込みの途中（読み終えた後もファイルが伸びている `StillGrowing`）を読んだら `FILE_RELOAD_RETRY_MS` で読み直す。末尾を削っただけの保存（新しい内容が古い内容の先頭部分）は、縮んだ内容にすぐ差し替える（truncate→rewrite の途中を読んでも、読み終えた後に伸びていれば `StillGrowing` で読み直す）。共有を許さずに開かれていて読めない（`Locked`）間も読み直し、`kLockedRetriesBeforeNotice` = 50 回（約 3 秒）続いたら一度知らせ、以後は `FILE_RELOAD_LOCKED_RETRY_MS` の間隔にする。
 
 `StillGrowing` が `kGrowingRetriesBeforeFollow` = 3 回続いたら書き続けられている（ログの追記など）とみなし、揃うのを待たずに読めたところまでで差し替える（`ReloadBase::accept_growing`。待ち続けると表示が更新されないまま読み直しを続ける）。追っている間は、読んでいる間に書き込みが来ていれば、前の読み直しにかかった時間（`App::OnParseComplete` が読み始めからの時間を渡す）の `kGrowingIntervalPerReadTime` = 9 倍だけ空けて（下限 `FILE_RELOAD_GROWING_MS`）次を読む。読み直しのたびに全体を読んでパースし直すので、大きなログを追い続けても読み直しを全体の 1 割ほどに抑える。来ていなければ窓（`Wait::WriteGap`）の間だけ次の書き込みを待ち、来れば追い続け、来なければ書き終えたとみなして普段の読み直しに戻る。窓は、書き込みが続くのを一度確かめるまでは `FILE_RELOAD_GAP_FIRST_MS` と短くして書き終えたファイルを早く戻し、確かめた後は `FILE_RELOAD_GAP_MS` にする。開いたまま追記し続ける書き手は、閉じるまで変更の通知が来ないので追わない（大きさを定期的に問い合わせる形は採らなかった）。
 
 | 定数 | 値 | 用途 |
 |:-----|:---|:-----|
 | `FILE_RELOAD_DEBOUNCE_MS` | 200ms | ファイル変更通知のデバウンス（文書と本文中の画像） |
-| `FILE_RELOAD_RETRY_MS` | 50ms | truncate→rewrite 検出後の短縮リトライ |
+| `FILE_RELOAD_RETRY_MS` | 50ms | 書き込みの途中を読んだときと、テキスト選択のドラッグ中の読み直し間隔 |
 | `FILE_RELOAD_LOCKED_RETRY_MS` | 1000ms | 共有なしで開かれたまま長引いているファイルの読み直し間隔 |
 | `FILE_RELOAD_GROWING_MS` | 1000ms | 書き続けられているファイルを読めたところまでで差し替える間隔の下限 |
 | `FILE_RELOAD_GAP_FIRST_MS` | 50ms | 追っているファイルの書き込みが途切れたとき、次を待つ最初の窓 |
@@ -1576,12 +1575,11 @@ ReadDirectoryChangesW の通知バッファは 64KB（ネットワーク越し�
 // 原文はパース前の差分判定に、ノードはパース後に変わらなかったノードを数えるのに使う。空ならリロードとして扱わない。
 struct ReloadBase {
     std::shared_ptr<const DocumentData> data;   // Document::ShareData
-    bool accept_prefix_shrink = false;          // prefix shrink も defer せずにパースする (defer の上限後)
     bool accept_growing = false;                // 読み終えた後に伸びていても読めたところまでで差し替える (書き続けられているファイル)
 };
 
 // 同一ファイルのリロードで、worker がパース前に差分判定まで済ませた結果。
-// NoChange / DeferPrefixShrink / StillGrowing / Locked はパースせずに返す (doc は空)。ただし StillGrowing はパースの間に伸びたときも付ける。
+// NoChange / StillGrowing / Locked はパースせずに返す (doc は空)。ただし StillGrowing はパースの間に伸びたときも付ける。
 struct ReloadCheck {
     ReloadDecision decision{ ReloadOp::NoChange, std::string_view::npos };
     // 判定に使った旧文書。UI 側の文書がこれと同一のときだけ decision と ends を信用できる。
@@ -3595,7 +3593,7 @@ enum class Id : UINT_PTR {
 inline constexpr UINT FRAME_INTERVAL_MS         = 16;   // ~60fps アニメーション用
 inline constexpr UINT LOADING_SPINNER_DELAY_MS  = 150;  // 読み込みがこれより長引いたらスピナーを出す
 inline constexpr UINT FILE_RELOAD_DEBOUNCE_MS   = 200;  // ファイル変更通知のデバウンス (文書と本文中の画像)
-inline constexpr UINT FILE_RELOAD_RETRY_MS      = 50;   // truncate→rewrite 検出後の短縮リトライ
+inline constexpr UINT FILE_RELOAD_RETRY_MS      = 50;   // 書き込みの途中を読んだときと、テキスト選択のドラッグ中の読み直し間隔
 inline constexpr UINT FILE_RELOAD_LOCKED_RETRY_MS = 1000; // 共有なしで開かれたまま長引いているファイルの読み直し間隔
 inline constexpr UINT FILE_RELOAD_GROWING_MS    = 1000; // 書き続けられているファイルを読めたところまでで差し替える間隔の下限
 inline constexpr UINT FILE_RELOAD_GAP_FIRST_MS  = 50;   // 追っているファイルの書き込みが途切れたとき、次を待つ最初の窓
@@ -3660,7 +3658,7 @@ src/
 ├── main.cpp                       # エントリポイント (wWinMain)
 ├── pch.h                          # プリコンパイル済みヘッダ
 ├── app/                           # アプリケーション層
-│   ├── async_load_coordinator.h / .cpp # LoadFile・非同期ロード調停 (stop_token・起動時の先行読み込み)・AsyncLoadResult・リロード判定 (AnalyzeReloadDiff / prefix shrink の判定)・完了時の分岐 (PlanParseComplete)・ReloadScheduler
+│   ├── async_load_coordinator.h / .cpp # LoadFile・非同期ロード調停 (stop_token・起動時の先行読み込み)・AsyncLoadResult・リロード判定 (AnalyzeReloadDiff)・完了時の分岐 (PlanParseComplete)・ReloadScheduler
 │   ├── app.h / app.cpp            # App 統括（Init / Dispatch / 副作用の実行 Execute / OnPaint / レイアウト / テーマ適用 / コンテキストメニュー・設定ダイアログ / ファイル読み込み / マウス入力 / インライン数式の描画の依頼）+ SystemCursors
 │   ├── clipboard_manager.h / .cpp # ClipboardManager (コピー/PNG 保存/SVG コピー)
 │   ├── app_state.h                # AppState (全状態集約) + reducer と App が導出するペイン/ブロック情報 (ComputePaneLayout 等) + ResolveGestureOverlay

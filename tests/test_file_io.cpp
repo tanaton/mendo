@@ -177,7 +177,7 @@ TEST_F(FileIoTest, IsFileLargerThanBeyondTolerance)
         { 1017, true },
         // partial-read race の中核ケース: 読んだ後にファイルが倍に伸びている
         { 2000, true },
-        // 削除直後の truncate 状態は partial-write race ではない (別パスの DeferPrefixShrink が処理する)
+        // 縮んだファイルは partial-write race ではない (末尾を削った保存は、差分の判定がそのまま差し替える)
         { 500, false },
     };
     for (const auto& c : kCases) {
