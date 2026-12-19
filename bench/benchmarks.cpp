@@ -319,12 +319,12 @@ void BM_ParseRealCode(benchmark::State& state)
 }
 BENCHMARK(BM_ParseRealCode)->UseManualTime()->Unit(benchmark::kMillisecond);
 
-// 語を飛ばせない言語の入力。パースと字句解析の両方のベンチで使う。
+// 構造で色が決まり、専用の lexer で読む言語の入力。パースと字句解析の両方のベンチで使う。
 constexpr std::string_view kHtmlSnippet = "<div class=\"note\" id='a1'><p>text &amp; more <b>bold</b></p><img src=\"x.png\" alt=\"y\"/></div>\n";
 constexpr std::string_view kYamlSnippet = "key: value\nlist: [a, b, {c: d}]\nitems:\n  - name: one\n    count: 12\n  - &ref {x: 1, y: \"s\"}\n";
 constexpr std::string_view kElispSnippet = "(defun my-cmd (arg)\n  \"Doc.\"\n  (interactive \"p\")\n  (let ((x 'sym) (y #'fn)) (message \"%d\" (+ arg 1))))\n";
 
-// 語を飛ばしにくいコード。空白の無い 1 行、コメントや文字列が始まりうる文字が密な場合、語を飛ばせない言語。
+// 字句解析の重いコード。空白の無い 1 行、コメントや文字列が始まりうる文字が密な場合、専用の lexer で読む言語。
 void BM_ParseCodeBlock(benchmark::State& state, std::string_view language, std::string_view unit)
 {
     RunParse(state, RepeatedCodeBlock(language, unit));
