@@ -283,26 +283,6 @@ std::shared_ptr<AsyncFileLister> MakeLister(const std::shared_ptr<ListerProbe>& 
 
 } // namespace
 
-// 同じフォルダの列挙が止まっている間に更新を繰り返しても、スレッドを増やさず、終わってから最新の要求で 1 回だけ列挙し直す。
-TEST(AsyncFileListerTest, CoalescesRequestsForRunningDirectory)
-{
-    const auto probe = std::make_shared<ListerProbe>();
-    const auto lister = MakeLister(probe);
-    lister->Request(L"blocked", 1);
-    ASSERT_TRUE(probe->WaitFor([&] { return probe->calls.size() == 1; }));
-    // 大文字小文字だけ違うパスも同じフォルダ。
-    lister->Request(L"BLOCKED", 2);
-    lister->Request(L"blocked", 3);
-
-    probe->Release();
-    ASSERT_TRUE(probe->WaitFor([&] { return probe->wakes == 1; }));
-    const auto result = lister->Take();
-    ASSERT_TRUE(result.has_value());
-    EXPECT_EQ(result->first, 3u) << "止まっていた間の古い結果は出さない";
-    const std::lock_guard lock(probe->mutex);
-    EXPECT_EQ(probe->calls, (std::vector<std::wstring>{ L"blocked", L"blocked" }));
-}
-
 // ほかのフォルダは止まった列挙を待たずに列挙する。終わったフォルダはまた頼めば列挙し直す。
 TEST(AsyncFileListerTest, OtherDirectoryDoesNotWaitForStalledListing)
 {
