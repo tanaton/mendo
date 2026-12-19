@@ -973,7 +973,7 @@ md4c の `MD_FLAG_FOOTNOTES`（v0.6.0 で `MD_DIALECT_GITHUB` に追加）を有
 | コードブロックの背景 | `NodeBoxPadTop` / `NodeBoxPadBottom` は継ぎ目ではみ出さず、`GenCodeBlockBg` は継ぎ目の側の角を丸めない |
 | コピーボタン | 先頭のノードにだけ置き、`ClipboardManager::CopyCodeBlock` が並び全体をコピーする |
 | 横スクロール | `GetBlockHScrollGeometry` が並びの先頭を `scroll_key` として返し、幅は並びのうち計測済みの部分の最大にする |
-| 構文の色分け | パーサが並びを前から字句解析し（`AnnotateCodeChunkLeads`）、続きのノードの先頭を占める前からのトークンの長さと種類を `Node::code_lead_length` / `code_lead_type` に、継ぎ目での字句解析の状態（YAML のブロックスカラーや diff のハンクの中かどうか等）を `code_lex_state` に残す。`TokenizeCodeNode` はそのトークンを先頭に置き、その後ろからその状態でトークン化する（ブロックコメントや文字列が何ノードにまたがっても色が崩れない）。8 ノードずつの窓でつないだテキストの全トークンを作り、窓の端に届いたトークンは、その頭かその前の状態の分かる位置（行の頭など）から次の窓で解析し直す。1 つのトークンが窓を越えて進まないときは窓を倍に広げる。継ぎ目がすべて行の頭で、行をまたぐトークンを始めうる並びがどのノードにも無ければ（`MayHaveMultilineToken`）解析を省く。長い 1 行を途中で区切った継ぎ目は行の途中の状態を持たず、続きのノードを行の頭として読む |
+| 構文の色分け | 前のノードを読まずに、ノードごとにコードの先頭と同じ状態から字句解析する（`Tokenize(node.GetText(), node.code_language)`）。巨大なコードは稀なので、継ぎ目をまたぐブロックコメント・複数行の文字列・ヒアドキュメント・YAML のブロックスカラー・HTML の `<script>` の中身などの色が継ぎ目の後ろで崩れるのは受け入れる（HTML のコピーも同じ）。長い 1 行を途中で区切った継ぎ目でも、続きのノードを行の頭として読む |
 | 検索 | 改行を挟まない継ぎ目をまたぐマッチは前のノードに置き、続きのノードへはみ出す長さを `SearchMatch::next_length_w` に持つ。ハイライトは両方のノードに描く |
 | 語の選択 | `FindNodeWordBoundaries` が、改行を挟まない継ぎ目で切れた語を並びの続く限り隣のノードへ伸ばす |
 | コピー | `ExtractSelectedText` は継ぎ目に元の改行だけを戻し、`ExtractSelectedTextAsHtml` は並びを 1 つの `<p>` / `<pre>` にまとめる |
@@ -2945,13 +2945,6 @@ classDiagram
         <<union>>
         +NodeTableData* table
         +int32_t list_number
-        +CodeLead code_lead
-    }
-
-    class CodeLead {
-        +uint32_t length
-        +uint32_t type (8 bit の SyntaxTokenType)
-        +uint32_t state (残りの bit の SyntaxLexState)
     }
 
     class NodeTableData {
@@ -2974,12 +2967,11 @@ classDiagram
     Node "1" --> "*" TextRun
     Node "1" *-- "1" Payload
     Payload --> "0..1" NodeTableData : Table
-    Payload *-- CodeLead : 区切ったコードの続き
 ```
 
 画像はノードのテキスト（表はセル）の中の `kImage` の run（範囲は alt）で、ノードが持つのは Markdown に書かれた `src` だけである（`Node::image_src(run)` / `image_srcs()`。src はリンク URL の配列の後ろに続けて置き、run の `image_slot` で引く。1 ノード `kMaxImageSlots` = 255 個まで）。読み込んだ画像の幅・高さはパース結果ではないので `Node` には置かず、`InlineImageTable` が持つ（3.26）。
 
-`Node` は自分では何も所有しない trivially copyable なビューで、`static_assert(sizeof(Node) == 64)` と `static_assert(std::is_trivially_copyable_v<Node>)` で退行を検出する。ノード種別ごとのデータは 8B の union `payload_` に 1 つだけ置き、どれを読むかは `type` で決まる（`list_number` は `flags_` の `kListOrdered`、`code_lead` は `kHasCodeLead` で判定する）。Table は `Document` が `unique_ptr` で所有する `NodeTableData` を指し、区切ったコードブロックの続きは前のノードから続くトークンの長さと種類、その後ろから字句解析を始める状態（`code_lead`）を持つ。Alert のラベル長は payload に持たず、`kHasAlertLabel` が立っていれば `AlertType` から `AlertLabelLength` で求める（3.6.4）。`heading_level` / `code_language` / `flags_` / `image_src_count_` は末尾の 1 バイト領域に置く。`heading_level` と `code_language` は不変条件を持たない素のフィールドで、設定するのは見出し (`heading_level`) と CodeBlock・Diagram (`code_language`) だけなので、ほかのノードでは既定値の 0 / `SyntaxLanguage::None` のまま。`flags_` は `kListOrdered`・`kTaskChecked`・`kHasChildBlocks`（loose list の LI が中身を子ブロックに持つ）・`kHasAlertLabel` と、長いテキストを区切ったノードの並びを表す `kContinuesPrev`・`kContinuesNext`・`kNewlineBeforeChunk`（3.6.6）、`code_lead` を持つかの `kHasCodeLead` を持つ。
+`Node` は自分では何も所有しない trivially copyable なビューで、`static_assert(sizeof(Node) == 64)` と `static_assert(std::is_trivially_copyable_v<Node>)` で退行を検出する。ノード種別ごとのデータは 8B の union `payload_` に 1 つだけ置き、どれを読むかは `type` で決まる（`list_number` は `flags_` の `kListOrdered` で判定する）。Table は `Document` が `unique_ptr` で所有する `NodeTableData` を指す。Alert のラベル長は payload に持たず、`kHasAlertLabel` が立っていれば `AlertType` から `AlertLabelLength` で求める（3.6.4）。`heading_level` / `code_language` / `flags_` / `image_src_count_` は末尾の 1 バイト領域に置く。`heading_level` と `code_language` は不変条件を持たない素のフィールドで、設定するのは見出し (`heading_level`) と CodeBlock・Diagram (`code_language`) だけなので、ほかのノードでは既定値の 0 / `SyntaxLanguage::None` のまま。`flags_` は `kListOrdered`・`kTaskChecked`・`kHasChildBlocks`（loose list の LI が中身を子ブロックに持つ）・`kHasAlertLabel` と、長いテキストを区切ったノードの並びを表す `kContinuesPrev`・`kContinuesNext`・`kNewlineBeforeChunk`（3.6.6）を持つ。
 
 > **Why**: ノード配列（`ReservedArray`。予約したアドレス空間をコミットして写さずに伸ばす）を予約し直すときの写しを memcpy で済ませるため、ノードには所有するメンバを置かない。`TextArena` のチャンク化と合わせて、100MB の文書でパース後のコミットが 162MB → 82MB に減った。
 
@@ -3003,18 +2995,13 @@ uint32_t alert_label_length() const noexcept;    // AlertLabelLength(alert_type)
 bool continues_prev() const noexcept;            // 区切ったテキストの続き (前のノードと同じブロック)
 bool continues_next() const noexcept;            // 次のノードが続き
 bool newline_before_chunk() const noexcept;      // 前のノードとの間の改行を、区切るときに取り除いた
-uint32_t code_lead_length() const noexcept;      // 区切ったコードの続きで、前から続くトークンが先頭から占める長さ (無ければ 0)
-SyntaxTokenType code_lead_type() const noexcept; // その種類 (kHasCodeLead が立っていなければ Plain)
-SyntaxLexState code_lex_state() const noexcept;  // 続くトークンの後ろから字句解析を始めるときの状態 (CSS・HTML・YAML など)
-// payload に書いて kHasCodeLead を立てる。Plain なら長さを 0 にし、長さも状態も 0 なら立てない
-void set_code_lead(uint32_t length, SyntaxTokenType type, SyntaxLexState state) noexcept;
 void set_list_number(int32_t number) noexcept;   // payload に書いて kListOrdered を立てる
 // 先頭 link_count 個がリンク URL、残りが画像の src (image_slot の順)
 void SetLinkUrlsAndImageSrcs(std::span<const std::string_view> urls, size_t link_count) noexcept;
 void set_has_alert_label() noexcept;             // kHasAlertLabel を立てる。alert_type を先に決める
 ```
 
-リロードで中身が同じノードの計測結果を引き継ぐときの照合（`FindUnchangedEnds`、`document_utils.h`。比較本体は `document_utils.cpp` 内部の `NodeContentEquals`）は、ノードが指す先の内容（テキスト・`runs`・URL・画像の `src`・表）と `flags_`、区切ったコードの続きの先頭のトークン（`code_lead_*`）と字句解析を始める状態（`code_lex_state`）を比べる。表は `NodeTableData` の既定の `operator==` で比べる。
+リロードで中身が同じノードの計測結果を引き継ぐときの照合（`FindUnchangedEnds`、`document_utils.h`。比較本体は `document_utils.cpp` 内部の `NodeContentEquals`）は、ノードが指す先の内容（テキスト・`runs`・URL・画像の `src`・表）と `flags_` を比べる。区切ったコードの続きのノードは自分のテキストだけで色分けするので、前のノードが変わっても中身が同じなら変わらなかったノードに数える。表は `NodeTableData` の既定の `operator==` で比べる。
 
 ### 4.2 LayoutCache
 

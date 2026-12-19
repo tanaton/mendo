@@ -187,12 +187,6 @@ struct Node {
     union Payload {
         NodeTableData* table = nullptr; // Table
         int32_t list_number;            // 順序付きの ListItem / TaskListItem (0 始まりも可)
-        // type は SyntaxTokenType、state は SyntaxLexState。合わせて 4 バイトにして payload を 8 バイトに保つ。
-        struct CodeLead {
-            uint32_t length;
-            uint32_t type : 8;
-            uint32_t state : kSyntaxLexStateBits;
-        } code_lead; // 区切ったコードブロックの続き
     } payload_;
 
     // --- 4 バイトアライメント ---
@@ -363,35 +357,6 @@ struct Node {
     {
         flags_ |= kContinuesNext;
     }
-    // 区切ったコードブロックの続きで、前のノードから続くトークンが先頭から占める長さ (ノード全体のこともある) と種類。
-    // ブロックコメントや文字列はノードをいくつもまたぎうるので、パーサが並びを前から字句解析して決める (AnnotateCodeChunkLeads)。
-    constexpr uint32_t code_lead_length() const noexcept
-    {
-        return (flags_ & kHasCodeLead) != 0 ? payload_.code_lead.length : 0u;
-    }
-    constexpr SyntaxTokenType code_lead_type() const noexcept
-    {
-        return (flags_ & kHasCodeLead) != 0 ? static_cast<SyntaxTokenType>(payload_.code_lead.type) : SyntaxTokenType::Plain;
-    }
-    // 続くトークンの後ろから字句解析を始めるときの状態。行や入れ子の状態を持つ言語 (CSS・HTML・YAML など) だけが使う。
-    constexpr SyntaxLexState code_lex_state() const noexcept
-    {
-        return (flags_ & kHasCodeLead) != 0 ? SyntaxLexState{ payload_.code_lead.state } : 0u;
-    }
-    constexpr void set_code_lead(uint32_t length, SyntaxTokenType token_type, SyntaxLexState state) noexcept
-    {
-        assert(state < (SyntaxLexState{ 1 } << kSyntaxLexStateBits));
-        if (token_type == SyntaxTokenType::Plain) {
-            length = 0;
-        }
-        if (length == 0 && state == 0) {
-            return;
-        }
-        payload_.code_lead.length = length;
-        payload_.code_lead.type = std::to_underlying(length != 0 ? token_type : SyntaxTokenType::Plain);
-        payload_.code_lead.state = state;
-        flags_ |= kHasCodeLead;
-    }
 
     std::span<const std::string_view> view_link_urls() const noexcept
     {
@@ -423,7 +388,6 @@ private:
     static constexpr uint8_t kContinuesPrev = 1u << 4;
     static constexpr uint8_t kContinuesNext = 1u << 5;
     static constexpr uint8_t kNewlineBeforeChunk = 1u << 6;
-    static constexpr uint8_t kHasCodeLead = 1u << 7;
 };
 
 // 超過したら /d1reportSingleClassLayoutNode で並びを確認し、payload か末尾の 1 バイト領域に寄せる。

@@ -181,8 +181,6 @@ struct ParseContext : NodeStorage {
     // 区切らずにブロックが終わったら前のノードに戻す。SOFTBR は代わりの空白を前のノードに足してから待つ。
     uint32_t pending_newlines = 0;
     bool pending_joined = false;
-    // 区切った (色分けする) コードブロックの並びの先頭。パースを終えてから AnnotateCodeChunkLeads に渡す。
-    std::vector<size_t> split_code_runs;
 
     // 現在ノードのテキストと runs のスクラッチを Node に確定してクリアする。BeginNode と EndNode から呼ぶ。
     // スクラッチの capacity は保持して次ノードで再利用する (確保回数削減のため)。
@@ -277,9 +275,6 @@ struct ParseContext : NodeStorage {
         const std::string_view link_url = OpenLinkUrl();
         const NodeType type = current_node->type;
         const SyntaxLanguage language = current_node->code_language;
-        if (type == NodeType::CodeBlock && language != SyntaxLanguage::None && !current_node->continues_prev()) {
-            split_code_runs.push_back(CurrentNodeIndex());
-        }
         current_node->set_continues_next();
         BeginNode(IsListItem(*current_node) ? NodeType::Paragraph : type);
         current_node->code_language = language;
@@ -1271,11 +1266,6 @@ NodeStorage ParseMarkdown(std::string_view markdown_text, std::stop_token stop_t
     }
 
     AppendFootnoteBackrefs(ctx.nodes, ctx.arena, ctx.indices.footnote_def_indices, ctx.footnote_ref_counts);
-
-    for (const size_t first : ctx.split_code_runs) {
-        const size_t last = ChunkRunLast(ctx.nodes, first);
-        AnnotateCodeChunkLeads(std::span{ ctx.nodes }.subspan(first, last - first + 1));
-    }
 
     // コミットを足したときの余り (最大 1/4) を写さずに外す。表・構文トークンなどの配列は効きが小さいので詰めない。
     ctx.nodes.shrink_to_fit();

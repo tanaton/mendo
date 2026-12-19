@@ -423,7 +423,7 @@ inline constexpr CharSet kTokenStartSet{ [](char c) static noexcept {
     return std::ranges::contains(rules, std::pair{ true, c });
 } };
 
-// Cfg の言語でどのトークンも始めない文字。IsIdentChar の表引きと合わせて、BM_TokenizeCodeChunk/head が 46 → 39µs になる。
+// Cfg の言語でどのトークンも始めない文字。IsIdentChar の表引きと合わせて、BM_TokenizeCodeChunk が 46 → 39µs になる。
 template <LexerConfig Cfg>
 inline constexpr CharSet kPlainChars{ [](char c) static noexcept { return !IsIdentChar(c) && c != '.' && !kTokenStartSet<Cfg>.contains(c); } };
 

@@ -540,7 +540,7 @@ std::optional<float> DWriteTextMeasurer::MeasureNode(const Node& node, NodeLayou
     layout->GetMetrics(&metrics);
 
     if (node.type == NodeType::CodeBlock && node.code_language != SyntaxLanguage::None) {
-        entry.set_syntax_tokens(ToWideMergedTokens(text, TokenizeCodeNode(node)));
+        entry.set_syntax_tokens(ToWideMergedTokens(text, Tokenize(text, node.code_language)));
     }
 
     entry.set_text_layout(std::move(layout));

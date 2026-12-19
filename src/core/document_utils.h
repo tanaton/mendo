@@ -139,15 +139,6 @@ std::vector<std::pair<size_t, size_t>> PairChangedDiagrams(std::span<const Node>
 // リロード前の図 (old_index) がリロード後のどのノードかを返す。無ければ -1。
 int MapDiagramAcrossReload(std::span<const Node> old_nodes, std::span<const Node> new_nodes, const UnchangedEnds& ends, size_t old_index);
 
-// コードブロックのトークン。区切ったコードの続きは、前のノードから続くトークン (code_lead_length) を先頭に置き、
-// その後ろからトークン化する (ブロックコメントや複数行の文字列の途中から始まっても色が崩れないように)。
-std::vector<SyntaxToken> TokenizeCodeNode(const Node& node);
-
-// 区切ったコードブロックの並び (先頭から末尾まで) の続きのノードに、前のノードから続くトークンを記録する。
-// 並びをつないだテキストを数ノードずつの窓で字句解析し、窓の端で切れたトークンはその先頭から次の窓で解析し直す。
-// 並び全体のトークンを一度に持たない。
-void AnnotateCodeChunkLeads(std::span<Node> run);
-
 // diff_offset 以下で最も後ろの source_offset を持つノードの先頭 (位置を受け継いだノードより前)。無ければ -1。
 [[nodiscard]] int FindNodeBySourceOffset(std::span<const Node> nodes, size_t diff_offset) noexcept;
 

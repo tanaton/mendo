@@ -286,7 +286,7 @@ void BM_ParseLongLine(benchmark::State& state, std::string_view unit)
 BENCHMARK_CAPTURE(BM_ParseLongLine, ascii, std::string_view{ "QUJDREVGR0hJSktMTU5PUFFSU1RVVldYWVo" })->UseManualTime()->Unit(benchmark::kMillisecond);
 BENCHMARK_CAPTURE(BM_ParseLongLine, cjk, std::string_view{ "あいうえおかきくけこ日本語文章" })->UseManualTime()->Unit(benchmark::kMillisecond);
 
-// 同じ 20 万行の 1 つのコードブロック。区切ったコードの続きのノードに、前から続くトークンを付ける字句解析も通る。
+// 同じ 20 万行の 1 つのコードブロック。コードを行の頭で区切ったノードの並びにする経路を通る。
 void BM_ParseGiantCode(benchmark::State& state)
 {
     RunParse(state, LogLines(200000, "```cpp\n", "```\n"));
@@ -318,12 +318,13 @@ void BM_ParseRealCode(benchmark::State& state)
 }
 BENCHMARK(BM_ParseRealCode)->UseManualTime()->Unit(benchmark::kMillisecond);
 
-// 構造で色が決まり、専用の lexer で読む言語の入力。パースと字句解析の両方のベンチで使う。
+// 構造で色が決まり、専用の lexer で読む言語の入力。字句解析とパースのベンチで使う。
 constexpr std::string_view kHtmlSnippet = "<div class=\"note\" id='a1'><p>text &amp; more <b>bold</b></p><img src=\"x.png\" alt=\"y\"/></div>\n";
 constexpr std::string_view kYamlSnippet = "key: value\nlist: [a, b, {c: d}]\nitems:\n  - name: one\n    count: 12\n  - &ref {x: 1, y: \"s\"}\n";
 constexpr std::string_view kElispSnippet = "(defun my-cmd (arg)\n  \"Doc.\"\n  (interactive \"p\")\n  (let ((x 'sym) (y #'fn)) (message \"%d\" (+ arg 1))))\n";
 
-// 字句解析の重いコード。空白の無い 1 行、コメントや文字列が始まりうる文字が密な場合、専用の lexer で読む言語。
+// 形の違うコードのパース。空白の無い 1 行 (行の途中で区切る) と、短い行の続くコード。パースでは字句解析をせず、
+// 色分けはノードを測るときにノードごとにする。
 void BM_ParseCodeBlock(benchmark::State& state, std::string_view language, std::string_view unit)
 {
     RunParse(state, RepeatedCodeBlock(language, unit));
@@ -335,7 +336,6 @@ BENCHMARK_CAPTURE(BM_ParseCodeBlock, js_calls, "js", "a.b(c,d);")->UseManualTime
 BENCHMARK_CAPTURE(BM_ParseCodeBlock, html, "html", kHtmlSnippet)->UseManualTime()->Unit(benchmark::kMillisecond);
 BENCHMARK_CAPTURE(BM_ParseCodeBlock, yaml, "yaml", kYamlSnippet)->UseManualTime()->Unit(benchmark::kMillisecond);
 BENCHMARK_CAPTURE(BM_ParseCodeBlock, elisp, "elisp", kElispSnippet)->UseManualTime()->Unit(benchmark::kMillisecond);
-// 行の中で完結する言語。行の頭で区切った並びは、続きのノードのための字句解析をしない。
 BENCHMARK_CAPTURE(BM_ParseCodeBlock, ini, "ini", "[section]\nkey = \"value\"\n; comment\ncount = 12\nflag: true\n")->UseManualTime()->Unit(benchmark::kMillisecond);
 
 // 100MB の 50 バイトの行。line は改行を含めた 1 行。
@@ -798,9 +798,9 @@ BENCHMARK_CAPTURE(BM_GiantBlock, table5k_jump, GiantBlock::Table5k, OpenPhase::J
 BENCHMARK_CAPTURE(BM_GiantBlock, table50k_first, GiantBlock::Table50k, OpenPhase::FirstScreen)->Apply(GiantBlockOptions);
 BENCHMARK_CAPTURE(BM_GiantBlock, table50k_jump, GiantBlock::Table50k, OpenPhase::Jump)->Apply(GiantBlockOptions);
 
-// 実際の C++ ソース (syntax.cpp、約 100KB) を 1 つのコードブロックにした文書を doc に作り、先頭のノードか
-// 2 つ目のノード (continuation) を返す。kTextChunkTarget ごとの続きのノードに区切られる。取れなければスキップにする。
-const Node* CodeChunkOrSkip(benchmark::State& state, std::optional<Document>& doc, bool continuation)
+// 実際の C++ ソース (syntax.cpp、約 100KB) を 1 つのコードブロックにした文書を doc に作り、先頭のノードを返す。
+// kTextChunkTarget ごとの続きのノードに区切られる。取れなければスキップにする。
+const Node* CodeChunkOrSkip(benchmark::State& state, std::optional<Document>& doc)
 {
     const auto src = ReadOrSkip(state, "../src/core/syntax.cpp");
     if (state.skipped()) {
@@ -811,9 +811,7 @@ const Node* CodeChunkOrSkip(benchmark::State& state, std::optional<Document>& do
     md += "```\n";
     doc = Document::FromMarkdown(std::move(md), L"bench.md");
     const auto& nodes = doc->GetNodes();
-    const auto it = std::ranges::find_if(nodes, [continuation](const Node& n) {
-        return n.type == NodeType::CodeBlock && n.continues_prev() == continuation;
-    });
+    const auto it = std::ranges::find(nodes, NodeType::CodeBlock, &Node::type);
     if (it == nodes.end()) {
         state.SkipWithError("code chunk not parsed");
         return nullptr;
@@ -822,20 +820,19 @@ const Node* CodeChunkOrSkip(benchmark::State& state, std::optional<Document>& do
 }
 
 // 区切ったコードブロックの 1 ノードのトークナイズ。計測で text_layout を作るたびに走る。
-void BM_TokenizeCodeChunk(benchmark::State& state, bool continuation)
+void BM_TokenizeCodeChunk(benchmark::State& state)
 {
     std::optional<Document> doc;
-    const Node* node = CodeChunkOrSkip(state, doc, continuation);
+    const Node* node = CodeChunkOrSkip(state, doc);
     if (!node) {
         return;
     }
     for (auto _ : state) {
-        benchmark::DoNotOptimize(TokenizeCodeNode(*node));
+        benchmark::DoNotOptimize(Tokenize(node->GetText(), node->code_language));
     }
     state.SetBytesProcessed(state.iterations() * static_cast<int64_t>(node->GetText().size()));
 }
-BENCHMARK_CAPTURE(BM_TokenizeCodeChunk, head, false)->Unit(benchmark::kMicrosecond);
-BENCHMARK_CAPTURE(BM_TokenizeCodeChunk, continuation, true)->Unit(benchmark::kMicrosecond);
+BENCHMARK(BM_TokenizeCodeChunk)->Unit(benchmark::kMicrosecond);
 
 // 文書を開いた直後 (layout があるのは見えている範囲だけ) の 1 回目の EvictTextLayouts。30 万ノードは 100MB 程度の文書。
 void BM_FirstEvictAfterOpen(benchmark::State& state)
@@ -870,10 +867,10 @@ BENCHMARK_CAPTURE(BM_TokenizeLanguage, sql, SyntaxLanguage::Sql,
     ->Unit(benchmark::kMicrosecond);
 
 // 比較用: 同じノードを text_layout から作って計測する全体 (レイアウト作成・トークナイズ・装飾)。
-void BM_MeasureCodeChunk(benchmark::State& state, bool continuation)
+void BM_MeasureCodeChunk(benchmark::State& state)
 {
     std::optional<Document> doc;
-    const Node* node = CodeChunkOrSkip(state, doc, continuation);
+    const Node* node = CodeChunkOrSkip(state, doc);
     if (!node) {
         return;
     }
@@ -886,8 +883,7 @@ void BM_MeasureCodeChunk(benchmark::State& state, bool continuation)
         benchmark::DoNotOptimize(l.measurer.MeasureNode(*node, entry, 1200.0f));
     }
 }
-BENCHMARK_CAPTURE(BM_MeasureCodeChunk, head, false)->Unit(benchmark::kMicrosecond);
-BENCHMARK_CAPTURE(BM_MeasureCodeChunk, continuation, true)->Unit(benchmark::kMicrosecond);
+BENCHMARK(BM_MeasureCodeChunk)->Unit(benchmark::kMicrosecond);
 
 constexpr float kViewWidth = 1100.0f;
 constexpr float kViewHeight = 950.0f;

@@ -655,7 +655,7 @@ std::string ExtractSelectedTextAsHtml(std::span<const Node> nodes, const TextSel
                 out.push_back('\n');
             }
             if (start < end) {
-                AppendHighlightedCode(out, node.GetText(), TokenizeCodeNode(node), start, end, PaletteFor(dark_mode));
+                AppendHighlightedCode(out, node.GetText(), Tokenize(node.GetText(), node.code_language), start, end, PaletteFor(dark_mode));
             }
             if (closes) {
                 out.append(kCodeBlockClose);
