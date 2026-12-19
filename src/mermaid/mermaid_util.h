@@ -11,7 +11,7 @@ struct MathDrawing;
 namespace mermaid_util {
 
 // 図の結果のキー。ノードのテキストとテーマで決まる。mermaid は本文の幅に依らず同じ図を描く (availableWidth を渡さない) ので、
-// 幅は混ぜない。結果を待つ図を要求し直すたびに計算し直す。DiagramEntry に覚えておくのは #434 でやめた。test.md の図 28 個 (29KB) を
+// 幅は混ぜない。結果を待つ図を要求し直すたびに計算し直す。DiagramEntry に覚えておくのは #434 でやめた。図 28 個 (29KB) を
 // 全部引いても軽く、コードを替えたら覚えた値を捨てるという約束のほうが重い。
 uint64_t DiagramRequestHash(std::string_view code, bool dark_mode) noexcept;
 

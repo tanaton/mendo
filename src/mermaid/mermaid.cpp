@@ -280,7 +280,6 @@ void MermaidRenderer::StartLayout(RenderRequest req, std::shared_ptr<const merma
 Microsoft::WRL::ComPtr<IWICBitmap> MermaidRenderer::DiagramBitmap(const mermaid_util::DiagramDrawing& drawing, float max_width)
 {
     const auto size = mermaid_util::FittedDiagramSize(drawing, max_width);
-    // 大きな図はビットマップの最大辺と画素数の上限に収まるまで縮める。
     const float w = size.width;
     const float h = size.height;
     const float dpr = std::min({ DpiScaleFrom(static_cast<float>(GetDpiForWindow(hwnd_))), static_cast<float>(MaxBitmapDim(render_target_)) / std::max(w, h),

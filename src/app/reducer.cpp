@@ -226,7 +226,7 @@ void ReduceWheelScroll(ReduceContext& c, const MouseWheelAction& a)
     NotifyVWheel(c, a.tick);
     // 行数の設定に従う (図の拡大表示と同じ)。「1 画面ずつ」はキーの PageDown と同じ量にする。
     const auto amount = [&](float page_height) {
-        // 既定の行数は割り算をせずに返す (ホイールの Reduce は数 ns の差が 1 割に当たる)。
+        // 既定の行数は割り算をせずに返す (ホイールの Reduce は数 ns の差が 1 割に当たる。BM_ReduceEvents/wheel)。
         if (a.scroll_lines == DEFAULT_WHEEL_SCROLL_LINES) {
             return -static_cast<float>(a.delta) * MOUSE_WHEEL_SCROLL_MULTIPLIER;
         }

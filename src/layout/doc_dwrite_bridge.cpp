@@ -152,7 +152,7 @@ std::wstring AskSystemFallback(IDWriteFactory* factory, wchar_t sample, const st
     return font && scale == 1.0f ? FamilyNameOf(font.Get()) : std::wstring{};
 }
 
-// 解決した結果「明示しない」を表す。FamilyFor の nullptr (未解決) と区別する。
+// 解決した結果「明示しない」を表す。resolved_ の nullptr (未解決) と区別する。
 const wchar_t* const kNoFamily = L"";
 
 } // namespace

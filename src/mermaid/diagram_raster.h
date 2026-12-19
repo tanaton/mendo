@@ -24,7 +24,7 @@ struct ID2D1Factory;
 inline constexpr uint32_t kDiagramLightBackground = 0xFFFFFF;
 inline constexpr uint32_t kDiagramDarkBackground = 0x1E1E1E;
 
-// CSS の font-family の候補のうち fonts にある書体の名前を順に返す。総称 (sans-serif など) は本文と同じ書体に読み替え、
+// CSS の font-family の候補のうち fonts にある書体の名前を順に返す。総称は書体に読み替え (sans-serif は本文と同じ書体)、
 // 重なりは除く。図の文字は先頭の書体で組み、残りをシステムより先にフォールバック先にする。
 std::vector<std::wstring> ResolveFontFamilies(IDWriteFontCollection* fonts, std::wstring_view css_family);
 
@@ -77,7 +77,7 @@ struct DiagramMathLabel {
 };
 
 // mermaid の SVG を、縮めない大きさの描画命令にする。幅の上限に合わせるのは描くとき (DiagramRect・FittedDiagramSize)。
-// 書き出せない要素 (<foreignObject> など) を含む SVG と壊れた SVG は nullopt。
+// mermaid の許可リストの外の要素を含む SVG と壊れた SVG は nullopt。
 std::optional<mermaid_util::DiagramDrawing> DrawingFromMermaidSvg(std::string_view svg, bool dark, DiagramTextMeasurer& measurer,
                                                                   std::span<const DiagramMathLabel> maths = {});
 
@@ -96,8 +96,8 @@ struct DiagramTextLayouts {
     };
     std::vector<Run> runs;
 };
-// 図の文字の並びを組み、整形まで済ませる。記録 (UI スレッド) の 8 割は文字を組む手間なので、worker で先に組んで
-// RecordDiagram に渡す。
+// 図の文字の並びを組み、整形まで済ませる。記録 (UI スレッド) の大半は文字を組む手間 (BM_DiagramRecord の record と
+// prepared の差) なので、worker で先に組んで RecordDiagram に渡す。
 DiagramTextLayouts LayoutDiagramTexts(IDWriteFactory* dw, const mermaid_util::DiagramDrawing& drawing, const wchar_t* locale);
 // 図をコマンドリストに記録する (毎フレームそれを描く)。記録できなければ null。texts は drawing から LayoutDiagramTexts で
 // 組んだもので、無ければここで組む。

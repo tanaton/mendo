@@ -81,7 +81,7 @@ private:
 };
 
 // FileExplorer の列挙を別スレッドで行い、結果を UI スレッドへ渡す。止まった列挙 (切断されたネットワークドライブ
-// など) を待たせないよう、要求ごとに別のスレッドで列挙する。古い要求の結果は Take と FileExplorer::ApplyListing が
+// など) を待たせないよう、要求ごとに別のスレッドで列挙する。古い要求の結果は Run と FileExplorer::ApplyListing が
 // 捨てる。スレッドは持ち主より長生きしうるので、make_shared で作って共有で持つ。
 class AsyncFileLister : public std::enable_shared_from_this<AsyncFileLister> {
 public:

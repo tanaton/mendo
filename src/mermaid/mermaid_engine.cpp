@@ -29,9 +29,8 @@ constexpr size_t kJsStackBytes = 4 * 1024 * 1024;
 // 壊れたコードで止まらずに確保し続けても、プロセスを道連れにしない。
 constexpr size_t kJsMemoryBytes = 256 * 1024 * 1024;
 
-// ランタイムごとの専用ヒープの確保。プロセスのヒープで捨てたランタイムは、2 個捨てても commit が 1 個分ほどしか戻らなかった
-// ので、ランタイムを捨てた後に HeapDestroy でまとめて返す。usable_size には opaque が来ないので、確保の頭に大きさを書く
-// (16 バイトで境界を保つ)。
+// ランタイムごとの専用ヒープの確保。プロセスのヒープでは捨てたランタイムの commit が一部しか戻らなかったので、ランタイムを
+// 捨てた後に HeapDestroy でまとめて返す。usable_size には opaque が来ないので、確保の頭に大きさを書く (16 バイトで境界を保つ)。
 constexpr size_t kJsHeapHeader = 16;
 
 // HeapAlloc / HeapReAlloc の結果 base の頭に大きさを書き、使う側の先頭を返す。base が null なら null。
@@ -140,7 +139,7 @@ struct MermaidContext {
     HANDLE heap = nullptr;
     JSRuntime* rt = nullptr;
     JSContext* ctx = nullptr;
-    // mermaid を読んだら (code, dark, katexHtml) → SVG の Promise
+    // mermaid を読んだら (code, dark) → SVG の Promise
     JSValue render = JS_UNDEFINED;
     // KaTeX を読んだら (tex) → HTML
     JSValue katex = JS_UNDEFINED;

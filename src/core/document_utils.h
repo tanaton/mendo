@@ -152,7 +152,7 @@ struct LinkClickResult {
     };
     Type type = Type::None;
     // Anchor・LocalFile: 飛ぶ見出し (UTF-8、'#' より後ろをパーセントデコード済み)。NavigateAnchorAction・OpenPathAction に
-    // そのまま渡せる。ブラウザのアドレスバーなどからコピーしたリンクはエンコードされている。LocalFile で無ければ空。
+    // そのまま渡せる。ブラウザのアドレスバーなどからコピーしたリンクはエンコードされている。LocalFile で見出しが無ければ空。
     // ExternalUrl: URL (UTF-8)。App::ShellOpenAsync に渡す直前で wstring 化する。
     std::string target;
     // Embedded: 仮想パス。LocalFile: 絶対パス。OpenPathAction で開く。

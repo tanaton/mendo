@@ -1,5 +1,5 @@
 <?xml version="1.0" encoding="utf-8"?>
-<!-- Microsoft Store 用の MSIX のマニフェスト。CMake の mendo_msix ターゲットが Version を埋めて使う。 -->
+<!-- Microsoft Store 用の MSIX のマニフェスト。CMake が Version と Description を埋め、mendo_msix ターゲットが使う。 -->
 <Package
   xmlns="http://schemas.microsoft.com/appx/manifest/foundation/windows10"
   xmlns:uap="http://schemas.microsoft.com/appx/manifest/uap/windows10"

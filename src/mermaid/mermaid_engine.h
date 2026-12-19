@@ -46,8 +46,9 @@ public:
     MermaidEngine(const MermaidEngine&) = delete;
     MermaidEngine& operator=(const MermaidEngine&) = delete;
 
-    // 描画命令は mermaid が描いた大きさのままで、本文の幅に依らない。幅に合わせて縮めるのは描くとき (FittedDiagramSize)。
-    // ラベルの $$...$$ は KaTeX で描く。mermaid の出力 (SVG) はテーマごとに違うので、テーマを切り替えると JS で描き直す。
+    // 描画命令は mermaid が描いた大きさのままで、本文の幅に依らない。幅に合わせて縮めるのは描くとき (DiagramRect・
+    // FittedDiagramSize)。ラベルの $$...$$ は KaTeX で描く。mermaid の出力 (SVG) はテーマごとに違うので、テーマを切り替えると
+    // JS で描き直す。
     // stale があれば、*generation が value から変わっていれば描かずに、描いている間に変われば割り込みで止めて Cancelled で
     // 返す (テーマ・位置が変わって古くなった表示用の描画に、ワーカーを使い続けない)。割り込みが届く前に描き終えた図は
     // そのまま返す。

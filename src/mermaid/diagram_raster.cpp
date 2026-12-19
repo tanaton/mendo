@@ -42,7 +42,7 @@ constexpr std::wstring_view kDefaultFamily = L"Segoe UI"sv;
 constexpr std::string_view kDefaultFamilyUtf8 = "Segoe UI"sv;
 static_assert(std::ranges::equal(kDefaultFamily, kDefaultFamilyUtf8));
 
-// 総称は本文 (Theme) と同じ書体に読み替える。等幅は Theme と同じく候補から入っているものを選ぶ。
+// sans-serif と system-ui は本文 (Theme) と同じ書体に読み替える。等幅は Theme と同じく候補から入っているものを選ぶ。
 constexpr std::pair<std::wstring_view, std::wstring_view> kGenericFamilies[]{
     { L"sans-serif"sv, kDefaultFamily       },
     { L"system-ui"sv,  kDefaultFamily       },
@@ -1247,9 +1247,9 @@ bool ParseColorFunction(std::string_view name, std::string_view args, Rgba& out)
     return true;
 }
 
-// CSS の色を sRGB にする。current は currentcolor の色。mermaid のテーマが書く色は 16 進・色名・none・transparent・url() で、
-// KaTeX の \color も 16 進と色名しか通さない。図に書いた色はそのまま届くので、よく書かれる rgb()・hsl() も読む。lab() や
-// color-mix() など CSS Color 4・5 で入った書き方は読まず、読めない色と同じく宣言を捨てる。
+// CSS の色を sRGB にする。current は currentcolor の色。mermaid のテーマが書く色は 16 進・色名・none・transparent・url() と
+// treeView の強調の rgba() で、KaTeX の \color も 16 進と色名しか通さない。図に書いた色はそのまま届くので、よく書かれる
+// rgb()・hsl() も読む。lab() や color-mix() など CSS Color 4・5 で入った書き方は読まず、読めない色と同じく宣言を捨てる。
 bool ParseColor(std::string_view v, const Rgba& current, Rgba& out)
 {
     v = Trim(v);
@@ -1305,7 +1305,6 @@ bool IsDrawable(const mermaid_util::DrawingPlacement& p) noexcept
            p.font_size > 0.0f && p.font_size <= mermaid_util::kMaxFontSize;
 }
 
-// 描ける図の大きさか。
 bool IsDrawableSize(float width, float height) noexcept
 {
     return width > 0.0f && height > 0.0f && std::isfinite(width) && std::isfinite(height);

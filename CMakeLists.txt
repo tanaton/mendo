@@ -225,9 +225,9 @@ add_executable(mendo WIN32
 target_link_libraries(mendo PRIVATE mendo_core comctl32 d3d11 imm32 delayimp)
 add_dependencies(mendo mendo_js_bytecode)
 set_source_files_properties(res/mendo.rc PROPERTIES OBJECT_DEPENDS "${MENDO_JS_BYTECODE}" INCLUDE_DIRECTORIES "${MENDO_JS_BYTECODE_DIR};${MENDO_GENERATED_DIR}")
-# ファイルダイアログでしか使わないので、起動時にロードしない。
+# comdlg32 はファイルダイアログでしか使わないので、起動時にロードしない。
 # comctl32 は検索の EDIT とツールチップを初めて作るときまで要らない。
-# shell32 はドロップと外部で開くときにしか使わない。
+# shell32 はドロップ・外部で開くときと、最大化したときに自動で隠れるタスクバーを調べるときにしか使わない。
 # ktmw32 (レジストリのトランザクション) は設定を書く終了時にしか使わない。KnownDLLs にも無い (下の理由)。
 target_link_options(mendo PRIVATE /DELAYLOAD:comdlg32.dll /DELAYLOAD:comctl32.dll /DELAYLOAD:shell32.dll /DELAYLOAD:ktmw32.dll)
 # KnownDLLs に無い DLL を静的インポートすると、ローダーが exe と同じフォルダを先に探すので

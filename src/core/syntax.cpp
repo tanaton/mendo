@@ -94,7 +94,7 @@ constexpr size_t EmitRange(std::vector<SyntaxToken>& tokens, size_t start, size_
     return end;
 }
 
-// pos から最初の '\n' まで（または末尾まで）一気に進める。返り値は '\n' の位置（未消費）または text.size()。
+// pos 以降の最初の '\n' の位置（'\n' は未消費）。無ければ text.size()。
 constexpr size_t SkipToEol(std::string_view text, size_t pos) noexcept
 {
     const auto p = text.find('\n', pos);
@@ -383,7 +383,7 @@ struct LexerConfig {
     bool rem_comment = false;                     // REM
     bool case_insensitive = false;                // 大文字小文字を区別しないキーワードマッチング
     bool skip_single_quote = false;               // 'を文字列デリミタとして扱わない
-    bool raw_backtick = false;                    // エスケープなしのバッククォート文字列（Go）
+    bool raw_backtick = false;                    // エスケープなしのバッククォート文字列（Go・SQL）
     bool dash_dash_comment = false;               // --
     bool verbatim_at_string = false;              // C# の @"..." と @$"..."（\ はエスケープでなく "" が引用符）
     bool hash_attribute_bracket = false;          // #[ はコメントでなく属性（PHP 8）
@@ -633,7 +633,7 @@ void TokenizeRange(
             continue;
         }
 
-        // バッククォートテンプレートリテラル（JS）
+        // バッククォートの文字列（JS・Go・Bash・Ruby・SQL）
         if constexpr (Cfg.backtick_string) {
             if (c == '`') {
                 emit_until(ScanString(text, i, '`', true, !Cfg.raw_backtick), SyntaxTokenType::String);
@@ -1742,7 +1742,7 @@ void TokenizeMakeText(std::string_view text, size_t begin, size_t end, SyntaxTok
     TokenizeMakeRefs<true>(text, begin, end, tokens, [&](size_t from, size_t to) { EmitRange(tokens, from, TrimEnd(text, from, to), type); });
 }
 
-// レシピ行はシェルとして色付けし、make の変数参照だけを Type で上書きする。
+// レシピ行は make の変数参照を Type で出し、参照の間をシェルとして色付けする。
 void TokenizeMakeRecipe(std::string_view text, size_t begin, size_t end, std::vector<SyntaxToken>& tokens)
 {
     TokenizeMakeRefs<false>(text, begin, end, tokens, [&](size_t from, size_t to) { TokenizeShellRange(text, from, to, tokens); });

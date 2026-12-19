@@ -98,7 +98,7 @@ class ImageFolderWatcher {
 public:
     // 監視するフォルダの数の上限。待つハンドルはメッセージループの MsgWaitForMultipleObjects に足すので増やしすぎない。
     // 埋まっていれば今の文書の画像が無いフォルダから前に使った順にやめ、今の文書の画像だけで超えた分のフォルダの画像は、
-    // 保持範囲を出て戻るまで更新が出ない (監視が無かった頃と同じ)。
+    // 保持範囲を出て戻るまで更新が出ない。
     static constexpr size_t kMaxFolders = 8;
     // EventHandles が返すイベントの数の上限。フォルダごとの読み取りと、worker の結果が届いたことを知らせる 1 つ。
     static constexpr size_t kMaxEvents = kMaxFolders + 1;

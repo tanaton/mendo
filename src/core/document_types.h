@@ -334,8 +334,8 @@ struct Node {
         flags_ |= kHasAlertLabel;
     }
 
-    // 長いテキストはパーサが区切って同じ種別のノードの並びにし、並びは見た目もコピーも 1 つのブロックとして扱う。
-    // DirectWrite の計測は長いレイアウトほど 1 文字あたりも遅くなる (理由と計測値は parser.h の kTextChunkTarget)。
+    // 長いテキストはパーサが区切って続きのノードの並びにし、並びは見た目もコピーも 1 つのブロックとして扱う
+    // (理由は parser.h の kTextChunkTarget)。
     constexpr bool continues_prev() const noexcept
     {
         return (flags_ & kContinuesPrev) != 0;
@@ -445,7 +445,8 @@ constexpr bool IsListItem(const Node& node) noexcept
 }
 
 // 最初の子ブロックが段落でない LI (コードブロック・入れ子のリストなど)。中身は後ろのノードにあり、自分はテキストを持たない枠。
-// 高さ 0 にすると空の "1." の繰り返しが全部同じ Y に重なり、可視判定で間引けず毎フレーム全件描く。
+// 子ブロックも無い空の LI は含めない。それも高さ 0 にすると空の "1." の繰り返しが全部同じ Y に重なり、可視判定で
+// 間引けず毎フレーム全件描く。
 constexpr bool IsEmptyListItemContainer(const Node& node) noexcept
 {
     return IsListItem(node) && !node.HasText() && node.has_child_blocks();

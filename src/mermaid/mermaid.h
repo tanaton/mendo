@@ -120,7 +120,6 @@ private:
 // KaTeX で描く。描画命令にできない図は描かず、描けないことを知らせる。パブリックメソッドはすべて UI スレッドから呼ぶ。
 class MermaidRenderer : public IMermaidRenderer {
 public:
-    // D3D の型をこのヘッダに持ち込まないよう、作る・壊すは mermaid.cpp で行う。
     MermaidRenderer();
     ~MermaidRenderer() override;
 
@@ -154,7 +153,7 @@ public:
     // 速いので図の結果のキャッシュには置かない。
     void RequestMathBatch(std::vector<InlineMathItem> items, MathBatchCallback callback);
     void SetRenderTarget(ID2D1RenderTarget* render_target);
-    // 本体の窓の DPR で今その場で描く (大きな図は画素数の上限まで縮める)。
+    // 本体の窓の DPR で今その場で描く (大きな図はビットマップの最大辺と画素数の上限に収まるまで縮める)。
     Microsoft::WRL::ComPtr<IWICBitmap> DiagramBitmap(const mermaid_util::DiagramDrawing& drawing, float max_width) override;
     // deadline を過ぎた分は残し、HasLeftoverJobResults が真になる。描画先が無い間は何もしないので、戻ったら呼ぶ。
     void ProcessJobResults(std::chrono::steady_clock::time_point deadline = std::chrono::steady_clock::now() + kImportSliceBudget);
@@ -254,7 +253,7 @@ private:
 
     // drawing の文字を worker で組み、UI では組んだ文字で記録するだけにする (文字の組みが記録の大半を占める)。
     void StartLayout(RenderRequest req, std::shared_ptr<const mermaid_util::DiagramDrawing> drawing);
-    // 戻り値: 結果 (記録した図かエラー) が出たか。
+    // 戻り値: on_update で要求し直させるか。
     bool ApplyDisplayResult(Job& r);
     bool SettleDisplayError(uint64_t request_hash, const DiagramError& error);
 

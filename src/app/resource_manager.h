@@ -44,10 +44,11 @@ class ResourceManager {
 public:
     // 遅延レイアウトで計測する範囲。範囲外へのスクロールは EnsureVisibleLayout が同期計測で拾う。
     static constexpr float DEFERRED_LAYOUT_BUFFER_SCREENS = 2.0f;
-    // 画像を読む範囲。遅延レイアウトの範囲より広くしても、組んでいない表は行の位置が分からず寸法しか読めない。
+    // 画像を読み、図を頼む範囲。遅延レイアウトの範囲より広くしても、組んでいない表は行の位置が分からず寸法しか読めない。
     static constexpr float PREFETCH_BUFFER_SCREENS = 2.0f;
     static_assert(PREFETCH_BUFFER_SCREENS <= DEFERRED_LAYOUT_BUFFER_SCREENS);
-    // 画像のビットマップを残す範囲。読む範囲と同じだと、境目の画像を小刻みなスクロールのたびに捨てて読み直す。
+    // 画像のビットマップと図のコマンドリストを残す範囲。読む範囲と同じだと、境目の画像を小刻みなスクロールのたびに
+    // 捨てて読み直す。
     static constexpr float EVICT_BUFFER_SCREENS = 2.5f;
     static_assert(PREFETCH_BUFFER_SCREENS < EVICT_BUFFER_SCREENS);
     // text_layout と表のセルを残す範囲。文書の大きさによらず上下 8 画面 (5 → 2 → 8 と揺れた末に決定)。先読み範囲と同じだと

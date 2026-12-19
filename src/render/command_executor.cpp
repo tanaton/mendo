@@ -53,8 +53,8 @@ private:
     ID2D1SolidColorBrush* brush_;
 };
 
-// 1 つのレイアウトの単色のグリフランを、書体・大きさ・ブラシ・測り方の組ごとに 1 本にまとめて描く (GlyphRunMerger)。DrawGlyphRun は
-// 1 回ごとの固定費が大きく、行や装飾の切れ目ごとに呼ぶとフレームの多くを占める (BM_DocFrameDraw)。右から左と縦のランはまとめない。
+// 1 つのレイアウトの単色のグリフランを、書体・大きさ・ブラシ・測り方の組ごとに 1 本にまとめて描く (GlyphRunMerger)。
+// DrawGlyphRun は 1 回ごとの固定費が大きく、行や装飾の切れ目ごとに呼ぶとフレームの多くを占める (BM_DocFrameDraw)。
 // 1 回に描く字形が多いほど D2D が手元に残す領域も増える (送り続けても頭打ち。ずらしや描く時機では増えない) が、描画の CPU を
 // 減らすほうを選んだ。
 class GlyphRunBatch {
@@ -69,7 +69,7 @@ public:
         glyphs_.Add(x, y, run, brush, mode);
     }
 
-    // 貯めたランを描き、続けて貯めた線 (下線・取り消し線) を描く (今までどおり線が字形の上に重なる)。
+    // 貯めたランを描き、続けて貯めた線 (下線・取り消し線) を描く (線を字形の上に重ねる)。
     void Flush(ID2D1RenderTarget* rt)
     {
         glyphs_.Flush(rt);
@@ -145,7 +145,7 @@ public:
     // ほかのインラインオブジェクト (書式の省略記号) は自分で描かせる。
     HRESULT STDMETHODCALLTYPE DrawInlineObject(void* context, FLOAT x, FLOAT y, IDWriteInlineObject* object, BOOL sideways, BOOL rtl, IUnknown* effect) noexcept override
     {
-        // 見えない行のものは数式か見分ける (QueryInterface の参照カウントの往復) 前に飛ばす。積分記号の端などのインクは
+        // 見えない行のものは数式か画像か見分ける (QueryInterface の参照カウントの往復) 前に飛ばす。積分記号の端などのインクは
         // 箱から少しはみ出すので、その分広く見る。
         constexpr float kInkPad = 8.0f;
         DWRITE_INLINE_OBJECT_METRICS m{};

@@ -116,7 +116,7 @@ struct InlineDrawings {
     // インライン数式の描画命令。キーは InlineMathKey。\color などで色を指定した部分のほかは、描くときに周りの文字の色で塗る
     // (ダークモードやリンクの色で描き直さずに済む)。
     FlatHashMap<std::shared_ptr<const MathDrawing>> math;
-    // 画像のビットマップ。キーは InlineImageKey。見えている範囲の画像だけ持つ (ResourceManager が入れ替える)。
+    // 画像のビットマップ。キーは InlineImageKey。見えている範囲とその前後の画像だけ持つ (ResourceManager が入れ替える)。
     FlatHashMap<Microsoft::WRL::ComPtr<ID2D1Bitmap>> images;
 
     const MathDrawing* FindMath(uint64_t key) const noexcept

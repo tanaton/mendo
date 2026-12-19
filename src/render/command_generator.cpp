@@ -159,8 +159,9 @@ constexpr float ALERT_BG_PAD = 4.0f;
 static_assert(std::to_underlying(BrushId::AlertCaution) - std::to_underlying(BrushId::AlertNote) + 1 == ALERT_TYPE_COUNT,
               "AlertBrushIdFromIndex must cover every AlertType");
 
-// 記号を 1 行目の中央に置くための 1 行目の高さ。描くたびに layout から引く (計測のときに覚えても、リストが見えるフレームで
-// 数 µs しか減らない)。text_layout の無いゆるいリストと空の項目は、続く段落の 1 行目と同じ本文の行送りにする。
+// 記号を 1 行目の中央に置くための 1 行目の高さ。描くたびに layout から引く (計測のときに覚えても、減るのは見えている項目ごとの
+// GetLineMetrics 1 回で、覚える値と覚え直しが要る)。text_layout の無いゆるいリストと空の項目は、続く段落の 1 行目と同じ本文の
+// 行送りにする。
 float GetFirstLineHeight(const NodeLayoutEntry& entry, float font_size) noexcept
 {
     if (auto* const layout = entry.text_layout()) {
@@ -348,7 +349,6 @@ int HitTestSearchInput(TextLayoutCache& text_layouts, IDWriteTextFormat* fmt, st
     if (!layout) {
         return 0;
     }
-    // HitTestPoint が失敗時に out 引数未書込みでも未初期化値を読まないようにする。
     BOOL is_trailing = FALSE;
     BOOL is_inside = FALSE;
     DWRITE_HIT_TEST_METRICS htm{};

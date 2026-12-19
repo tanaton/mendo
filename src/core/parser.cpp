@@ -119,7 +119,7 @@ struct ParseContext : NodeStorage {
 
     Node* current_node = nullptr;
 
-    // AppendDoc / FlushPendingRun のターゲットバッファのキャッシュ。47-94 万回呼ばれる hot path なので、
+    // AppendDoc / FlushPendingRun のターゲットバッファのキャッシュ。本文を足すたびに通る hot path なので、
     // 毎回セル内かを判定せず、状態遷移点 (BeginNode / TD/TH 進入 / current_node clear) で更新したポインタを直接使う。
     // &current_text 以外を指すのはテーブルセル内 (table_text) のときだけ。
     ReservedArray<char>* active_text_buffer = nullptr;
@@ -269,7 +269,7 @@ struct ParseContext : NodeStorage {
         }
     }
 
-    // 現在のノードをここで閉じ、同じ種別の続きのノードを始める。開いている装飾とリンクは続きにも掛ける。
+    // 現在のノードをここで閉じ、同じ種別 (loose の項目なら段落) の続きのノードを始める。開いている装飾とリンクは続きにも掛ける。
     void SplitCurrentNode(bool newline_before)
     {
         const std::string_view link_url = OpenLinkUrl();
@@ -569,7 +569,7 @@ struct ParseContext : NodeStorage {
     static constexpr size_t kMaxRunsPerText = 4096;
 
     // 未確定 TextRun を確定して runs に push する。装飾もリンクも無い run は出さない。runs の隙間は既定スタイル。
-    // span 状態が変わる直前 (OnEnter/Leave Span)、セル切替、OnLeaveBlock の冒頭で呼ぶ。
+    // span 状態が変わる直前 (OnEnterSpan / OnLeaveSpan) と OnLeaveBlock の冒頭 (セルの終わりも含む) で呼ぶ。
     void FlushPendingRun()
     {
         if (!std::exchange(has_pending_run, false)) {
@@ -881,7 +881,7 @@ int OnEnterBlock(ParseContext* ctx, MD_BLOCKTYPE type, void* detail)
     }
 
     case MD_BLOCK_P:
-        // loose list の項目の最初の段落は LI 自身が受け持つ (IsLooseListItem)。2 つ目からの段落は今までどおり別のノード。
+        // loose list の項目の最初の段落は LI 自身が受け持つ (IsLooseListItem)。2 つ目からの段落は別のノード。
         // 吸うのは段落が LI の直下 (LI と同じ indent_level) にあるときだけ。LI の中の引用 (md4c は tight なリストでも引用の中は
         // 段落で包む) の段落は吸わない。LI の indent_level は int8_t で頭打ちになるが、そこまで深ければ吸わずに別のノードにする。
         if (ctx->current_node && IsListItem(*ctx->current_node) && ctx->current_text.empty() && ctx->indent_level == ctx->current_node->indent_level) {

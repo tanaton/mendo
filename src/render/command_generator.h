@@ -23,7 +23,7 @@
 
 // 繰り返し描く短い文字列 (アイコン・リスト番号・プレースホルダ・サイドペインの項目等) のテキストレイアウトを
 // (書式, フォントの対応, 文字列, 箱の大きさ, 下線) ごとに作り置く。DrawText は呼ぶたびに内部でレイアウトを作るので、
-// これで得たレイアウトを DrawTextLayout で描く。書式はキーで参照して持つので、作り直しても解放したアドレスが新しい書式に
+// これで得たレイアウトを DrawTextLayoutCmd で描く。書式はキーで参照して持つので、作り直しても解放したアドレスが新しい書式に
 // 使い回されて別の大きさのレイアウトが返ることはない。作り直した書式のものは Forget で、ほかの古いものは上限で捨てる。
 class TextLayoutCache {
 public:
@@ -33,8 +33,8 @@ public:
         entries_.clear();
     }
 
-    // 作れなければ nullptr。返したレイアウトは次の BeginFrame / SetFactory / KeepLastFrame まで有効。underline は下線を引く範囲 (IME の合成中の文字列)。
-    // fonts は fmt の主フォントとロケールに合うものだけを渡す。
+    // 作れなければ nullptr。返したレイアウトは次の BeginFrame / SetFactory / KeepLastFrame と、fmt の Forget まで有効。
+    // underline は下線を引く範囲 (IME の合成中の文字列)。fonts は fmt の主フォントとロケールに合うものだけを渡す。
     IDWriteTextLayout* Get(IDWriteTextFormat* fmt, std::wstring_view text, D2D1_SIZE_F box, DWRITE_TEXT_RANGE underline = {}, const FallbackFontMap* fonts = nullptr)
     {
         const KeyTail tail{ fonts, box.width, box.height, underline.startPosition, underline.length };

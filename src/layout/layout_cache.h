@@ -704,7 +704,7 @@ public:
 
     // keep (文書座標) の外にあるテーブル行のセル layout を released へ移し、ワーカーで解放させる。
     // 再表示時は LayoutEngine::MeasurePass の行復元で CreateTextLayout を再発行する。
-    // table_indices は表のノード番号。全エントリ走査だと 100MB 級文書でスクロール休止のたびに ~100万エントリを読むため、
+    // table_indices は表のノード番号。全エントリ走査だと 100MB 級文書で evict のたびに ~100万エントリを読むため、
     // index リストで絞る。keep の外の表は全行を捨てる。
     void EvictInvisibleTableRows(std::span<const size_t> table_indices, YRange keep) noexcept;
 
