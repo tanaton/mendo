@@ -20,10 +20,7 @@
 #include "window.h"
 #include <psapi.h>
 #include <algorithm>
-#include <array>
-#include <cstddef>
 #include <functional>
-#include <memory_resource>
 #include <thread>
 #include <tuple>
 #include <utility>
@@ -580,12 +577,7 @@ void App::RunCommand(AppCommand command)
 
 void App::Dispatch(const AppAction& action)
 {
-    // マウスの移動・ホイール・ドラッグは 1 イベントごとに副作用を積む。一覧の確保と解放が Reduce の 3〜4 割を占めていた
-    // (BM_ReduceEvents) ので、スタックの領域から取る。
-    alignas(std::max_align_t) std::array<std::byte, 1024> buffer;
-    std::pmr::monotonic_buffer_resource arena(buffer.data(), buffer.size());
-    auto effects = Reduce(state_, action, *this, &arena);
-    Execute(effects);
+    Execute(Reduce(state_, action, *this));
 }
 
 void App::OnDropFiles(HDROP hDrop)

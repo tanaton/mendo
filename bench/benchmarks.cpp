@@ -15,7 +15,6 @@
 #include <functional>
 #include <iterator>
 #include <memory>
-#include <memory_resource>
 #include <numeric>
 #include <optional>
 #include <ranges>
@@ -2055,30 +2054,6 @@ BENCHMARK_REGISTER_F(Reload, RecomputeYPositions)->Iterations(500)->Unit(benchma
 
 // ===== reducer =====
 
-// 既定のリソースからの確保を数える。Reduce は副作用の一覧を既定のリソースから取る。
-class CountingResource final : public std::pmr::memory_resource {
-public:
-    explicit CountingResource(std::pmr::memory_resource* upstream) noexcept : upstream_(upstream)
-    {}
-    size_t allocations = 0;
-
-private:
-    void* do_allocate(size_t bytes, size_t align) override
-    {
-        ++allocations;
-        return upstream_->allocate(bytes, align);
-    }
-    void do_deallocate(void* p, size_t bytes, size_t align) override
-    {
-        upstream_->deallocate(p, bytes, align);
-    }
-    bool do_is_equal(const std::pmr::memory_resource& other) const noexcept override
-    {
-        return this == &other;
-    }
-    std::pmr::memory_resource* upstream_;
-};
-
 // マウスの移動・ホイール・ドラッグで 1 イベントごとに Reduce が受けるアクション。どれも毎回見た目が変わる (副作用を積む)。
 enum class ReduceEvent : uint8_t {
     Hover,         // ホバー強調が変わる (InvalidateWindow)
@@ -2106,7 +2081,6 @@ AppAction MakeReduceEvent(ReduceEvent kind, int i)
     std::unreachable();
 }
 
-// App::Dispatch と同じく、副作用の一覧をイベントごとのスタックの領域から取る。allocs/event は領域からあふれた確保の回数。
 void BM_ReduceEvents(benchmark::State& state, ReduceEvent kind)
 {
     constexpr int kEvents = 10000;
@@ -2124,24 +2098,18 @@ void BM_ReduceEvents(benchmark::State& state, ReduceEvent kind)
         events.push_back(MakeReduceEvent(kind, i));
     }
 
-    CountingResource counter(std::pmr::new_delete_resource());
-    std::pmr::memory_resource* const previous = std::pmr::set_default_resource(&counter);
     size_t effects = 0;
     size_t duplicate_invalidates = 0;
     for (auto _ : state) {
         for (const auto& e : events) {
-            alignas(std::max_align_t) std::array<std::byte, 1024> buffer;
-            std::pmr::monotonic_buffer_resource arena(buffer.data(), buffer.size());
-            const auto list = h.Dispatch(e, &arena);
+            const auto list = h.Dispatch(e);
             effects += list.size();
             const auto invalidates = CountEffect<effect::InvalidateWindow>(list);
             duplicate_invalidates += invalidates > 1 ? static_cast<size_t>(invalidates - 1) : 0;
             benchmark::DoNotOptimize(list.data());
         }
     }
-    std::pmr::set_default_resource(previous);
     const auto total = static_cast<double>(state.iterations()) * kEvents;
-    state.counters["allocs/event"] = static_cast<double>(counter.allocations) / total;
     state.counters["effects/event"] = static_cast<double>(effects) / total;
     state.counters["dup_invalidate/event"] = static_cast<double>(duplicate_invalidates) / total;
     state.SetItemsProcessed(state.iterations() * kEvents);

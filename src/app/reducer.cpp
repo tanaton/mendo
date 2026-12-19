@@ -1131,9 +1131,9 @@ SearchBarRenderState BuildSearchBarRenderState(const AppState& state)
     };
 }
 
-SideEffectList Reduce(AppState& state, const AppAction& action, NodeLayoutAccess& layout, std::pmr::memory_resource* resource)
+SideEffectList Reduce(AppState& state, const AppAction& action, NodeLayoutAccess& layout)
 {
-    SideEffectList effects(resource);
+    SideEffectList effects;
     ReduceContext c{ state, effects, layout };
     // viewport を動かす経路 (キー・ホイール・スクロールバー・履歴・検索のマッチ移動など) を問わず、
     // 前後の scroll_y を比べてスクロールの副作用を 1 回だけ積む。

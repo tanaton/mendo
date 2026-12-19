@@ -13,7 +13,7 @@ protected:
     ~NodeLayoutAccess() = default;
 };
 
-// 現在の状態を in-place で変更し、実行すべき副作用のリストを返す。一覧の領域は resource から取る。
-SideEffectList Reduce(AppState& state, const AppAction& action, NodeLayoutAccess& layout, std::pmr::memory_resource* resource);
+// 現在の状態を in-place で変更し、実行すべき副作用のリストを返す。
+SideEffectList Reduce(AppState& state, const AppAction& action, NodeLayoutAccess& layout);
 
 SearchBarRenderState BuildSearchBarRenderState(const AppState& state);

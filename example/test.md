@@ -24,7 +24,6 @@
 | DIP | Device Independent Pixel | 論理ピクセル単位 |
 | TOC | Table of Contents | 目次 |
 | SAX | Simple API for XML | イベント駆動型パーサ方式 |
-| PMR | Polymorphic Memory Resource | C++17 のアロケータ抽象 |
 | LRU | Least Recently Used | キャッシュエビクションポリシー |
 
 ---
@@ -103,7 +102,7 @@ flowchart LR
     AC --> ACTION[AppAction<br>std::variant]
     ACTION --> RED[Reducer<br>in-place 更新]
     RED --> ST[AppState<br>更新済み]
-    RED --> EFF[SideEffectList<br>std::pmr::vector]
+    RED --> EFF[SideEffectList<br>std::vector]
     EFF --> EXEC[App::Execute<br>std::visit]
     EXEC --> WIN[Win32 API・サービス呼出し]
     ST --> RS[RenderParams 構築<br>App::OnPaint 内]
@@ -676,16 +675,15 @@ public:
 };
 
 // Reducer: UI イベント由来の状態遷移ハブ。
-// 現在の状態を in-place で変更し、実行すべき副作用のリストを返す。一覧の領域は resource から取る。
-SideEffectList Reduce(AppState& state, const AppAction& action, NodeLayoutAccess& layout,
-                      std::pmr::memory_resource* resource);
+// 現在の状態を in-place で変更し、実行すべき副作用のリストを返す。
+SideEffectList Reduce(AppState& state, const AppAction& action, NodeLayoutAccess& layout);
 ```
 
 `AppState` はデータだけを持ち、reducer が App の機能を使うのは `NodeLayoutAccess` の計測だけである（検索マッチへスクロールする前に、そのノードの行の位置を引けるようにする）。窓口は `Reduce` の引数で渡すので、渡し忘れはコンパイルで分かる。本番は App 自身（ResourceManager の窓口と同じく private 継承した受け口）が `LayoutService::EnsureNodeLayout` へ渡し、テストは計測を頼まれても何もしない `Reduce(state, action)`（`reducer_harness.h`）か、計測の結果を差し込むものを渡す。
 
 `Reducer` は `AppState` を **in-place で変更** し、実行すべき副作用の `SideEffectList` を返す。テーマ定数は `AppState::theme`（`ThemeService` 所有 `Theme` への安定ポインタ）経由で参照する。ペイン配置は持たず、`ComputePaneLayout(state)`（宣言は `app_state.h`、定義は `reducer.cpp`）がウィンドウの寸法・ペイン・テーマから呼ぶたびに求める（数十回の浮動小数演算で済むため、キャッシュと無効化の漏れを抱えない）。最初の `WM_SIZE` までは空の配置を返す。
 
-> **Note**: 関数型「純粋関数」スタイル（新 state を返す）ではなく in-place 更新スタイルを採用するのは、`AppState` 内部のノード配列（`Document` の `ReservedArray<Node>`）や履歴（`NavHistory` の `std::deque<NavEntry>`）などの大型コンテナを毎回コピーすると性能上のオーバーヘッドが大きいためである。`SideEffectList` のみが新規 vector として生成される（領域は `Reduce` に渡した `memory_resource` から取る。3.4.3）。
+> **Note**: 関数型「純粋関数」スタイル（新 state を返す）ではなく in-place 更新スタイルを採用するのは、`AppState` 内部のノード配列（`Document` の `ReservedArray<Node>`）や履歴（`NavHistory` の `std::deque<NavEntry>`）などの大型コンテナを毎回コピーすると性能上のオーバーヘッドが大きいためである。`SideEffectList` のみが新規 vector として生成される（3.4.3）。
 
 #### 3.4.2 AppAction
 
@@ -757,12 +755,12 @@ using SideEffect = std::variant<
     // Timer
     effect::SetTimer, effect::KillTimer>;
 
-using SideEffectList = std::pmr::vector<SideEffect>;
+using SideEffectList = std::vector<SideEffect>;
 ```
 
 再描画要求は `effect::InvalidateWindow`（ウィンドウ全体の `InvalidateRect(hwnd, nullptr, FALSE)`）に一本化されている。タイトルバーや Markdown ペインだけを部分無効化する effect は持たない。`OnPaint` は `rcPaint` を見ずに毎回全面を描き、`FLIP_DISCARD` のスワップチェーンでは部分描画もできないため、無効化矩形を絞っても描画量は減らないからである。
 
-`PushEffect<T>(effects, e)` は effect を `SideEffectList` に追加するヘルパーで、最初の 1 件で 4 件分を予約する。一覧の領域は `Reduce` の最後の引数の `memory_resource` から取る（テストの `Reduce(state, action)` は既定のリソースを使う）。`App::Dispatch` は呼び出しごとにスタックの 1KiB を `monotonic_buffer_resource` にして渡す。マウスの移動・ホイール・ドラッグは 1 イベントごとに副作用を積み、一覧の確保と解放が `Reduce` の 3〜4 割（1 イベント約 25ns）を占めていたため。effect が持つ文字列は `std::variant` が allocator を受け継がないので既定のリソースのままで、領域より長生きしない。描き直しは各処理が印（`ReduceContext::invalidated`）を立てるだけで、`Reduce` の終わりに `InvalidateWindow` を 1 件だけ副作用の先頭へ積む。キャプチャの取得・解放（前後の `CaptureRequired` の比較）も先頭へ積み、メニューのようなモーダルの副作用より先に済ませる（描き直しを後ろに積むと、メニューを閉じるまで右ドラッグの軌跡が残った）。テストで使う `FindEffect<T>(effects)` と `HasEffect<T>(effects)` は `std::get_if` の薄いラッパである（`tests/reducer_harness.h`）。
+`PushEffect<T>(effects, e)` は effect を `SideEffectList` に追加するヘルパーで、最初の 1 件で 4 件分を予約する。一覧は既定のアロケータで確保する。マウスの移動・ホイール・ドラッグは 1 イベントごとに副作用を積むが、呼び出しごとのスタックの領域（`monotonic_buffer_resource`）から取って確保 1 回を省く仕組みは、簡素さを取ってやめた。描き直しは各処理が印（`ReduceContext::invalidated`）を立てるだけで、`Reduce` の終わりに `InvalidateWindow` を 1 件だけ副作用の先頭へ積む。キャプチャの取得・解放（前後の `CaptureRequired` の比較）も先頭へ積み、メニューのようなモーダルの副作用より先に済ませる（描き直しを後ろに積むと、メニューを閉じるまで右ドラッグの軌跡が残った）。テストで使う `FindEffect<T>(effects)` と `HasEffect<T>(effects)` は `std::get_if` の薄いラッパである（`tests/reducer_harness.h`）。
 
 #### 3.4.4 App::Execute — 副作用の実行
 
@@ -771,11 +769,8 @@ using SideEffectList = std::pmr::vector<SideEffect>;
 ```cpp
 void App::Dispatch(const AppAction& action)
 {
-    // 副作用の一覧は呼び出しごとのスタックの領域から取る (入れ子の Dispatch も自分の領域を持つ)
-    alignas(std::max_align_t) std::array<std::byte, 1024> buffer;
-    std::pmr::monotonic_buffer_resource arena(buffer.data(), buffer.size());
-    auto effects = Reduce(state_, action, *this, &arena);   // 計測は App (NodeLayoutAccess) に頼む
-    Execute(effects);   // 各要素を Execute(const SideEffect&) へ
+    // 計測は App (NodeLayoutAccess) に頼む。各要素を Execute(const SideEffect&) へ
+    Execute(Reduce(state_, action, *this));
 }
 ```
 
@@ -5258,7 +5253,7 @@ classDiagram
 
     class Reducer {
         <<function>>
-        +Reduce(state, action, layout, resource) SideEffectList
+        +Reduce(state, action, layout) SideEffectList
     }
 
     class SideEffect {
