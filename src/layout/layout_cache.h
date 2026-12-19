@@ -700,10 +700,10 @@ public:
     void InvalidateAllLayouts(std::span<const Node> nodes) noexcept;
 
     // インライン数式か画像の寸法を待って仮に組んだノードを dirty に戻し、組み直させる。1 つでもあれば true。
-    // table_indices は文書の表のノード (Document::GetTableNodeIndices)。tables が false なら表は待たせたままにする
-    // (表は全セルを組み直すので重い)。affected があれば、表でないノードは affected(番号) が true のものだけを戻す
-    // (届いた数式の組を待つノード)。表は組み直しを間引くので絞らない (間引いた間に届いた組の数式が残る)。
-    bool InvalidatePendingInlineLayouts(std::span<const size_t> table_indices, bool tables, const std::function<bool(size_t)>& affected = {}) noexcept;
+    // tables が false なら表は待たせたままにする (表は全セルを組み直すので重い)。affected があれば、表でないノードは
+    // affected(番号) が true のものだけを戻す (届いた数式の組を待つノード)。表は組み直しを間引くので絞らない
+    // (間引いた間に届いた組の数式が残る)。
+    bool InvalidatePendingInlineLayouts(bool tables, const std::function<bool(size_t)>& affected = {}) noexcept;
     // indices のノードを dirty に戻し、組み直させる (組んだ画像の寸法が変わったとき)。1 つでもあれば true。
     bool InvalidateLayoutsOf(std::span<const size_t> indices) noexcept;
 
@@ -718,13 +718,6 @@ public:
     // LAYOUT_EVICT_BUFFER_SCREENS 分の安全マージンを取って範囲外を解放する。呼び出し側 (ResourceManager) は再描画時の
     // 再生成コストを踏まえてタイマー駆動で間引く。
     void EvictTextLayouts(size_t first_keep_inclusive, size_t last_keep_exclusive) noexcept;
-
-    // 計測で layout を生成しうる index 範囲 [first, last_plus_1) を記録する。EvictTextLayouts はここで記録した範囲だけを
-    // 走査する。UI スレッド専用。並列計測は呼び出し側が index 範囲をまとめて記録する。
-    constexpr void NoteMaterialized(size_t first, size_t last_plus_1) noexcept
-    {
-        live_nodes_.Add(first, last_plus_1);
-    }
 
     // keep (文書座標) の外にあるテーブル行のセル layout を released へ移し、ワーカーで解放させる。
     // 再表示時は LayoutEngine::MeasurePass の行復元で CreateTextLayout を再発行する。
@@ -808,8 +801,6 @@ private:
     ReleasedLayouts released_layouts_;
     bool has_dirty_nodes_ = true;
     EstimateBasis estimate_basis_;
-    // レイアウトが生存しうるノードの範囲。evict の走査をここに絞り、捨て終えた番号をなめ直さない。
-    IndexRange live_nodes_;
 };
 
 // 「コンテンツ末尾までの高さ」(末尾 node の text_top + height + 下端マージン)。

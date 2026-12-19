@@ -662,7 +662,7 @@ void BM_InlineMathArrival(benchmark::State& state, bool affected)
                 pred = [&](size_t i) { return HasInlineMathKey(nodes[i], l.theme, keys); };
             }
             bool invalidated = false;
-            seconds += SecondsOf([&] { invalidated = cache.InvalidatePendingInlineLayouts(doc.GetTableNodeIndices(), true, pred); });
+            seconds += SecondsOf([&] { invalidated = cache.InvalidatePendingInlineLayouts(true, pred); });
             remeasured += CountDirty(cache) - before;
             if (invalidated) {
                 seconds += SecondsOf([&] { l.engine.EnsureVisibleLayout(nodes, cache, kWidth, 0.0f, kRange); });

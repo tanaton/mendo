@@ -492,7 +492,7 @@ bool App::InvalidatePendingInline(bool force_tables, const std::vector<uint64_t>
             return HasInlineMathKey(nodes[i], theme, *arrived);
         };
     }
-    return state_.document.layout_cache.InvalidatePendingInlineLayouts(state_.document.doc.GetTableNodeIndices(), tables, affected);
+    return state_.document.layout_cache.InvalidatePendingInlineLayouts(tables, affected);
 }
 
 void App::RelayoutPendingInline(bool force_tables, const std::vector<uint64_t>* arrived)
