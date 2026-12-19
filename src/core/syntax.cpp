@@ -2618,12 +2618,11 @@ inline constexpr LexerEntry kLexers[]{
     { SyntaxLanguage::Matlab,     MATLAB_LEXER_CONFIG, kw::MATLAB_KEYWORDS, kw::MATLAB_TYPES   },
 };
 
-// TokenizeRange で解析する言語なら、その設定とキーワード表で fn.template operator()<Cfg>(keywords, types) を呼んで true を返す。
-template <class Fn>
-bool VisitLexerConfig(SyntaxLanguage language, Fn&& fn)
+// TokenizeRange で解析する言語なら、その設定とキーワード表で解析して true を返す。
+bool TokenizeByConfig(std::string_view text, SyntaxLanguage language, std::vector<SyntaxToken>& tokens)
 {
     return [&]<size_t... I>(std::index_sequence<I...>) {
-        return ((language == kLexers[I].language && (fn.template operator()<kLexers[I].config>(kLexers[I].keywords, kLexers[I].types), true)) || ...);
+        return ((language == kLexers[I].language && (TokenizeRange<kLexers[I].config>(text, 0, kLexers[I].keywords, kLexers[I].types, tokens), true)) || ...);
     }(std::make_index_sequence<std::size(kLexers)>{});
 }
 
@@ -2679,10 +2678,7 @@ std::vector<SyntaxToken> Tokenize(std::string_view text, SyntaxLanguage language
         return tokens;
     }
     tokens.reserve(text.size() / 32);
-    const bool by_config = VisitLexerConfig(language, [&]<LexerConfig Cfg>(kw::KeywordTable keywords, kw::KeywordTable types) {
-        TokenizeRange<Cfg>(text, 0, keywords, types, tokens);
-    });
-    if (!by_config) {
+    if (!TokenizeByConfig(text, language, tokens)) {
         TokenizeStateful(text, language, tokens);
     }
     return tokens;
