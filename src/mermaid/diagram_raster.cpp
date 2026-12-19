@@ -1168,28 +1168,20 @@ std::vector<std::string_view> FunctionTokens(std::string_view s)
     return out;
 }
 
-// 関数の成分 1 つの読み方。
-struct ComponentRule {
-    double percent = 1.0; // 100% にあたる値。0 なら色相 (数か角度)
-    double min = -std::numeric_limits<double>::infinity();
-    double max = std::numeric_limits<double>::infinity();
-};
-
-// 百分率の基準と、読んだときに収める範囲は CSS Color 4 のもの。rgb() の成分は 0〜255 で、整数に丸めて持つ。
-constexpr ComponentRule kRgbRule{ 255.0, 0.0, 255.0 };
-constexpr ComponentRule kPercentRule{ 100.0, 0.0, 100.0 }; // hsl の S・L
-constexpr ComponentRule kAlphaRule{ 1.0, 0.0, 1.0 };
-constexpr std::array kRgbRules{ kRgbRule, kRgbRule, kRgbRule };
-constexpr std::array kHslRules{ ComponentRule{ 0.0 }, kPercentRule, kPercentRule };
+// 成分の 100% にあたる値で、読んだ値は 0〜この値に収める (CSS Color 4)。rgb() の成分は 0〜255 で、整数に丸めて持つ。
+// 0 は色相で、数か角度を読み、収めない。
+constexpr std::array kRgbPercents{ 255.0, 255.0, 255.0 };
+constexpr std::array kHslPercents{ 0.0, 100.0, 100.0 };
+constexpr double kAlphaPercent = 1.0;
 
 // 成分 1 つ (数・百分率・角度・none)。none は 0 とする。
-bool ParseComponent(std::string_view t, const ComponentRule& rule, double& v) noexcept
+bool ParseComponent(std::string_view t, double percent, double& v) noexcept
 {
     if (ascii_util::iequal(t, "none")) {
         v = 0.0;
         return true;
     }
-    if (rule.percent == 0.0) {
+    if (percent == 0.0) {
         if (!TakeNumber(t, v)) {
             return false;
         }
@@ -1207,10 +1199,12 @@ bool ParseComponent(std::string_view t, const ComponentRule& rule, double& v) no
         }
         v *= unit->second;
     }
-    else if (!ParseNumberOrPercent(t, rule.percent, v)) {
+    else if (!ParseNumberOrPercent(t, percent, v)) {
         return false;
     }
-    v = std::clamp(v, rule.min, rule.max);
+    else {
+        v = std::clamp(v, 0.0, percent);
+    }
     return std::isfinite(v);
 }
 
@@ -1225,15 +1219,15 @@ bool ParseColorFunction(std::string_view name, std::string_view args, Rgba& out)
     if (!(t.size() == 3 || (t.size() == 4 && t[3] != "/") || (t.size() == 5 && t[3] == "/"))) {
         return false;
     }
-    const auto& rules = rgb ? kRgbRules : kHslRules;
+    const auto& percents = rgb ? kRgbPercents : kHslPercents;
     std::array<double, 3> c{};
     double alpha = 1.0;
     for (size_t i = 0; i < c.size(); ++i) {
-        if (!ParseComponent(t[i], rules[i], c[i])) {
+        if (!ParseComponent(t[i], percents[i], c[i])) {
             return false;
         }
     }
-    if (t.size() > 3 && !ParseComponent(t.back(), kAlphaRule, alpha)) {
+    if (t.size() > 3 && !ParseComponent(t.back(), kAlphaPercent, alpha)) {
         return false;
     }
     if (rgb) {
@@ -1408,7 +1402,7 @@ struct Paint {
     std::string_view url; // Url のときの id
 };
 
-bool ParsePaint(std::string_view v, const Rgba& current, Paint& out)
+bool ParsePaint(std::string_view v, Paint& out)
 {
     v = Trim(v);
     if (ascii_util::iequal(v, "none")) {
@@ -1428,8 +1422,9 @@ bool ParsePaint(std::string_view v, const Rgba& current, Paint& out)
         out = { .kind = Paint::Kind::Url, .url = ref.substr(1) };
         return true;
     }
+    // currentcolor は上で読んだので、ParseColor の current は使われない。
     Rgba c;
-    if (!ParseColor(v, current, c)) {
+    if (!ParseColor(v, {}, c)) {
         return false;
     }
     out = { .kind = Paint::Kind::Color, .color = c };
@@ -1802,13 +1797,8 @@ bool SvgResolver::Apply(Style& s, const Style& parent, Prop prop, std::string_vi
         }
         return false;
     case Prop::Fill:
-    case Prop::Stroke: {
-        Paint& paint = prop == Prop::Fill ? s.fill : s.stroke;
-        if (!ParsePaint(value, s.color, paint)) {
-            return false;
-        }
-        return true;
-    }
+    case Prop::Stroke:
+        return ParsePaint(value, prop == Prop::Fill ? s.fill : s.stroke);
     case Prop::FillOpacity:
         return ParseOpacityValue(value, s.fill_opacity);
     case Prop::StrokeOpacity:
