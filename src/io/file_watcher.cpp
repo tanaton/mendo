@@ -193,12 +193,12 @@ std::vector<ImageFolderWatcher::WorkerResult> ImageFolderWatcher::Inbox::Take()
     return results.TakeAll();
 }
 
-bool ImageFolderWatcher::PostWork(std::move_only_function<void(Inbox&)> task)
+bool ImageFolderWatcher::PostOpen(uint64_t folder_id, std::wstring dir)
 {
     if (!inbox_) {
         inbox_ = std::make_shared<Inbox>();
     }
-    if (!scheduler_->Post([inbox = inbox_, task = std::move(task)]() mutable { task(*inbox); })) {
+    if (!scheduler_->Post([inbox = inbox_, folder_id, dir = std::move(dir)] { inbox->Put({ .folder_id = folder_id, .read = OpenDirectoryRead(dir) }); })) {
         return false;
     }
     ++awaited_results_;
@@ -226,7 +226,7 @@ void ImageFolderWatcher::Watch(const std::wstring& abs_path, TaskScheduler* sche
             folders_.erase(unused);
         }
         const uint64_t id = next_folder_id_++;
-        const bool posted = PostWork([id, dir](Inbox& inbox) { inbox.Put({ .folder_id = id, .read = OpenDirectoryRead(dir) }); });
+        const bool posted = PostOpen(id, dir);
         it = folders_.insert(folders_.end(), Folder{ .id = id, .dir = std::move(dir), .opening = posted });
     }
     else {

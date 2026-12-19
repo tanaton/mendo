@@ -106,7 +106,8 @@ public:
     // abs_path の画像を監視に足す。初めてのフォルダなら scheduler の worker で開いて読み取りを発行する (フォルダごとに 1 回)。
     // 開き終えるまでの更新は知らせない。まだ無いファイルも、置かれたら知らせる。scheduler が無ければ監視しない。
     void Watch(const std::wstring& abs_path, TaskScheduler* scheduler);
-    // worker がフォルダを開いた結果を待っているか。待つ間は EventHandles に受け箱のイベントが入る。
+    // worker がフォルダを開いた結果を待っているか。待つ間は EventHandles に受け箱のイベントが入る。本番では使わず、
+    // テストが開き終えたかを見るのに使う。
     bool AwaitsWorker() const noexcept
     {
         return awaited_results_ > 0;
@@ -150,8 +151,8 @@ private:
         UniqueNullHandle event{ CreateEventW(nullptr, TRUE, FALSE, nullptr) };
     };
 
-    // task を worker で走らせる。結果は必ず 1 つ置かせる。投函できなければ false。
-    bool PostWork(std::move_only_function<void(Inbox&)> task);
+    // worker でフォルダ dir を開き、結果を受け箱に置かせる。投函できなければ false。
+    bool PostOpen(uint64_t folder_id, std::wstring dir);
 
     std::vector<Folder> folders_;
     std::shared_ptr<Inbox> inbox_;
