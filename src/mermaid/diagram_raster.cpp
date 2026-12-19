@@ -3088,7 +3088,8 @@ bool SvgResolver::Text(uint32_t index, const Style& s, const Mat& ctm, float opa
     }
     std::erase_if(pieces, [](const Piece& p) { return p.text.empty(); });
 
-    // 塊 (x か y が指定された文字から次の指定まで) ごとに、text-anchor で幅の分だけ戻す。
+    // 塊 (x か y が指定された文字から次の指定まで) ごとに、text-anchor で幅の分だけ戻す。塊の先頭の dx は基準の位置ごと
+    // ずらす (SVG 2 の文字の配置の手順では、基準は先頭の文字の dx を足した位置)。
     double x = 0.0;
     double y = 0.0;
     size_t chunk_start = 0;
@@ -3112,7 +3113,7 @@ bool SvgResolver::Text(uint32_t index, const Style& s, const Mat& ctm, float opa
             x = piece.at.x.value_or(static_cast<float>(x));
             y = piece.at.y.value_or(static_cast<float>(y));
             chunk_start = i;
-            chunk_left = x;
+            chunk_left = x + piece.at.dx;
         }
         x += piece.at.dx;
         y += piece.at.dy;

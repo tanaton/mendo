@@ -1528,25 +1528,29 @@ TEST_F(MermaidSvgTest, PlacesTspansByOwnPositions)
     };
     const Case kCases[] = {
         { R"svg(<text x="10" y="20">A<tspan x="30">B</tspan><tspan y="40">C</tspan>D</text>)svg",
-          { { L"A", 10.0f, 20.0f }, { L"B", 30.0f, 20.0f }, { L"C", 30.0f + b, 40.0f }, { L"D", 30.0f + b + c, 40.0f } } },
-        { R"svg(<text x="10" y="20">A<tspan x="50" y="60"></tspan>B</text>)svg", { { L"A", 10.0f, 20.0f }, { L"B", 10.0f + a, 20.0f } } },
-        { R"svg(<text><tspan x="10" y="20"> </tspan><tspan>B</tspan></text>)svg", { { L"B", 10.0f, 20.0f } } },
-        { R"svg(<text><tspan x="10" y="20"> </tspan><tspan x="30">B</tspan></text>)svg", { { L"B", 30.0f, 20.0f } } },
-        { R"svg(<text><tspan x="10" y="20"> </tspan><tspan y="40">B</tspan></text>)svg", { { L"B", 10.0f, 40.0f } } },
+         { { L"A", 10.0f, 20.0f }, { L"B", 30.0f, 20.0f }, { L"C", 30.0f + b, 40.0f }, { L"D", 30.0f + b + c, 40.0f } }                                              },
+        { R"svg(<text x="10" y="20">A<tspan x="50" y="60"></tspan>B</text>)svg",                        { { L"A", 10.0f, 20.0f }, { L"B", 10.0f + a, 20.0f } }       },
+        { R"svg(<text><tspan x="10" y="20"> </tspan><tspan>B</tspan></text>)svg",                       { { L"B", 10.0f, 20.0f } }                                   },
+        { R"svg(<text><tspan x="10" y="20"> </tspan><tspan x="30">B</tspan></text>)svg",                { { L"B", 30.0f, 20.0f } }                                   },
+        { R"svg(<text><tspan x="10" y="20"> </tspan><tspan y="40">B</tspan></text>)svg",                { { L"B", 10.0f, 40.0f } }                                   },
         // 並びの末尾の空白は除く。途中の並びの末尾の空白は残す。
-        { R"svg(<text x="0" y="20">A <tspan>B </tspan></text>)svg", { { L"A ", 0.0f, 20.0f }, { L"B", Width(L"A "), 20.0f } } },
-        { R"svg(<text x="0" y="20">A<tspan> </tspan> </text>)svg", { { L"A", 0.0f, 20.0f } } },
+        { R"svg(<text x="0" y="20">A <tspan>B </tspan></text>)svg",                                     { { L"A ", 0.0f, 20.0f }, { L"B", Width(L"A "), 20.0f } }    },
+        { R"svg(<text x="0" y="20">A<tspan> </tspan> </text>)svg",                                      { { L"A", 0.0f, 20.0f } }                                    },
         // title と desc は描かない。
-        { R"svg(<text x="0" y="20"><title>t</title>A<desc>d</desc></text>)svg", { { L"A", 0.0f, 20.0f } } },
+        { R"svg(<text x="0" y="20"><title>t</title>A<desc>d</desc></text>)svg",                         { { L"A", 0.0f, 20.0f } }                                    },
         // dx・dy は長さで、em は文字の大きさから求める (mermaid は sankey の文字に dy="0" を書く)。
-        { R"svg(<text x="0" y="20" dx="5" dy="3">A</text>)svg", { { L"A", 5.0f, 23.0f } } },
+        { R"svg(<text x="0" y="20" dx="5" dy="3">A</text>)svg",                                         { { L"A", 5.0f, 23.0f } }                                    },
         { R"svg(<text x="0" y="20" dy="0">A<tspan dx="0.5em" dy="4">B</tspan>C</text>)svg",
-          { { L"A", 0.0f, 20.0f }, { L"B", a + 8.0f, 24.0f }, { L"C", a + 8.0f + b, 24.0f } } },
-        { R"svg(<text><tspan x="10" y="20" dy="4"> </tspan><tspan>B</tspan></text>)svg", { { L"B", 10.0f, 24.0f } } },
+         { { L"A", 0.0f, 20.0f }, { L"B", a + 8.0f, 24.0f }, { L"C", a + 8.0f + b, 24.0f } }                                                                         },
+        { R"svg(<text><tspan x="10" y="20" dy="4"> </tspan><tspan>B</tspan></text>)svg",                { { L"B", 10.0f, 24.0f } }                                   },
         // text-anchor の塊は幅の分 (middle は半分) だけ戻す。y だけ指定した次の塊は、前の塊の文字の終わりから始める。
-        { R"svg(<text text-anchor="end" x="100" y="20">A<tspan y="40">B</tspan></text>)svg", { { L"A", 100.0f - a, 20.0f }, { L"B", 100.0f - b, 40.0f } } },
+        { R"svg(<text text-anchor="end" x="100" y="20">A<tspan y="40">B</tspan></text>)svg",            { { L"A", 100.0f - a, 20.0f }, { L"B", 100.0f - b, 40.0f } } },
         { R"svg(<text text-anchor="middle" x="100" y="20">A<tspan y="40">B</tspan></text>)svg",
-          { { L"A", 100.0f - a / 2.0f, 20.0f }, { L"B", 100.0f + a / 2.0f - b / 2.0f, 40.0f } } },
+         { { L"A", 100.0f - a / 2.0f, 20.0f }, { L"B", 100.0f + a / 2.0f - b / 2.0f, 40.0f } }                                                                       },
+        // 塊の先頭の dx は基準ごとずらし、途中の dx は塊の幅に入れる。
+        { R"svg(<text text-anchor="end" x="100" y="20" dx="10">A</text>)svg",                           { { L"A", 110.0f - a, 20.0f } }                              },
+        { R"svg(<text text-anchor="middle" x="100" y="20" dx="10">A<tspan dx="4">B</tspan></text>)svg",
+         { { L"A", 110.0f - (a + 4.0f + b) / 2.0f, 20.0f }, { L"B", 110.0f - (a + 4.0f + b) / 2.0f + a + 4.0f, 20.0f } }                                             },
     };
     for (const auto& k : kCases) {
         SCOPED_TRACE(k.body);
