@@ -242,21 +242,21 @@ protected:
         HANDLE events[ImageFolderWatcher::kMaxEvents];
         return watcher.EventHandles(events);
     }
-    // worker がフォルダを開き終えた結果を受け取る。path のフォルダを開いている最中でなくなれば true。
-    bool WaitUntilOpened(ImageFolderWatcher& watcher, const std::wstring& path)
+    // worker がフォルダを開き終えた結果を受け取る。全部受け取れば true。
+    bool WaitUntilOpened(ImageFolderWatcher& watcher)
     {
         std::vector<std::wstring> changed;
         return PollUntil([&] {
             watcher.CheckForChanges(changed);
-            return !watcher.IsOpening(path);
+            return !watcher.AwaitsWorker();
         });
     }
 
     TaskScheduler scheduler_{ 2 };
 };
 
-// フォルダは worker で開く。Watch は読み取りを発行せずに返り、開き終えるまで IsOpening が真で、開き終えたことを
-// CheckForChanges が知らせる (UI スレッドではファイルに触れない)。
+// フォルダは worker で開く。Watch は読み取りを発行せずに返り、開き終えた読み取りを CheckForChanges が受け取る
+// (UI スレッドではファイルに触れない)。
 TEST_F(ImageFolderWatcherTest, OpensFolderOnWorker)
 {
     const auto a = WriteTempFile(L"a.png", "1").native();
@@ -265,17 +265,15 @@ TEST_F(ImageFolderWatcherTest, OpensFolderOnWorker)
     {
         const WorkerGate gate(scheduler_, 2);
         watcher.Watch(a, &scheduler_);
-        EXPECT_TRUE(watcher.IsOpening(a));
-        EXPECT_TRUE(watcher.IsOpening((temp_dir_ / L"b.png").native())) << "同じフォルダの画像も待たせる";
-        EXPECT_FALSE(watcher.IsOpening(L"C:\\__mendo_other_dir__\\a.png"));
+        EXPECT_TRUE(watcher.AwaitsWorker());
         EXPECT_EQ(EventCount(watcher), 1u) << "worker の結果を待つイベントだけ";
-        EXPECT_FALSE(watcher.CheckForChanges(changed));
+        watcher.CheckForChanges(changed);
     }
     ASSERT_TRUE(DrainScheduler(scheduler_));
-    EXPECT_TRUE(watcher.CheckForChanges(changed)) << "開き終えたことを知らせる";
-    EXPECT_FALSE(watcher.IsOpening(a));
+    watcher.CheckForChanges(changed);
+    EXPECT_FALSE(watcher.AwaitsWorker());
     EXPECT_EQ(EventCount(watcher), 1u) << "フォルダの読み取りだけ";
-    EXPECT_FALSE(watcher.CheckForChanges(changed));
+    EXPECT_TRUE(changed.empty());
 
     // 開いている最中に登録した画像の更新も知らせる。
     WriteTempFile(L"a.png", "2");
@@ -287,18 +285,13 @@ TEST_F(ImageFolderWatcherTest, ClearWhileOpeningDropsTheResult)
 {
     const auto a = WriteTempFile(L"a.png", "1").native();
     ImageFolderWatcher watcher;
-    std::vector<std::wstring> changed;
     {
         const WorkerGate gate(scheduler_, 2);
         watcher.Watch(a, &scheduler_);
         watcher.Clear();
-        EXPECT_FALSE(watcher.IsOpening(a));
         watcher.Watch(a, &scheduler_);
-        EXPECT_TRUE(watcher.IsOpening(a));
     }
-    ASSERT_TRUE(WaitUntilOpened(watcher, a));
-    ASSERT_TRUE(DrainScheduler(scheduler_));
-    watcher.CheckForChanges(changed);
+    ASSERT_TRUE(WaitUntilOpened(watcher));
     EXPECT_EQ(EventCount(watcher), 1u) << "開き直した方の読み取りだけ";
 
     WriteTempFile(L"a.png", "2");
@@ -315,7 +308,7 @@ TEST_F(ImageFolderWatcherTest, ReportsOnlyWatchedImages)
     ImageFolderWatcher watcher;
     watcher.Watch(a, &scheduler_);
     watcher.Watch(b, &scheduler_);
-    ASSERT_TRUE(WaitUntilOpened(watcher, a));
+    ASSERT_TRUE(WaitUntilOpened(watcher));
     EXPECT_EQ(EventCount(watcher), 1u) << "同じフォルダの読み取りは 1 つ";
 
     WriteTempFile(L"other.png", "2");
@@ -334,7 +327,7 @@ TEST_F(ImageFolderWatcherTest, ReportsCreatedAndRenamedOverImages)
     const auto path = (temp_dir_ / L"later.png").native();
     ImageFolderWatcher watcher;
     watcher.Watch(path, &scheduler_);
-    ASSERT_TRUE(WaitUntilOpened(watcher, path));
+    ASSERT_TRUE(WaitUntilOpened(watcher));
 
     WriteTempFile(L"later.png", "1");
     EXPECT_FALSE(WaitForChanges(watcher).empty());
@@ -354,32 +347,21 @@ TEST_F(ImageFolderWatcherTest, WatchesUpToMaxFolders)
     ImageFolderWatcher watcher;
     const std::wstring missing = L"C:\\__mendo_no_such_dir__\\a.png";
     watcher.Watch(missing, &scheduler_);
-    ASSERT_TRUE(WaitUntilOpened(watcher, missing));
+    ASSERT_TRUE(WaitUntilOpened(watcher));
     EXPECT_EQ(EventCount(watcher), 0u);
     watcher.Clear();
 
     // worker が無ければ監視しない。
     watcher.Watch((temp_dir_ / L"a.png").native(), nullptr);
-    EXPECT_FALSE(watcher.IsOpening((temp_dir_ / L"a.png").native()));
+    EXPECT_FALSE(watcher.AwaitsWorker());
     EXPECT_EQ(EventCount(watcher), 0u);
 
-    std::wstring last_watched;
     for (size_t i = 0; i < ImageFolderWatcher::kMaxFolders + 2; ++i) {
         const auto dir = temp_dir_ / std::to_wstring(i);
         std::filesystem::create_directory(dir);
-        const auto path = (dir / L"a.png").native();
-        watcher.Watch(path, &scheduler_);
-        EXPECT_EQ(watcher.IsOpening(path), i < ImageFolderWatcher::kMaxFolders) << i;
-        if (i < ImageFolderWatcher::kMaxFolders) {
-            last_watched = path;
-        }
+        watcher.Watch((dir / L"a.png").native(), &scheduler_);
     }
-    // 結果は投函した順に届くとは限らないので、全部を待つ。
-    ASSERT_TRUE(PollUntil([&] {
-        std::vector<std::wstring> changed;
-        watcher.CheckForChanges(changed);
-        return EventCount(watcher) == ImageFolderWatcher::kMaxFolders && !watcher.IsOpening(last_watched);
-    }));
+    ASSERT_TRUE(WaitUntilOpened(watcher));
     EXPECT_EQ(EventCount(watcher), ImageFolderWatcher::kMaxFolders);
 
     WriteTempFile(std::to_wstring(ImageFolderWatcher::kMaxFolders) + L"\\a.png", "1");
@@ -398,7 +380,7 @@ TEST_F(ImageFolderWatcherTest, ForgetPathsKeepsFolderOpenForNextDocument)
     const auto b = WriteTempFile(L"b.png", "1").native();
     ImageFolderWatcher watcher;
     watcher.Watch(a, &scheduler_);
-    ASSERT_TRUE(WaitUntilOpened(watcher, a));
+    ASSERT_TRUE(WaitUntilOpened(watcher));
 
     watcher.ForgetPaths();
     EXPECT_EQ(EventCount(watcher), 1u) << "読み取りは残す";
@@ -406,8 +388,7 @@ TEST_F(ImageFolderWatcherTest, ForgetPathsKeepsFolderOpenForNextDocument)
     EXPECT_TRUE(WaitForChanges(watcher, std::chrono::milliseconds(200)).empty()) << "外した画像は知らせない";
 
     watcher.Watch(b, &scheduler_);
-    EXPECT_FALSE(watcher.IsOpening(b)) << "開き直さない";
-    EXPECT_FALSE(watcher.AwaitsWorker());
+    EXPECT_FALSE(watcher.AwaitsWorker()) << "開き直さない";
     WriteTempFile(L"b.png", "2");
     const auto changed = WaitForChanges(watcher);
     ASSERT_FALSE(changed.empty());
@@ -425,28 +406,22 @@ TEST_F(ImageFolderWatcherTest, ForgottenFoldersAreReplacedLeastRecentlyUsedFirst
         std::filesystem::create_directory(dir);
         paths.push_back((dir / L"a.png").native());
     }
-    const auto watch_all = [&](size_t count) {
-        for (size_t i = 0; i < count; ++i) {
-            watcher.Watch(paths[i], &scheduler_);
-        }
-        ASSERT_TRUE(PollUntil([&] {
-            std::vector<std::wstring> changed;
-            watcher.CheckForChanges(changed);
-            return !watcher.AwaitsWorker();
-        }));
-    };
-    watch_all(ImageFolderWatcher::kMaxFolders);
+    for (size_t i = 0; i < ImageFolderWatcher::kMaxFolders; ++i) {
+        watcher.Watch(paths[i], &scheduler_);
+    }
+    ASSERT_TRUE(WaitUntilOpened(watcher));
     ASSERT_EQ(EventCount(watcher), ImageFolderWatcher::kMaxFolders);
 
     // 次の文書は 1 番目のフォルダを使う。新しいフォルダは、今の文書が使っていない中でいちばん前に使った 0 番目と入れ替える。
     watcher.ForgetPaths();
     watcher.Watch(paths[1], &scheduler_);
-    EXPECT_FALSE(watcher.IsOpening(paths[1]));
+    EXPECT_FALSE(watcher.AwaitsWorker());
     watcher.Watch(paths.back(), &scheduler_);
-    EXPECT_TRUE(watcher.IsOpening(paths.back()));
+    EXPECT_TRUE(watcher.AwaitsWorker());
+    ASSERT_TRUE(WaitUntilOpened(watcher));
     watcher.Watch(paths[0], &scheduler_);
-    EXPECT_TRUE(watcher.IsOpening(paths[0])) << "やめたフォルダは開き直す";
-    watch_all(0);
+    EXPECT_TRUE(watcher.AwaitsWorker()) << "やめたフォルダは開き直す";
+    ASSERT_TRUE(WaitUntilOpened(watcher));
     EXPECT_EQ(EventCount(watcher), ImageFolderWatcher::kMaxFolders);
 
     WriteTempFile(L"1\\a.png", "1");
@@ -456,10 +431,10 @@ TEST_F(ImageFolderWatcherTest, ForgottenFoldersAreReplacedLeastRecentlyUsedFirst
     const std::wstring missing = L"C:\\__mendo_no_such_dir__\\a.png";
     watcher.Clear();
     watcher.Watch(missing, &scheduler_);
-    ASSERT_TRUE(WaitUntilOpened(watcher, missing));
+    ASSERT_TRUE(WaitUntilOpened(watcher));
     watcher.ForgetPaths();
     watcher.Watch(missing, &scheduler_);
-    EXPECT_TRUE(watcher.IsOpening(missing));
+    EXPECT_TRUE(watcher.AwaitsWorker());
 }
 
 // NotifyBufferHasTargetChange は ReadDirectoryChangesW の生バッファを解析する。

@@ -307,8 +307,7 @@ void ResourceManager::ApplyCachedImage(std::string_view src, const std::wstring&
     if (!delivered) {
         return;
     }
-    // フォルダの監視を開いている最中の画像は、開き終えてから読む (OnImageFolderEvent)。
-    const bool may_request = !host_.IsLoadingOtherDocument() && !image_watcher_.IsOpening(*abs_path);
+    const bool may_request = !host_.IsLoadingOtherDocument();
     if (!needs_bitmap) {
         // 届いたビットマップも捨て、範囲に入ったら読み直す。ファイルが更新された画像は、行の高さが変わりうるので寸法を読み直す。
         if ((!info || info->stale) && may_request) {
@@ -375,7 +374,6 @@ const std::wstring* ResourceManager::ResolveImagePath(std::string_view src, cons
     auto it = resolved_image_paths_.find(src);
     if (it == resolved_image_paths_.end()) {
         it = resolved_image_paths_.emplace(std::string{ src }, ResolveLocalPath(src, doc_dir)).first;
-        // 読むのは解決した後で、フォルダを開き終えるまでは読まない (IsOpening) ので、読んだ後の更新を取りこぼさない。
         if (!it->second.empty()) {
             image_watcher_.Watch(it->second, image_loader_.scheduler());
         }
@@ -386,13 +384,10 @@ const std::wstring* ResourceManager::ResolveImagePath(std::string_view src, cons
 void ResourceManager::OnImageFolderEvent()
 {
     const bool waiting = !changed_image_paths_.empty();
-    const bool opened = image_watcher_.CheckForChanges(changed_image_paths_);
+    image_watcher_.CheckForChanges(changed_image_paths_);
     // 書き込みの途中で読まないよう、最初の通知から間を置く。待つ間の通知ではタイマーを延ばさない。
     if (!waiting && !changed_image_paths_.empty()) {
         host_.SetTimer(app_timer::Id::IMAGE_RELOAD, app_timer::FILE_RELOAD_DEBOUNCE_MS);
-    }
-    if (opened) {
-        LoadImages();
     }
 }
 

@@ -106,11 +106,8 @@ public:
     static constexpr size_t kMaxEvents = kMaxFolders + 1;
 
     // abs_path の画像を監視に足す。初めてのフォルダなら scheduler の worker で開いて読み取りを発行する (フォルダごとに 1 回)。
-    // 開き終えるまで IsOpening が真になる。その間は画像を読まずに待てば、読んでから後の更新を取りこぼさない。
-    // まだ無いファイルも、置かれたら知らせる。scheduler が無ければ監視しない。
+    // 開き終えるまでの更新は知らせない。まだ無いファイルも、置かれたら知らせる。scheduler が無ければ監視しない。
     void Watch(const std::wstring& abs_path, TaskScheduler* scheduler);
-    // abs_path のフォルダを開いている最中か。開き終えたら (開けなくても) CheckForChanges が true を返す。
-    bool IsOpening(std::wstring_view abs_path) const noexcept;
     // worker の結果 (フォルダを開いた・短縮名を長い名前に直した) を待っているか。待つ間は EventHandles に受け箱のイベントが入る。
     bool AwaitsWorker() const noexcept
     {
@@ -125,8 +122,8 @@ public:
     // 待つイベントを out に入れ、その数を返す。out は kMaxEvents 以上。
     size_t EventHandles(std::span<HANDLE> out) const noexcept;
     // 届いた通知を調べ、更新された画像 (Watch に渡したパス) を changed に足す。同じパスが重なる (1 回の保存で通知が続く)。
-    // 通知が溢れたフォルダは、登録した画像を全部足す。開き終えたフォルダがあれば true (待たせていた画像を読ませる)。
-    bool CheckForChanges(std::vector<std::wstring>& changed);
+    // 通知が溢れたフォルダは、登録した画像を全部足す。
+    void CheckForChanges(std::vector<std::wstring>& changed);
 
 private:
     struct Folder {

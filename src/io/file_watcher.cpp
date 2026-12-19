@@ -250,24 +250,6 @@ void ImageFolderWatcher::Watch(const std::wstring& abs_path, TaskScheduler* sche
     }
 }
 
-bool ImageFolderWatcher::IsOpening(std::wstring_view abs_path) const noexcept
-{
-    // 画像の走査のたびに画像ごとに呼ばれる。開いている最中のフォルダは結果を待っているので、待ちが無ければパスを見ずに返す。
-    if (awaited_results_ == 0) {
-        return false;
-    }
-    // パスをフォルダに分けず (確保が要る)、フォルダの後ろがファイル名だけかを見る。
-    const size_t name_size = path_util::FilenameView(abs_path).size();
-    return std::ranges::any_of(folders_, [&](const Folder& f) {
-        if (!f.opening || abs_path.size() <= f.dir.size() || !path_util::iequal(abs_path.substr(0, f.dir.size()), f.dir)) {
-            return false;
-        }
-        // フォルダが区切りで終わる (ドライブの直下) なら、その後ろがすぐファイル名。
-        const size_t rest = abs_path.size() - f.dir.size();
-        return rest == name_size || (rest == name_size + 1 && path_util::IsPathSlash(abs_path[f.dir.size()]));
-    });
-}
-
 void ImageFolderWatcher::Clear() noexcept
 {
     if (!folders_.empty()) {
@@ -298,9 +280,8 @@ size_t ImageFolderWatcher::EventHandles(std::span<HANDLE> out) const noexcept
     return count;
 }
 
-bool ImageFolderWatcher::CheckForChanges(std::vector<std::wstring>& changed)
+void ImageFolderWatcher::CheckForChanges(std::vector<std::wstring>& changed)
 {
-    bool any_opened = false;
     if (awaited_results_ > 0) {
         for (WorkerResult& result : inbox_->Take()) {
             --awaited_results_;
@@ -318,7 +299,6 @@ bool ImageFolderWatcher::CheckForChanges(std::vector<std::wstring>& changed)
                 if (!it->read) {
                     it->paths.clear();
                 }
-                any_opened = true;
             }
             else {
                 AddNamed(it->paths, result.long_name, changed);
@@ -370,5 +350,4 @@ bool ImageFolderWatcher::CheckForChanges(std::vector<std::wstring>& changed)
             stop_reading(f);
         }
     }
-    return any_opened;
 }

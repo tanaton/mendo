@@ -197,7 +197,7 @@ private:
 };
 ```
 
-`Win32Window` は `ConfigService` の参照を受け取り、内部で `App` を `unique_ptr` で保持する。`Create` は `App::Init` の後、ウィンドウを DWM でクロークしたまま配置の復元 → `App::LoadInitialDocument` → `App::CreateRenderDevice` と進め、デバイス作成を待つ間に届いた `PARSE_COMPLETE` があれば取り込んでから初回描画（`UpdateWindow`）し、クロークを解く。`CreateRenderDevice` は D3D の作成を待つ間に、本文中の画像のフォルダの監視を開き終えるのも待って画像を頼み、デコードを作成の裏で進めて最初のフレームに入れる（`AwaitImageFoldersBeforeDevice`。5.1）。デバイスに依存しない起動時の通知（ファイルペインの列挙完了 `FILE_LISTED`・インライン数式の描画の依頼 `INLINE_MATH_REQUESTED`）は、デバイスの作成を待つ前と後の `TakeStartupMessages` で取り込む（一覧の行の文字レイアウトと数式の描画を、デバイスの作成と並行して進める）。検索バーの実体は Win32 の Edit コントロール（`search_edit_`）で、サブクラス化（`SearchEditProc`）して IME・キャレット同期を行う。Edit は comctl32 を読み込ませるので、起動時には作らず、初めて検索欄にフォーカスするときに `EnsureSearchEdit` で作る。
+`Win32Window` は `ConfigService` の参照を受け取り、内部で `App` を `unique_ptr` で保持する。`Create` は `App::Init` の後、ウィンドウを DWM でクロークしたまま配置の復元 → `App::LoadInitialDocument` → `App::CreateRenderDevice` と進め、デバイス作成を待つ間に届いた `PARSE_COMPLETE` があれば取り込んでから初回描画（`UpdateWindow`）し、クロークを解く。本文中の画像は起動時の文書を取り込んだときに頼むので、デコードは D3D の作成の裏で進み、`CreateRenderDevice` が最初のフレームに入れる（5.1）。デバイスに依存しない起動時の通知（ファイルペインの列挙完了 `FILE_LISTED`・インライン数式の描画の依頼 `INLINE_MATH_REQUESTED`）は、デバイスの作成を待つ前と後の `TakeStartupMessages` で取り込む（一覧の行の文字レイアウトと数式の描画を、デバイスの作成と並行して進める）。検索バーの実体は Win32 の Edit コントロール（`search_edit_`）で、サブクラス化（`SearchEditProc`）して IME・キャレット同期を行う。Edit は comctl32 を読み込ませるので、起動時には作らず、初めて検索欄にフォーカスするときに `EnsureSearchEdit` で作る。
 
 `App` は `Win32Window` を参照で受け取り（`app.h` は前方宣言だけで持つ）、検索欄のフォーカス（`effect::SearchFocus` / `SearchUnfocus`）をその場で頼む（メッセージを投げて後で処理させない）。描画後にホバーを引き直すときの非クライアント判定は、`WM_NCHITTEST` を送って引く。フォーカスの移動や入力欄の書き換えは `EN_CHANGE`・`WM_IME_ENDCOMPOSITION`・選択の同期を通じて `App::Dispatch` に入り直すが、`Dispatch` は副作用の一覧を呼び出しごとに持つので、外側の `Execute` の途中でも壊れない。文書の切り替えでは `DocumentOpenedAction` の reducer が先にクエリを空にしているので、入力欄を空にした `EN_CHANGE` は何もせず終わる。入力欄のドラッグ選択ではマウスが動くたびに `SearchFocus` が来るので、既にフォーカスがあれば選択（`EM_SETSEL`）を変えるだけにする。見えない Edit の置き場所は IME の変換窓の位置にしか効かないので、開くとき・`WM_SIZE`・変換の開始（`WM_IME_STARTCOMPOSITION`）で置き直す。
 
@@ -1562,10 +1562,10 @@ ReadDirectoryChangesW の通知バッファは 64KB（ネットワーク越し�
 
 本文中の画像のファイルは `ImageFolderWatcher`（`file_watcher.h`。`ResourceManager` が持つ）が監視する。画像のあるフォルダごとに読み取りを 1 つ発行し、通知の名前を登録した画像と照らす（更新時刻を定期的に見る形は、画像の枚数ぶんの問い合わせがネットワーク上で往復になるので採らなかった）。文書のフォルダは `FileWatcher` も監視しているが、対象を差し替える時期が違うので読み取りは共用しない。
 
-- **登録**: `ResourceManager::ResolveImagePath` が初めて解決した画像を `Watch` で足す。初めてのフォルダは画像を読む worker（`ImageLoader::scheduler`）で開き、開き終えるまで（`IsOpening`）そのフォルダの画像は読まない（読んでから監視を始めるまでの更新を取りこぼさない）。まだ無いファイルも、置かれたら知らせる。
+- **登録**: `ResourceManager::ResolveImagePath` が初めて解決した画像を `Watch` で足す。初めてのフォルダは画像を読む worker（`ImageLoader::scheduler`）で開く。画像は開き終えるのを待たずに読む（読んでから監視が始まるまでの間の更新は、次の更新まで出ない）。まだ無いファイルも、置かれたら知らせる。
 - **UI スレッドではファイルに触れない**: フォルダを開く・短縮名を長い名前に直す・読み取りを取り消して閉じる、はどれも worker で行う（切断されたネットワークドライブの画像を参照する文書で、フォルダごとに数秒〜数十秒ウィンドウが固まるため）。worker は結果を受け箱に置き、受け箱のイベントもフォルダの読み取りと一緒にメッセージループが待つ（`EventHandles`）。
 - **通知の照合**: 通知の名前を登録した画像のファイル名と大小無視で比べる。当たらなかった名前のうち 8.3 短縮名の形（12 文字以内で `~` の直後が数字）のものだけを worker で長い名前に直し、次の `CheckForChanges` で照らす（`~` だけで問い合わせると、エディタの一時ファイルの通知のたびに走る）。通知が溢れたフォルダは、登録した画像を全部更新されたとみなす。読み取りが失敗したフォルダ（消えたなど）は監視をやめる。
-- **読み直し**: `ResourceManager::OnImageFolderEvent` が更新された画像を控え、最初の通知から `IMAGE_RELOAD` タイマー（`FILE_RELOAD_DEBOUNCE_MS`）を掛ける。待つ間の通知ではタイマーを延ばさない（延ばすと、短い間隔で書き出され続ける画像がいつまでも出ない）。満了した `OnImageReloadTimer` は控えた画像を `ImageLoader::Invalidate` し（3.23）、先読み範囲の画像の読み直しを頼む（範囲の外の画像は、入ったときの走査が頼む）。フォルダを開き終えた知らせなら、待たせていた画像を読ませる（`LoadImages`）。
+- **読み直し**: `ResourceManager::OnImageFolderEvent` が更新された画像を控え、最初の通知から `IMAGE_RELOAD` タイマー（`FILE_RELOAD_DEBOUNCE_MS`）を掛ける。待つ間の通知ではタイマーを延ばさない（延ばすと、短い間隔で書き出され続ける画像がいつまでも出ない）。満了した `OnImageReloadTimer` は控えた画像を `ImageLoader::Invalidate` し（3.23）、先読み範囲の画像の読み直しを頼む（範囲の外の画像は、入ったときの走査が頼む）。
 - **監視の枠と文書の切り替え**: 監視するフォルダは `kMaxFolders`（8）まで（待つハンドルは `MsgWaitForMultipleObjects` に足すので増やしすぎない。イベントは受け箱の分を足して `kMaxEvents` = 9 まで）。別の文書を開いたら `ResourceManager::ForgetInlineImages` が `ForgetPaths` で登録した画像を外し、フォルダの読み取りは次の文書のために残す（開けなかったフォルダは次の文書で開き直す）。枠が埋まったら、今の文書の画像が無いフォルダから前に使った順にやめる（`Watch` は使ったフォルダを後ろへ寄せる）。今の文書の画像だけで枠を超えた分のフォルダの画像は、保持範囲を出て戻るまで更新が出ない。フォルダが変わったときだけ外していた頃は、同じフォルダの文書を渡り歩くと前の文書の画像のフォルダが枠を占め続け、使い切った後の文書では更新が出なかった。その後は開くたびにフォルダの監視ごと捨てていたが、同じフォルダの文書を渡り歩くたびに開き直すので、今の形にした。
 
 #### 3.11.3 AsyncLoadCoordinator — 非同期ロード制御
@@ -3251,7 +3251,7 @@ flowchart TD
 
     AWAIT --> TAKE[TakeStartupMessages<br>FILE_LISTED / INLINE_MATH_REQUESTED を<br>デバイスを待つ前に取り込む]
     HELP --> TAKE
-    TAKE --> DEV[App::CreateRenderDevice<br>画像のフォルダを開き終えるのを D3D の作成の裏で待ち<br>先行作成した D3D デバイスで D2D デバイス + Brushes<br>終わったデコードと図の結果を取り込む]
+    TAKE --> DEV[App::CreateRenderDevice<br>先行作成した D3D デバイスで D2D デバイス + Brushes<br>終わったデコードと図の結果を取り込む]
     DEV --> PEEK[PARSE_COMPLETE が届いていれば<br>OnParseComplete + TakeStartupMessages]
     PEEK --> SHOW[UpdateWindow → cloak 解除]
     SHOW --> LOOP[RunMessageLoop]
