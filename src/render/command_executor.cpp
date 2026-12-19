@@ -8,8 +8,6 @@
 #include <dwrite.h>
 #include <algorithm>
 #include <cmath>
-#include <new>
-#include <span>
 #include <vector>
 
 namespace {
@@ -78,6 +76,12 @@ public:
             rt->FillRectangle(rect, brush);
         }
         lines_.clear();
+    }
+
+    // 貯めたランだけを描く (線は Flush まで貯めておく)。
+    void FlushGlyphs(ID2D1RenderTarget* rt)
+    {
+        glyphs_.Flush(rt);
     }
 
     void AddLine(const D2D1_RECT_F& rect, ID2D1Brush* brush)
@@ -205,8 +209,11 @@ private:
         rt_->DrawEllipse(D2D1::Ellipse(at(10.5f, 5.5f), 1.2f * k, 1.2f * k), b, stroke);
     }
 
-    // ランをトークンの境界で分け、[cull_left, cull_right] に映らないグリフを飛ばす。境界がクラスタ (合字等) の途中なら、
-    // そのクラスタは後ろのトークンの色になる。グリフは右から左のランでも文字順に並び、原点が右端でペンが左へ進むだけ。
+    // ランをトークンの境界で分け、[cull_left, cull_right] に映らないグリフを飛ばして、映る区間をトークンの色で batch_ に貯め、
+    // ランの終わりで描く (同じ色の区間を 1 本にまとめ、トークンごとに描くより速い)。レイアウト全体でまとめると、行の多い
+    // コードブロックで遅くなる (BM_CodeBlockDraw/json_80 が 0.4 → 10ms)。境界がクラスタ (合字等) の途中なら、そのクラスタは
+    // 後ろのトークンの色になる。グリフは右から左のランでも文字順に並び、原点が右端でペンが左へ進むだけ。batch_ に載らない
+    // 右から左のランは区間ごとに描く。
     void DrawGlyphRunParts(float x, float y, DWRITE_MEASURING_MODE mode, const DWRITE_GLYPH_RUN& run, const DWRITE_GLYPH_RUN_DESCRIPTION& desc) const noexcept
     {
         const float direction = (run.bidiLevel & 1) != 0 ? -1.0f : 1.0f;
@@ -222,92 +229,43 @@ private:
         const float left = cmd_.cull_left - run.fontEmSize;
         const float right = cmd_.cull_right + run.fontEmSize;
         const auto past_end = [&] { return direction > 0.0f ? pen_x > right : pen_x < left; };
-        // [glyph, glyph_end) のうち映るグリフ [first, last) と、その両端のペンの位置。
-        struct Span {
-            uint32_t first;
-            uint32_t last;
-            float first_x;
-            float last_x;
-        };
-        const auto take_until = [&](uint32_t glyph_end) {
-            Span s{ glyph_end, glyph, pen_x, pen_x };
+        // [glyph, glyph_end) のうち映るグリフ [first, last) を、first のペンの位置から brush で描く。
+        const auto draw_until = [&](uint32_t glyph_end, ID2D1Brush* brush) {
+            uint32_t first = glyph_end;
+            uint32_t last = glyph;
+            float first_x = pen_x;
             for (; glyph < glyph_end && !past_end(); glyph++) {
                 const float next_x = pen_x + direction * run.glyphAdvances[glyph];
                 if (std::max(pen_x, next_x) >= left && std::min(pen_x, next_x) <= right) {
-                    if (s.first == glyph_end) {
-                        s.first = glyph;
-                        s.first_x = pen_x;
+                    if (first == glyph_end) {
+                        first = glyph;
+                        first_x = pen_x;
                     }
-                    s.last = glyph + 1;
-                    s.last_x = next_x;
+                    last = glyph + 1;
                 }
                 pen_x = next_x;
             }
-            return s;
-        };
-        const auto tokens = cmd_.syntax_tokens;
-
-        // 同じ色のグリフを 1 つのランに集め (間の別の色のグリフの送り幅は直前のグリフに足す)、色ごとに 1 回で描く。トークンごとに
-        // 描くより速い (BM_CodeBlockDraw が 1.5 → 0.35ms)。
-        struct BrushGlyphs {
-            ID2D1Brush* brush = nullptr;
-            float start_x = 0.0f;
-            float end_x = 0.0f;
-            std::vector<UINT16> indices;
-            std::vector<FLOAT> advances;
-            std::vector<DWRITE_GLYPH_OFFSET> offsets;
-        };
-        thread_local std::vector<BrushGlyphs> groups;
-        size_t used = 0;
-        const auto collect_until = [&](uint32_t glyph_end, ID2D1Brush* brush) {
-            const Span s = take_until(glyph_end);
-            if (s.first >= s.last) {
+            if (first >= last) {
                 return;
             }
-            const auto found = std::ranges::find(groups.begin(), groups.begin() + static_cast<ptrdiff_t>(used), brush, &BrushGlyphs::brush);
-            const auto index = static_cast<size_t>(found - groups.begin());
-            if (index == used) {
-                if (groups.size() == used) {
-                    groups.emplace_back();
-                }
-                BrushGlyphs& fresh = groups[used++];
-                fresh.brush = brush;
-                fresh.start_x = s.first_x;
-                fresh.indices.clear();
-                fresh.advances.clear();
-                fresh.offsets.clear();
-            }
-            BrushGlyphs& g = groups[index];
-            if (!g.advances.empty()) {
-                g.advances.back() += (s.first_x - g.end_x) * direction;
-            }
-            g.indices.insert(g.indices.end(), run.glyphIndices + s.first, run.glyphIndices + s.last);
-            g.advances.insert(g.advances.end(), run.glyphAdvances + s.first, run.glyphAdvances + s.last);
-            if (run.glyphOffsets) {
-                g.offsets.insert(g.offsets.end(), run.glyphOffsets + s.first, run.glyphOffsets + s.last);
-            }
-            g.end_x = s.last_x;
-        };
-        try {
-            // トークンは重ならず start 昇順なので、終端も昇順に並ぶ。
-            auto it = std::ranges::partition_point(tokens, [&](const SyntaxToken& t) { return t.start + t.length <= run_begin; });
-            for (; it != tokens.end() && it->start < run_end && !past_end(); ++it) {
-                collect_until(glyph_at(std::max(it->start, run_begin)), default_brush_);
-                collect_until(glyph_at(std::min(it->start + it->length, run_end)), BrushOr(SyntaxBrushId(it->type)));
-            }
-            collect_until(run.glyphCount, default_brush_);
-        } catch (const std::bad_alloc&) {
-            // 集めかけの組は数がそろっていないので、このランは描かない。
-            return;
-        }
-        for (const BrushGlyphs& g : std::span{ groups }.first(used)) {
             DWRITE_GLYPH_RUN part = run;
-            part.glyphCount = static_cast<UINT32>(g.indices.size());
-            part.glyphIndices = g.indices.data();
-            part.glyphAdvances = g.advances.data();
-            part.glyphOffsets = run.glyphOffsets ? g.offsets.data() : nullptr;
-            rt_->DrawGlyphRun(D2D1::Point2F(g.start_x, y), &part, g.brush, mode);
+            part.glyphCount = last - first;
+            part.glyphIndices = run.glyphIndices + first;
+            part.glyphAdvances = run.glyphAdvances + first;
+            part.glyphOffsets = run.glyphOffsets ? run.glyphOffsets + first : nullptr;
+            if (!batch_.Add(first_x, y, mode, part, brush)) {
+                rt_->DrawGlyphRun(D2D1::Point2F(first_x, y), &part, brush, mode);
+            }
+        };
+        const auto tokens = cmd_.syntax_tokens;
+        // トークンは重ならず start 昇順なので、終端も昇順に並ぶ。
+        auto it = std::ranges::partition_point(tokens, [&](const SyntaxToken& t) { return t.start + t.length <= run_begin; });
+        for (; it != tokens.end() && it->start < run_end && !past_end(); ++it) {
+            draw_until(glyph_at(std::max(it->start, run_begin)), default_brush_);
+            draw_until(glyph_at(std::min(it->start + it->length, run_end)), BrushOr(SyntaxBrushId(it->type)));
         }
+        draw_until(run.glyphCount, default_brush_);
+        batch_.FlushGlyphs(rt_);
     }
     void FillLine(float x, float top, float width, float thickness, IUnknown* effect) const noexcept
     {
