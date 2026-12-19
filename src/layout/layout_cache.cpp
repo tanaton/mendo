@@ -237,11 +237,9 @@ void LayoutCache::EvictTextLayouts(size_t first_keep_inclusive, size_t last_keep
 {
     // keep の外の全ノードを見る。layout を作ったノードの範囲を覚えて絞るのは数十万ノードの文書でしか効かず、layout を作る経路が
     // どれも範囲を記録する約束が要る (記録し忘れた layout は捨てられなくなる)。
-    for (size_t i = 0; i < entries_.size(); ++i) {
-        if (i < first_keep_inclusive || i >= last_keep_exclusive) {
-            EvictEntryLayout(entries_[i], released_layouts_);
-        }
-    }
+    IndexRange{ 0, entries_.size() }.ShrinkTo(first_keep_inclusive, last_keep_exclusive, [&](size_t i) noexcept {
+        EvictEntryLayout(entries_[i], released_layouts_);
+    });
 }
 
 void LayoutCache::EvictInvisibleTableRows(std::span<const size_t> table_indices, YRange keep) noexcept

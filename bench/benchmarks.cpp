@@ -2013,20 +2013,6 @@ BENCHMARK_DEFINE_F(Reload, CarryOverUnchanged)(benchmark::State& state)
 }
 BENCHMARK_REGISTER_F(Reload, CarryOverUnchanged)->UseManualTime()->Iterations(3)->Unit(benchmark::kMicrosecond);
 
-// 保存した直後の 1 回目の EvictTextLayouts。旧キャッシュで layout を持っていたのは末尾近く (編集している所) だけ。
-BENCHMARK_DEFINE_F(Reload, FirstEvictAfterCarryOver)(benchmark::State& state)
-{
-    const size_t n = new_doc_->GetNodes().size();
-    const size_t keep_begin = n - std::min<size_t>(n, 200);
-    for (auto _ : state) {
-        ResetCaches();
-        old_cache_.EvictTextLayouts(keep_begin, old_cache_.size());
-        layout::CarryOverUnchanged(old_doc_->GetNodes(), old_cache_, new_doc_->GetNodes(), new_cache_, ends_);
-        state.SetIterationTime(SecondsOf([&] { new_cache_.EvictTextLayouts(keep_begin, n); }));
-    }
-}
-BENCHMARK_REGISTER_F(Reload, FirstEvictAfterCarryOver)->UseManualTime()->Iterations(10)->Unit(benchmark::kMicrosecond);
-
 BENCHMARK_DEFINE_F(Reload, MakeEstimatedLayoutCache)(benchmark::State& state)
 {
     for (auto _ : state) {

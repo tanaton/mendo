@@ -42,14 +42,10 @@ struct IndexRange {
         return begin >= end;
     }
     // 間の番号も含めた 1 つの範囲に広げる。
-    constexpr void Add(size_t first, size_t last_plus_1) noexcept
-    {
-        begin = empty() ? first : std::min(begin, first);
-        end = std::max(end, last_plus_1);
-    }
     constexpr void Add(size_t i) noexcept
     {
-        Add(i, i + 1);
+        begin = empty() ? i : std::min(begin, i);
+        end = std::max(end, i + 1);
     }
     // 範囲のうち [keep_begin, keep_end) の外の番号を fn に渡し、keep との重なりに縮める。
     template <class Fn>
