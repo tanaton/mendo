@@ -1,6 +1,5 @@
 #include <gtest/gtest.h>
 #include "nav.h"
-#include <algorithm>
 #include <format>
 #include <optional>
 #include <random>
@@ -281,76 +280,22 @@ TEST_F(NavHistoryTest, ReturningToShownDocumentSettlesAtCurrentPosition)
     EXPECT_FALSE(hist_.CanGoForward());
 }
 
-TEST_F(NavHistoryTest, MaxHistoryCapsBackStack)
-{
-    for (size_t i = 0; i < NavHistory::MAX_HISTORY * 2; ++i) {
-        hist_.Push({ L"file_" + std::to_wstring(i) + L".md", static_cast<int>(i), 0.0f });
-    }
-    ASSERT_EQ(hist_.BackSize(), NavHistory::MAX_HISTORY);
-
-    // 上限を超えたら最も古い履歴から捨てる。
-    const int newest = static_cast<int>(NavHistory::MAX_HISTORY * 2) - 1;
-    const int oldest_kept = static_cast<int>(NavHistory::MAX_HISTORY);
-    NavEntry out;
-    ASSERT_TRUE(hist_.GoBack({ L"now.md", 0, 0.0f }, out));
-    EXPECT_EQ(out.node, newest);
-    while (hist_.CanGoBack()) {
-        ASSERT_TRUE(hist_.GoBack(NavEntry{ out }, out));
-    }
-    EXPECT_EQ(out.node, oldest_kept);
-}
-
-// 上限で押し出された最古の履歴も、Rollback で戻る。
-TEST_F(NavHistoryTest, RollbackAtCapRestoresEvictedOldest)
-{
-    for (size_t i = 0; i < NavHistory::MAX_HISTORY; ++i) {
-        hist_.Push({ L"file.md", static_cast<int>(i), 0.0f });
-    }
-    hist_.PushPending({ L"file.md", -1, 0.0f });
-    ASSERT_EQ(hist_.BackSize(), NavHistory::MAX_HISTORY);
-    hist_.RollbackPending();
-    ASSERT_EQ(hist_.BackSize(), NavHistory::MAX_HISTORY);
-
-    NavEntry out;
-    ASSERT_TRUE(hist_.GoBack({ L"now.md", 0, 0.0f }, out));
-    EXPECT_EQ(out.node, static_cast<int>(NavHistory::MAX_HISTORY) - 1);
-    while (hist_.CanGoBack()) {
-        ASSERT_TRUE(hist_.GoBack(NavEntry{ out }, out));
-    }
-    EXPECT_EQ(out.node, 0);
-}
-
 // ─── ランダム操作列の性質 ───
-// 容量上限と戻る/進むの組み合わせは例示テストでは踏み切れない (GoForward の容量超過 0a8b2a4 は回帰テスト無しだった)。
+// 確定待ちと戻る/進むの組み合わせは例示テストでは踏み切れない。
 
 namespace {
 
 void RunNavHistoryProperties(uint32_t seed)
 {
-    constexpr size_t max = NavHistory::MAX_HISTORY;
     NavHistory hist;
     std::mt19937 rng(seed);
-    auto pick = [&](int lo, int hi) {
-        return std::uniform_int_distribution<int>(lo, hi)(rng);
-    };
     // 最初の仮の操作の前のサイズ。取り消しでここへ戻る。
     std::optional<std::pair<size_t, size_t>> before_pending;
-
-    // 一様に選ぶと上限に届く前に Clear される。積むだけ・戻るだけ・進むだけの区間を混ぜ、上限と空の両端を踏む。
-    constexpr std::pair<int, int> kOpRanges[] = { { 0, 48 }, { 49, 72 }, { 73, 97 }, { 0, 99 } };
-    std::pair<int, int> op_range = kOpRanges[3];
-    int segment_left = 0;
-    bool reached_max = false;
     int next_node = 0;
 
-    // 上限に届くのは seed あたり 2〜4 回 (seed=1 の最初は 17020 歩目) なので、歩数は減らさない。
     for (int step = 0; step < 30000; ++step) {
-        if (segment_left-- == 0) {
-            op_range = kOpRanges[pick(0, 3)];
-            segment_left = pick(1, 3 * static_cast<int>(max));
-        }
         const NavEntry cur{ L"a.md", next_node++, 0.0f };
-        const int op = pick(op_range.first, op_range.second);
+        const int op = std::uniform_int_distribution<int>(0, 99)(rng);
         std::string_view label;
         // 9 万ステップで毎回文字列を組むと遅いので、失敗したときだけ組む。
         const auto ctx = [&] { return std::format("seed={} step={} op={}", seed, step, label); };
@@ -359,7 +304,7 @@ void RunNavHistoryProperties(uint32_t seed)
             hist.Push(cur);
             // 確定待ちの間は、取り消しても残る移動として積む。
             if (before_pending) {
-                *before_pending = { std::min(before_pending->first + 1, max), 0 };
+                *before_pending = { before_pending->first + 1, 0 };
             }
             else {
                 ASSERT_FALSE(hist.CanGoForward()) << ctx();
@@ -417,11 +362,7 @@ void RunNavHistoryProperties(uint32_t seed)
             hist = NavHistory{};
             before_pending.reset();
         }
-
-        ASSERT_LE(hist.BackSize() + hist.ForwardSize(), max) << ctx();
-        reached_max |= hist.BackSize() + hist.ForwardSize() == max;
     }
-    EXPECT_TRUE(reached_max) << "seed=" << seed << " で上限に届いていない";
 }
 
 } // namespace

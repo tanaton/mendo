@@ -1,15 +1,6 @@
 #include "nav.h"
-#include <algorithm>
 #include <cstdlib>
 #include <utility>
-
-void NavHistory::PushCapped(std::deque<NavEntry>& stack, NavEntry e)
-{
-    stack.push_back(std::move(e));
-    if (stack.size() > MAX_HISTORY) {
-        stack.pop_front();
-    }
-}
 
 int NavHistory::PendingSteps() const noexcept
 {
@@ -20,7 +11,7 @@ int NavHistory::PendingSteps() const noexcept
 size_t NavHistory::BackSize() const noexcept
 {
     if (std::holds_alternative<PendingOpen>(pending_)) {
-        return std::min(back_stack_.size() + 1, MAX_HISTORY);
+        return back_stack_.size() + 1;
     }
     return static_cast<size_t>(static_cast<ptrdiff_t>(back_stack_.size()) + PendingSteps());
 }
@@ -40,16 +31,11 @@ void NavHistory::Push(NavEntry current)
             // 移動先は進む履歴にあり、この移動で消える。別のファイルを開くのと同じにする。
             pending_ = PendingOpen{ std::move(traverse->left) };
         }
-        else if (static_cast<size_t>(-traverse->steps) == MAX_HISTORY) {
-            // 移動先が最古の履歴で、積むと押し出されるので、移動元は積まない。
-            forward_stack_.clear();
-            return;
-        }
         else {
             --traverse->steps;
         }
     }
-    PushCapped(back_stack_, std::move(current));
+    back_stack_.push_back(std::move(current));
     forward_stack_.clear();
 }
 
@@ -61,12 +47,11 @@ void NavHistory::PushPending(NavEntry current)
 void NavHistory::CommitOpened(NavEntry left)
 {
     if (std::holds_alternative<PendingOpen>(pending_)) {
-        PushCapped(back_stack_, std::move(left));
+        back_stack_.push_back(std::move(left));
         forward_stack_.clear();
     }
     else if (const auto* traverse = std::get_if<PendingTraverse>(&pending_)) {
         // 表示していた文書から移動先の手前までを、移動した向きと反対のスタックへ移す。移動先は表示中になるので外す。
-        // 移した数だけ外すので、上限は超えない。
         auto& from = traverse->steps < 0 ? back_stack_ : forward_stack_;
         auto& to = traverse->steps < 0 ? forward_stack_ : back_stack_;
         to.push_back(std::move(left));

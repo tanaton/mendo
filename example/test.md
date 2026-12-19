@@ -1779,8 +1779,6 @@ struct NavEntry {
 
 class NavHistory {
 public:
-    static constexpr size_t MAX_HISTORY = 1024;
-
     // 表示中の文書の中の移動。別の文書の読み込み中は、読み込みより前の移動として積む (取り消しても残る)。
     void Push(NavEntry current);
     // 別ファイルを開く前の仮の Push。ロード結果で確定 (CommitOpened) か取り消し (RollbackPending / FailPending) をする。
@@ -1808,7 +1806,7 @@ private:
 };
 ```
 
-戻る/進むスタックは `NavEntry` をそのまま `std::deque` に積み、各エントリがファイルパスを持つ（履歴は最大 1024 件程度なので、パスのインターン化は行わない）。容量を超えたら最古のエントリを捨てる。位置はノード単位で表現するため、ファイルが編集されて絶対 y 座標が変わっても同一ノードに戻れる。
+戻る/進むスタックは `NavEntry` をそのまま `std::deque` に積み、各エントリがファイルパスを持つ（ユーザーの移動のたびに 1 件積むだけなので、パスのインターン化は行わない）。件数に上限は設けない（上限が要るほど溜まらない）。位置はノード単位で表現するため、ファイルが編集されて絶対 y 座標が変わっても同一ノードに戻れる。
 
 別ファイルへの移動（`PushPending` と、別ファイルへの `GoBack` / `GoForward`）は確定待ち（`pending_` の `PendingOpen` / `PendingTraverse`）にし、確定するまで両スタックを変えない。ロードが終わったら `DocumentOpenedAction` で `CommitOpened` し、表示していた文書は差し替えた時点の位置（`DocumentOpenedAction::left`。読み込みの間にスクロールや見出しへの移動をした分を含む）で履歴に入る。取り消し（次のロードの開始など）なら `RollbackPending` で確定待ちを捨てるだけでよい。失敗（`LoadFailedAction`）なら `FailPending` で、戻る/進むの移動先だったファイルも履歴から外す（残すと押すたびに同じファイルで失敗し、その先の履歴へ移れない）。開けなかったファイルの分だけ履歴が重複したり、戻る/進むの位置がずれたりしないためである。ロード中に次の操作が来たら、ロード中の文書はまだ表示されていないので、`PushPending` は前の仮の操作を置き換え、戻る/進むの連続はロード中の移動先を起点に続ける（確定した履歴の上の移動数 `PendingTraverse::steps` を足していき、続けた操作は `RollbackPending` でまとめて取り消す）。表示中のファイル内への戻る/進む（続けて押して表示中の文書へ戻ったときを含む）はロードを伴わないので、その場で確定する（`CommitPending`）。`Push` は確定待ちを確定させず、別の文書の読み込み中なら読み込みより前の移動として積む（取り消しても残る）。同じファイルの開き直しはリロードとして終わり確定が来ないので、`PushPending` ではなく `Push` で積む。
 
@@ -3502,7 +3500,6 @@ build/tests/Release/mendo_tests.exe --gtest_brief=1
 #### NavHistory テスト
 
 - [x] Push / GoBack / GoForward
-- [x] 履歴上限（MAX_HISTORY = 1024、超過時は最古を破棄）
 - [x] 参照モデルとのランダム操作比較
 - [x] ロード中（保留中）に次の移動が重なる連続操作
 - [x] ファイル切替時の履歴保持
