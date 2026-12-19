@@ -73,21 +73,19 @@ enum class TableAlign : uint8_t {
 
 // テーブル専用データ (Table ノードのみ確保)。SoA で全セルを 1 本の concat_text につなぎ、offset 表でセルを O(1) で引く。
 // 不変条件:
-//   cell_text_starts.size() == row_count * col_count + 1 (md4c は短い行も列数ぶんのセルで出す)
+//   cell_text_starts.size() == cell_run_starts.size() == row_count * col_count + 1 (md4c は短い行も列数ぶんのセルで出す)
 //   最後のセル以外は直後に区切り ('\t' / '\n') を 1 つ持つ
 //   cell_text_starts.back() == concat_text.size()
-//   all_runs が空なら cell_run_starts も空。そうでなければ
-//   cell_run_starts.size() == cell_text_starts.size() かつ cell_run_starts.back() == all_runs.size()
+//   cell_run_starts.back() == all_runs.size()
 struct NodeTableData {
-    // 全セルテキストを linearized 形式で連結 ("cell\tcell\ncell\tcell")。TextArena の上にある (小さな表は写したもの、
-    // 大きな表はパースで伸ばした置き場を引き取ったもの)。
+    // 全セルテキストを linearized 形式で連結 ("cell\tcell\ncell\tcell")。パースで組んだものを TextArena へ写してある。
     std::string_view concat_text;
     // 全セルの TextRun を連結。run.start は cell-local offset (layout は cell スライス単位で作成されるため)。
     // concat_text と同じく TextArena の上にある。
     std::span<const TextRun> all_runs;
     // 各セルの concat_text 内開始 offset。番兵末尾 = concat_text.size()。
     std::vector<uint32_t> cell_text_starts;
-    // 各セルの all_runs 内開始 offset。番兵末尾 = all_runs.size()。run の無い表では空。
+    // 各セルの all_runs 内開始 offset。番兵末尾 = all_runs.size()。run の無い表も持つ (持たずに済ませるのは大きな表でしか効かない)。
     std::vector<uint32_t> cell_run_starts;
     // 列単位の align (GitHub Markdown では align は列ごと)
     std::vector<TableAlign> aligns;
@@ -144,9 +142,6 @@ struct NodeTableData {
 
     constexpr std::span<const TextRun> CellRuns(size_t idx) const noexcept
     {
-        if (all_runs.empty()) {
-            return {};
-        }
         const auto start = cell_run_starts[idx];
         const auto end = cell_run_starts[idx + 1];
         return { all_runs.data() + start, static_cast<size_t>(end - start) };

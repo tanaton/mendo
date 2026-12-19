@@ -96,11 +96,9 @@ struct ParseContext : NodeStorage {
     // 指すか arena へコピーされる。runs は伸長のたびに確保し直さないよう、ここに貯めて 1 回だけコピーする。
     ReservedArray<char> current_text;
     std::vector<TextRun> current_runs;
-    // 表の全セルの本文 (NodeTableData::concat_text) を組む置き場。表を閉じたら、小さな表は arena へ写し、大きな表は
-    // 写さずに arena へ引き取らせて取り直す。
+    // 表の全セルの本文 (NodeTableData::concat_text) を組む置き場。表を閉じたら arena へ写し、空にして次の表で使い回す。
     ReservedArray<char> table_text;
-    // 表の全セルの run (NodeTableData::all_runs) を組む置き場。表を閉じたら table_text と同じく arena へ写すか引き取らせる
-    // (KeepTableBuffer)。
+    // 表の全セルの run (NodeTableData::all_runs) を組む置き場。表を閉じたら table_text と同じく arena へ写す。
     ReservedArray<TextRun> table_runs;
     // 文字参照を解いた href / src (AttributeText)。
     std::string attr_scratch;
@@ -597,21 +595,9 @@ struct ParseContext : NodeStorage {
         }
         // セル内: cell_text_starts / cell_run_starts の back() は TD/TH 進入時に積んだ現在セルの開始位置。
         auto* const tbl = current_node->table_data();
-        if (tbl->cell_run_starts.empty()) {
-            StartCellRunStarts(*tbl);
-        }
         if (table_runs.size() - tbl->cell_run_starts.back() < kMaxRunsPerText) {
             table_runs.push_back(MakeRun(pending_run_start - tbl->cell_text_starts.back(), length));
         }
-    }
-
-    // 装飾もリンクも無い表は cell_run_starts を持たない。セルごとに 4 byte なので、短いセルの多い大きな表で効く。
-    // 最初の run を積むときに、ここまでのセル (run は無い) の開始位置を埋める。
-    // 以後はセルに入るたびに積むので、表のセル数分を cell_text_starts と同じだけ確保しておく。
-    static void StartCellRunStarts(NodeTableData& tbl)
-    {
-        tbl.cell_run_starts.reserve(tbl.cell_text_starts.capacity());
-        tbl.cell_run_starts.resize(tbl.cell_text_starts.size(), 0);
     }
 };
 
@@ -629,23 +615,6 @@ void BeginListItem(ParseContext* ctx, const MD_BLOCK_LI_DETAIL* li)
     }
 }
 
-// 表を閉じたときに、組んだ本文か run の置き場 buf を arena に残す。小さな表は arena に詰めて写して置き場を空にする (表ごとに
-// ページ単位でコミットすると、小さな表の多い文書で commit が増える)。大きな表は写さずに引き取らせ、使わない末尾のコミットを外す
-// (伸びるたびに写すと最後の倍の余りを持ち続け、終わりに写すと表の終わりで倍を持つ)。置き場は reserve 個で取り直す。
-template <class T>
-std::span<const T> KeepTableBuffer(TextArena& arena, ReservedArray<T>& buf, size_t reserve)
-{
-    constexpr size_t kOwnTableBytes = 1024 * 1024;
-    if (buf.size() * sizeof(T) <= kOwnTableBytes) {
-        const std::span<const T> copied = arena.Copy(buf);
-        buf.clear();
-        return copied;
-    }
-    buf.shrink_to_fit();
-    const auto kept = arena.Adopt(std::exchange(buf, ReservedArray<T>(reserve)));
-    return { kept.data(), kept.size() };
-}
-
 void BeginTable(ParseContext* ctx, const MD_BLOCK_TABLE_DETAIL* detail)
 {
     ctx->BeginNode(NodeType::Table);
@@ -660,6 +629,7 @@ void BeginTable(ParseContext* ctx, const MD_BLOCK_TABLE_DETAIL* detail)
     tbl->col_count = static_cast<uint16_t>(detail->col_count);
     const size_t total_cells = total_rows * tbl->col_count;
     tbl->cell_text_starts.reserve(total_cells + 1);
+    tbl->cell_run_starts.reserve(total_cells + 1);
     tbl->aligns.reserve(tbl->col_count);
 }
 
@@ -680,9 +650,7 @@ void BeginTableCell(ParseContext* ctx, const MD_BLOCK_TD_DETAIL* detail)
         ctx->table_text.push_back('\n');
     }
     tbl->cell_text_starts.push_back(static_cast<uint32_t>(ctx->table_text.size()));
-    if (!tbl->cell_run_starts.empty()) {
-        tbl->cell_run_starts.push_back(static_cast<uint32_t>(ctx->table_runs.size()));
-    }
+    tbl->cell_run_starts.push_back(static_cast<uint32_t>(ctx->table_runs.size()));
     ctx->active_text_buffer = &ctx->table_text;
 
     // 列単位の align は header 行 (1 行目) で決まる。col_count は BeginTable で確定済み。
@@ -696,9 +664,7 @@ void FinalizeTableOffsets(NodeTableData& tbl, size_t text_size, size_t run_count
 {
     assert(tbl.cell_text_starts.size() == tbl.CellCount());
     tbl.cell_text_starts.push_back(static_cast<uint32_t>(text_size));
-    if (!tbl.cell_run_starts.empty()) {
-        tbl.cell_run_starts.push_back(static_cast<uint32_t>(run_count));
-    }
+    tbl.cell_run_starts.push_back(static_cast<uint32_t>(run_count));
 }
 
 // md4c は参照の中身をテキストで渡さないので、GitHub と同じく脚注番号を定義へのリンクとして補う。
@@ -1033,11 +999,12 @@ int OnLeaveBlock(ParseContext* ctx, MD_BLOCKTYPE type, void* /*detail*/)
         assert(cn && cn->has_table());
         auto* const tbl = cn->table_data();
         FinalizeTableOffsets(*tbl, ctx->table_text.size(), ctx->table_runs.size());
-        // 引き取らせた置き場は、残りの入力の長さで取り直す。
-        const size_t rest = ctx->markdown.size() - std::min(ctx->last_source_offset, ctx->markdown.size());
-        const auto text = KeepTableBuffer(ctx->arena, ctx->table_text, rest + 64);
-        tbl->concat_text = { text.data(), text.size() };
-        tbl->all_runs = KeepTableBuffer(ctx->arena, ctx->table_runs, rest / 4 + 64);
+        // 組んだ本文と run を arena に詰めて写し、置き場は空にして使い回す (表ごとにページ単位でコミットすると、小さな表の多い文書で
+        // commit が増える)。大きな表も写す。置き場ごと引き取らせればパース中に表を 2 つ持たずに済むが、1MB を超える表でしか効かない。
+        tbl->concat_text = ctx->arena.CopyText(ctx->table_text.view());
+        tbl->all_runs = ctx->arena.Copy(ctx->table_runs);
+        ctx->table_text.clear();
+        ctx->table_runs.clear();
         if (std::ranges::any_of(tbl->all_runs, &TextRun::math)) {
             ctx->indices.math_indices.push_back(ctx->CurrentNodeIndex());
         }

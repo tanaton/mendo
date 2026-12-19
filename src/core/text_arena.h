@@ -286,19 +286,6 @@ public:
                  .runs = { reinterpret_cast<const TextRun*>(p + url_bytes), runs.size() } };
     }
 
-    // 組んだ置き場を写さずに引き取る (大きな表の本文)。ReservedArray は動かしても要素の場所が変わらないので、返した view は
-    // arena と同じ寿命の間有効。
-    std::string_view Adopt(ReservedArray<char>&& text)
-    {
-        return adopted_.emplace_back(std::move(text)).view();
-    }
-    // 組んだ run の置き場を写さずに引き取る (大きな表の run)。
-    std::span<const TextRun> Adopt(ReservedArray<TextRun>&& runs)
-    {
-        const auto& kept = adopted_runs_.emplace_back(std::move(runs));
-        return { kept.data(), kept.size() };
-    }
-
 private:
     static constexpr size_t kMinChunkSize = 4 * 1024;
     static constexpr size_t kMaxChunkSize = 1024 * 1024;
@@ -332,8 +319,6 @@ private:
     }
 
     std::vector<std::unique_ptr<std::byte[]>> chunks_;
-    std::vector<ReservedArray<char>> adopted_;
-    std::vector<ReservedArray<TextRun>> adopted_runs_;
     std::byte* cur_ = nullptr;
     std::byte* end_ = nullptr;
     size_t next_chunk_size_ = kMinChunkSize;

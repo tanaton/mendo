@@ -2968,7 +2968,7 @@ classDiagram
     class NodeTableData {
         +string_view concat_text (SoA。TextArena 上)
         +vector~TextRun~ all_runs
-        +vector~uint32_t~ cell_text_starts / cell_run_starts (run の無い表では空)
+        +vector~uint32_t~ cell_text_starts / cell_run_starts
         +vector~TableAlign~ aligns
         +uint32_t row_count
         +uint16_t col_count

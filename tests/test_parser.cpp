@@ -554,7 +554,7 @@ TEST(Parser, TableConcatStructure)
     EXPECT_EQ(tbl->cell_text_starts[2], 4u);
     EXPECT_EQ(tbl->cell_text_starts[3], 6u);
     EXPECT_EQ(tbl->cell_text_starts[4], 7u);
-    EXPECT_TRUE(tbl->cell_run_starts.empty()) << "装飾の無い表は持たない";
+    EXPECT_EQ(tbl->cell_run_starts, (std::vector<uint32_t>{ 0, 0, 0, 0, 0 })) << "装飾の無い表も持つ";
     EXPECT_TRUE(tbl->IsHeaderRow(0));
     EXPECT_FALSE(tbl->IsHeaderRow(1));
     EXPECT_EQ(tbl->aligns.size(), 2u);
@@ -564,9 +564,8 @@ TEST(Parser, TableConcatStructure)
     EXPECT_EQ(tbl->GetCellText(1, 1), "2");
 }
 
-// 最初の装飾が途中のセルに来ても、それより前のセルの run の開始位置を埋めてセルごとの run を引ける。
-// 足りない行のセルも run の無いセルとして埋まる。
-TEST(Parser, TableCellRunStartsBackfilledAtFirstRun)
+// 装飾が途中のセルにだけあっても、セルごとの run を引ける。足りない行のセルも run の無いセルとして並ぶ。
+TEST(Parser, TableCellRunStartsCoverEveryCell)
 {
     for (const std::string_view md : { std::string_view{ "| a | b |\n|---|---|\n| c | **d** |\n| e | f |" },
                                        std::string_view{ "| a | b |\n|---|---|\n| c | **d** |\n| e |" } }) {
