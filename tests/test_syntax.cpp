@@ -488,9 +488,6 @@ TEST(Syntax, TokenCount)
         { "VimLuaHeredoc/Keyword", kVimLuaHeredoc, Vim, Keyword, 3 },
         { "VimLuaHeredoc/Type", kVimLuaHeredoc, Vim, Type, 1 },
         { "VimLuaInline", "lua require('x').setup()", Vim, Function, 1 },
-        // let のヒアドキュメント本文は文字列で、" もコメントではない
-        { "VimLetHeredoc/String", "let lines =<< trim END\n  a \" b\n  END\necho lines", Vim, String, 1 },
-        { "VimLetHeredoc/Comment", "let lines =<< trim END\n  a \" b\n  END\necho lines", Vim, Comment, 0 },
     };
     for (const auto& c : kCases) {
         SCOPED_TRACE(c.name);
@@ -962,8 +959,6 @@ TEST(SyntaxSequence, VimHeredocNeedsMarkerRightAfterCommand)
     // 行の途中のシフト演算子 << をヒアドキュメントと読むと、文書の残りが埋め込み言語になる
     ExpectTokenSequence("lua print(1 << 2)\nset nu", SyntaxLanguage::Vim,
                         { { "lua", Keyword }, { "print", Type }, { "1", Number }, { "2", Number }, { "set", Keyword } });
-    ExpectTokenSequence("let s = \"a =<< b\"\nset nu", SyntaxLanguage::Vim,
-                        { { "let", Keyword }, { "\"a =<< b\"", String }, { "set", Keyword } });
 }
 
 TEST(SyntaxSequence, VimStringAndTrailingCommentOnSameLine)
@@ -1158,7 +1153,7 @@ TEST(SyntaxResume, Vim)
 {
     ExpectResumableAtLineStarts(SyntaxLanguage::Vim,
                                 "let g:a = 1 \" comment\nlua << EOF\nlocal t = { 1, \"s\" } -- comment\n--[[ long\n     comment ]] print(t)\nEOF\n"
-                                "let lines =<< trim END\n  some text \" not a comment\n  let x = 1\n  END\npython3 << EOF\nlet x = \"y\"\nEOF\n"
+                                "lua << trim END\n  local s = \"x\" -- EOF\n  print(s)\n  END\n"
                                 "function! F(a)\n  return a:a\nendfunction\nlua << EOF\nprint(1)\n");
     // ```vim と書いた Vim9 script。# がコメントで、閉じていない " はコメントではない。
     constexpr std::string_view kVim9 = "vim9script\nvar name = \"value\" # trailing comment\n# full line comment\ndef F(n: number): string\n  return \"x\n"
@@ -1713,12 +1708,13 @@ TEST(SyntaxSequence, VimSyntax)
                           { "inoremap", Keyword }, { "<expr>", Preprocessor }, { "<Tab>", Preprocessor }, { "<C-n>", Preprocessor },
                           { "<Tab>", Preprocessor }, { "map", Keyword }, { "<F1>", Preprocessor }, { "au", Keyword }, { "set", Keyword },
                           { "autocmd", Keyword }, { "1", Number } });
-    ExpectTokenSequence("let a =<< trim END\n  text \"x\n  END\nlet b =<< EOF\n\" not c\nEOF\nlet c = 1", Vim,
-                        { { "let", Keyword }, { "text \"x", String }, { "let", Keyword }, { "\" not c", String }, { "let", Keyword },
-                          { "1", Number } });
-    ExpectTokenSequence("let a =<< END\nx\nENDX\n END\nEND y\nEND\necho 2", Vim,
-                        { { "let", Keyword }, { "x", String }, { "ENDX", String }, { "END", String }, { "END y", String }, { "echo", Keyword },
-                          { "2", Number } });
+    // lua のヒアドキュメントの本文は、終端の行の前まで Lua として読む (trim なら行の頭の空白を除いて比べる。終端を省くと ".")。
+    // 終端を取り違えると、続く行を Vim script として読み、大文字始まりの語をユーザー定義コマンドの色にする。
+    ExpectTokenSequence("lua << trim END\n  local s = \"a\"\n  END\nlua << EOF\n  EOF\nEOF\nlua <<\nprint(1)\n.\nlet c = 1", Vim,
+                        { { "lua", Keyword }, { "local", Keyword }, { "\"a\"", String }, { "lua", Keyword }, { "lua", Keyword }, { "print", Type },
+                          { "1", Number }, { "let", Keyword }, { "1", Number } });
+    ExpectTokenSequence("lua << END\nlocal x = 1\nENDX\n END\nEND y\nEND\necho 2", Vim,
+                        { { "lua", Keyword }, { "local", Keyword }, { "1", Number }, { "echo", Keyword }, { "2", Number } });
     ExpectTokenSequence("echo 1.5 0x1F 1e3 010 a1\nlet l = [1, 'a', {'k': v}]\nlet d = #{k: 1}\ncall f(a)(b)\nlet F = {x -> x + 1}\necho a.b a->f() a ? b : c", Vim,
                         { { "echo", Keyword }, { "1.5", Number }, { "0x1F", Number }, { "1e3", Number }, { "010", Number }, { "let", Keyword },
                           { "1", Number }, { "'a'", String }, { "'k'", String }, { "let", Keyword }, { "1", Number }, { "call", Keyword },

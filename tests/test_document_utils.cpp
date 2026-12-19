@@ -1809,9 +1809,8 @@ TEST(ChunkCopy, Vim9ScriptStaysVim9AcrossChunks)
 TEST(ChunkCopy, VimHeredocContinuesAcrossChunks)
 {
     ExpectStatefulChunksMatch("vim", "let g:a = 1\nlua << EOF\n" + RepeatLines("local t = { 1, \"s\" } -- comment\n--[[ long\n     comment ]] print(t)\n", 3000) +
-                                         "EOF\nlet lines =<< trim END\n" + RepeatLines("  some text \" not a comment\n  let x = 1\n", 4000) +
-                                         "  END\nlet g:b = \"s\" \" comment\npython3 << EOF\n" + RepeatLines("let x = \"y\"\n", 8000) + "EOF\nlet g:c = 2\n" +
-                                         RepeatLines("lua << EOF\nprint(\"x\") -- c\nEOF\nlet g:d = 3 \" c\n", 3000));
+                                         "EOF\nlet g:b = \"s\" \" comment\nlua << trim END\n" + RepeatLines("  local s = \"x\" -- EOF\n  print(s)\n", 4000) +
+                                         "  END\nlet g:c = 2\n" + RepeatLines("lua << EOF\nprint(\"x\") -- c\nEOF\nlet g:d = 3 \" c\n", 3000));
 }
 
 // md4c がタブを空白に広げるので、レシピの行は空白で字下げして書く。

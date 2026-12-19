@@ -2473,17 +2473,11 @@ inline constexpr LispDialect CLOJURE_DIALECT{
 
 // ---------- Vim script ----------
 
-// lua << EOF / let x =<< trim END で始まる、後続行を本文とするヒアドキュメント。
+// lua << EOF で始まる、後続行を Lua の本文とするヒアドキュメント。marker が空ならヒアドキュメントではない。
+// let x =<< END や python3 << EOF の本文は、Vim script の行として読む。
 struct VimHeredoc {
-    enum class Kind : uint8_t {
-        None,
-        Lua,   // Lua として色付けする
-        Text,  // let の本文 (文字列データ)
-        Plain, // python3 / perl / ruby。色付けしない
-    };
-    Kind kind = Kind::None;
-    bool trim = false;
     std::string_view marker;
+    bool trim = false;
 };
 
 // 変数名・関数名の終端。スコープ g: s: a: 等と autoload の foo#bar を含める。scoped はスコープ付きか。
@@ -2541,21 +2535,19 @@ constexpr size_t SkipVimAutocmdHead(std::string_view text, size_t pos) noexcept
     return i;
 }
 
-// <<[ trim][ eval] MARKER の解析。<< が無ければ Kind::None。pos はコマンドの直後 (let は =<< の <)。
-// 行の途中のシフト演算子や文字列の "<<" で始めると文書の残りが本文になるので、空白の直後に << が来るときだけ受け付ける。
-constexpr VimHeredoc ParseVimHeredoc(std::string_view text, size_t pos, VimHeredoc::Kind kind) noexcept
+// lua の後の <<[ trim] MARKER の解析。<< が無ければ marker が空。pos は lua の直後。
+// 行の途中のシフト演算子や文字列の "<<" で始めると文書の残りが本文になるので、lua の直後に << が来るときだけ受け付ける。
+constexpr VimHeredoc ParseVimHeredoc(std::string_view text, size_t pos) noexcept
 {
     const size_t lt = SkipBlanks(text, pos, text.size());
     if (!text.substr(lt).starts_with("<<")) {
         return {};
     }
-    VimHeredoc heredoc{ .kind = kind };
+    VimHeredoc heredoc;
     size_t m = SkipBlanks(text, lt + 2, text.size());
-    for (const std::string_view option : { std::string_view{ "trim" }, std::string_view{ "eval" } }) {
-        if (text.substr(m).starts_with(option) && (m + option.size() == text.size() || IsBlank(text[m + option.size()]))) {
-            heredoc.trim = heredoc.trim || option == "trim";
-            m = SkipBlanks(text, m + option.size(), text.size());
-        }
+    if (text.substr(m).starts_with("trim") && (m + 4 == text.size() || IsBlank(text[m + 4]))) {
+        heredoc.trim = true;
+        m = SkipBlanks(text, m + 4, text.size());
     }
     const size_t marker_end = TrimEnd(text, m, text.size());
     heredoc.marker = marker_end > m ? text.substr(m, marker_end - m) : std::string_view{ "." };
@@ -2615,22 +2607,10 @@ VimHeredoc TokenizeVimLine(std::string_view text, size_t i, bool command_pos, bo
                 continue;
             }
             if (word == "lua") {
-                const auto heredoc = ParseVimHeredoc(text, i, VimHeredoc::Kind::Lua);
-                if (heredoc.kind == VimHeredoc::Kind::None) {
+                const auto heredoc = ParseVimHeredoc(text, i);
+                if (heredoc.marker.empty()) {
                     TokenizeRange<LUA_LEXER_CONFIG>(text, i, kw::LUA_KEYWORDS, kw::LUA_TYPES, tokens);
                 }
-                return heredoc;
-            }
-            static constexpr std::string_view kScriptCommands[]{ "perl", "py3", "python3", "ruby" };
-            if (std::ranges::contains(kScriptCommands, word)) {
-                return ParseVimHeredoc(text, i, VimHeredoc::Kind::Plain);
-            }
-            static constexpr std::string_view kLetCommands[]{ "let", "var", "const", "cons", "final" };
-            // 代入演算子は 1 つなので、前に = がある =<< は右辺の中 (文字列など) で本文の始まりではない。
-            const size_t op = std::ranges::contains(kLetCommands, word) ? text.find("=<<", i) : npos;
-            if (op != npos && !text.substr(i, op - i).contains('=')) {
-                const auto heredoc = ParseVimHeredoc(text, op + 1, VimHeredoc::Kind::Text);
-                TokenizeVimLine(text.substr(0, op), i, false, vim9, tokens);
                 return heredoc;
             }
             continue;
@@ -2737,15 +2717,15 @@ SyntaxLexState VimMarkerHash(std::string_view marker) noexcept
     return static_cast<SyntaxLexState>(RapidHash(marker) & 0xFFFF);
 }
 
-// 状態は、途中から始めること・Vim9 script かどうか・ヒアドキュメントの本文の中ならその種類と trim と終端の行のハッシュ。
+// 状態は、途中から始めること・Vim9 script かどうか・ヒアドキュメントの本文の中ならそのことと trim と終端の行のハッシュ。
 void TokenizeVim(std::string_view text, bool vim9_language, size_t begin, SyntaxLexState state, std::vector<SyntaxToken>& tokens,
                  SyntaxStateTrace& trace)
 {
     constexpr SyntaxLexState kResumed = 1;
     constexpr SyntaxLexState kVim9 = 2;
-    constexpr int kKindShift = 2;
-    constexpr SyntaxLexState kTrim = 1 << 4;
-    constexpr int kMarkerShift = 5;
+    constexpr SyntaxLexState kHeredoc = 4;
+    constexpr SyntaxLexState kTrim = 8;
+    constexpr int kMarkerShift = 4;
     static_assert(kMarkerShift + 16 <= kSyntaxLexStateBits);
     const size_t n = text.size();
     // Vim9 script かどうかは先頭のコマンドで決まるので、途中から始めるときは状態から取る。
@@ -2753,8 +2733,8 @@ void TokenizeVim(std::string_view text, bool vim9_language, size_t begin, Syntax
     const SyntaxLexState line_state = kResumed | (vim9 ? kVim9 : 0);
     size_t pos = begin;
     SyntaxLexState tail = line_state;
-    // pos からの本文を終端の行 (ends が真) の手前まで色付けし、pos を終端の次の行へ進める。
-    const auto scan_heredoc = [&](VimHeredoc::Kind kind, bool trim, SyntaxLexState heredoc_state, auto&& ends) {
+    // pos からの Lua の本文を終端の行 (ends が真) の手前まで色付けし、pos を終端の次の行へ進める。
+    const auto scan_heredoc = [&](bool trim, SyntaxLexState heredoc_state, auto&& ends) {
         pos = std::min(pos, n);
         // 終端マーカーの行を探し、本文をまとめて色付けする (Lua の複数行コメント等が行をまたぐため)
         size_t body_end = n;
@@ -2773,22 +2753,12 @@ void TokenizeVim(std::string_view text, bool vim9_language, size_t begin, Syntax
         }
         // 終端の行の頭から始めても、本文が空のヒアドキュメントとして同じ結果になる。
         trace.SetRange(pos, std::min(resume, n), heredoc_state);
-        if (kind == VimHeredoc::Kind::Lua) {
-            TokenizeRange<LUA_LEXER_CONFIG>(text.substr(0, body_end), pos, kw::LUA_KEYWORDS, kw::LUA_TYPES, tokens);
-        }
-        else if (kind == VimHeredoc::Kind::Text) {
-            for (size_t p = pos; p < body_end;) {
-                const size_t line_end = std::min(SkipToEol(text, p), body_end);
-                const size_t first = SkipBlanks(text, p, line_end);
-                EmitRange(tokens, first, TrimEnd(text, first, line_end), SyntaxTokenType::String);
-                p = line_end + 1;
-            }
-        }
+        TokenizeRange<LUA_LEXER_CONFIG>(text.substr(0, body_end), pos, kw::LUA_KEYWORDS, kw::LUA_TYPES, tokens);
         pos = resume;
     };
-    if (const auto kind = static_cast<VimHeredoc::Kind>((state >> kKindShift) & 3); kind != VimHeredoc::Kind::None) {
+    if ((state & kHeredoc) != 0) {
         const SyntaxLexState hash = (state >> kMarkerShift) & 0xFFFF;
-        scan_heredoc(kind, (state & kTrim) != 0, state, [hash](std::string_view line) { return VimMarkerHash(line) == hash; });
+        scan_heredoc((state & kTrim) != 0, state, [hash](std::string_view line) { return VimMarkerHash(line) == hash; });
     }
     while (pos < n) {
         NoteState(trace, pos, line_state);
@@ -2799,10 +2769,9 @@ void TokenizeVim(std::string_view text, bool vim9_language, size_t begin, Syntax
         const bool continuation = i < eol && text[i] == '\\';
         const auto heredoc = TokenizeVimLine(text.substr(0, eol), continuation ? i + 1 : i, !continuation, vim9, tokens);
         pos = eol + 1;
-        if (heredoc.kind != VimHeredoc::Kind::None) {
-            const SyntaxLexState heredoc_state = line_state | (SyntaxLexState{ std::to_underlying(heredoc.kind) } << kKindShift) |
-                                                 (heredoc.trim ? kTrim : 0) | (VimMarkerHash(heredoc.marker) << kMarkerShift);
-            scan_heredoc(heredoc.kind, heredoc.trim, heredoc_state, [&heredoc](std::string_view line) { return line == heredoc.marker; });
+        if (!heredoc.marker.empty()) {
+            const SyntaxLexState heredoc_state = line_state | kHeredoc | (heredoc.trim ? kTrim : 0) | (VimMarkerHash(heredoc.marker) << kMarkerShift);
+            scan_heredoc(heredoc.trim, heredoc_state, [&heredoc](std::string_view line) { return line == heredoc.marker; });
         }
     }
     trace.Set(n, tail);
