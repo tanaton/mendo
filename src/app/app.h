@@ -148,7 +148,7 @@ public:
     }
 
     void HandleTimer(UINT_PTR timer_id);
-    // 時間で区切った仕事 (遅延レイアウト・検索・GPU 転送) が残っている。WM_TIMER は約 15.6ms 刻みでしか
+    // 時間で区切った仕事 (遅延レイアウト・検索・画像の GPU 転送・図の記録) が残っている。WM_TIMER は約 15.6ms 刻みでしか
     // 発火せず仕事の合間が空くので、メッセージループが入力と描画を配り終えた空き時間に RunIdleWork で進める。
     bool HasIdleWork();
     void RunIdleWork();

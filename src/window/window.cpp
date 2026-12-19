@@ -20,7 +20,8 @@ namespace {
 constexpr wchar_t WINDOW_CLASS[] = L"mendoWindow";
 
 // システムメニュー（タスクバー右クリック）のカスタムコマンドID
-// 0xF000以上はシステム予約（SC_KEYMENU=0xF100等）のため、下位4bitが0のカスタム値を使う
+// 0xF000 以上はシステムのコマンド (SC_KEYMENU=0xF100 等) で、下位 4 bit はシステムが内部で使う (wParam & 0xFFF0 で比べる)
+// ので、0xF000 未満で下位 4 bit が 0 の値にする
 constexpr UINT SC_RESET_WINDOW = 0x0010;
 
 constexpr int DEFAULT_WINDOW_WIDTH = 1600;
@@ -310,7 +311,8 @@ LRESULT Win32Window::OnNcCalcSize(WPARAM wParam, LPARAM lParam)
     if (wParam != TRUE) {
         return DefWindowProcW(hwnd_, WM_NCCALCSIZE, wParam, lParam);
     }
-    // NC 領域を除き、クライアント領域 = ウィンドウ全体。最大化時は枠の厚さだけ内側へ縮める (タスクバー隠れ防止)。
+    // NC 領域を除き、クライアント領域 = ウィンドウ全体。最大化したウィンドウは枠の厚さだけ作業領域からはみ出し、
+    // 画面の外やタスクバーの下に隠れるので、その分を内側へ縮める。
     if (IsZoomed(hwnd_)) {
         const auto [border, frame_y, right_border] = GetFrameMetrics(hwnd_);
         auto& rc = reinterpret_cast<NCCALCSIZE_PARAMS*>(lParam)->rgrc[0];

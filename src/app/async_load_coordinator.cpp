@@ -171,7 +171,7 @@ void AsyncLoadCoordinator::RunWorker(const std::wstring& path, const Theme& them
         return;
     }
     if (reload) {
-        // 差分の判定は UI スレッドだと止まるので、worker のここで行う (Reload/FindUnchangedEnds の 100MB で約 8ms)。
+        // 変わらなかったノードは UI スレッドで数えると止まるので worker で数える (Reload/FindUnchangedEnds の 100MB で約 8ms)。
         if (const auto old = reload->base.lock()) {
             reload->ends = FindUnchangedEnds(old->parsed.nodes, doc.GetNodes(), { old->raw, doc.GetRawText(), reload->decision.diff_pos });
         }
@@ -215,7 +215,7 @@ std::optional<AsyncLoadOutcome> AsyncLoadCoordinator::Take() noexcept
     if (!outcome_) {
         return std::nullopt;
     }
-    // 取り出し成功 = 非同期ロードの完結。in_flight を倒すのは coordinator の責務に閉じる。
+    // 取り出し成功 = 非同期ロードの完結。in_flight_ を倒すのは coordinator の責務に閉じる。
     in_flight_ = false;
     return std::exchange(outcome_, std::nullopt);
 }

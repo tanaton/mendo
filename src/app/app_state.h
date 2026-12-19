@@ -257,7 +257,7 @@ inline bool SidePaneRevealEnabled(const AppState& state, PaneTarget target) noex
 
 // window の寸法・ペイン・テーマから組む。数十回の浮動小数演算なので持たずに毎回求める。
 PaneLayout ComputePaneLayout(const AppState& state) noexcept;
-// Mermaid のキャッシュキーに入るため、全経路でこの値を使う (ずれるとキャッシュを外す)。
+// 計測 (LayoutEngine) と同じ本文の幅。推定の幅と図・画像の大きさは全経路でこれで求める (推定の幅がずれると推定し直しになる)。
 inline float MdContentWidth(const AppState& state) noexcept
 {
     return state.theme->ContentWidth(ComputePaneLayout(state).md_rect.width);

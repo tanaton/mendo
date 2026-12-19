@@ -82,8 +82,8 @@ bool NotifyBufferHasTargetChange(std::span<const std::byte> buf, std::wstring_vi
 DirectoryChangeRead::~DirectoryChangeRead()
 {
     if (pending) {
-        // CancelIo は取り消しの要求だけで IO の終了を保証しないので、CancelIoEx + GetOverlappedResult(..., TRUE) で
-        // カーネルの completion routine が buf / overlapped に書き終えるまで待つ。待たずに解放するとヒープが壊れる。
+        // CancelIoEx は取り消しの要求だけで IO の終了を保証しないので、GetOverlappedResult(..., TRUE) でカーネルが
+        // buf / overlapped に書き終えるまで待つ。待たずに解放するとヒープが壊れる。
         CancelIoEx(dir.get(), &overlapped);
         DWORD bytes_returned = 0;
         GetOverlappedResult(dir.get(), &overlapped, &bytes_returned, TRUE);

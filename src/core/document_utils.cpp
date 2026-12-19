@@ -40,7 +40,7 @@ constexpr CharCategory CategorizeCodePoint(uint32_t cp) noexcept
         cp != 0xD7 && cp != 0xF7 && cp != 0x37E && cp != 0x387) {
         return CharCategory::Word;
     }
-    // 漢字繰り返し記号 (々〆〇) はひらがな/カタカナ範囲より先に判定。
+    // 漢字の繰り返し記号など (々〆〇) は漢字と同じ語にする。
     if (cp == 0x3005 || cp == 0x3006 || cp == 0x3007) {
         return CharCategory::Han;
     }
@@ -227,7 +227,7 @@ NodeWordRange FindNodeWordBoundaries(std::span<const Node> nodes, size_t node, u
     }
     const auto category = CategorizeCodePoint(utf8_codec::DecodeAt(text, wb.start).cp);
     NodeWordRange r{ node, wb.start, node, wb.end };
-    // 空白も句読点も無い長い語 (base64 など) は 2 つ以上の継ぎ目をまたぐ。
+    // 空白の無い長い語 (base64 など) は 2 つ以上の継ぎ目をまたぐ。
     while (r.start == 0 && r.start_node > 0 && JoinsPrevInline(nodes[r.start_node])) {
         const std::string_view prev = nodes[r.start_node - 1].GetText();
         if (prev.empty() || CategorizeCodePoint(utf8_codec::DecodePrev(prev, static_cast<uint32_t>(prev.size())).cp) != category) {

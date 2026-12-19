@@ -41,7 +41,7 @@ float MathLayoutSize(const Theme& theme, float text_size) noexcept
 
 namespace {
 
-// text の数式の run ごとに、TeX と計測 (DWriteMeasurer) と同じキーで visit(key, tex) を呼ぶ。visit が true を返したら
+// text の数式の run ごとに、TeX と計測 (DWriteTextMeasurer) と同じキーで visit(key, tex) を呼ぶ。visit が true を返したら
 // そこで止めて true を返す。計画と届いた組の絞り込みで、キーの求め方をここにそろえる。
 template <class Visit>
 bool VisitMathRuns(std::string_view text, std::span<const TextRun> runs, float layout_size, Visit&& visit)

@@ -164,7 +164,7 @@ public:
         return NavDirection::None;
     }
 
-    static constexpr int TRIGGER_THRESHOLD = 400;      // ナビゲーション発動閾値（WHEEL_DELTA単位の蓄積値）
+    static constexpr int TRIGGER_THRESHOLD = 400;      // ナビゲーション発動閾値（delta の蓄積値。1 ノッチが WHEEL_DELTA = 120）
     static constexpr uint64_t AXIS_LOCK_MS = 200;      // 縦スクロール後の水平入力無視期間
     static constexpr uint64_t RESET_TIMEOUT_MS = 500;  // 蓄積リセットまでの無活動期間
     static constexpr uint64_t COMMIT_TIMEOUT_MS = 150; // 指を離してからナビゲーション発火までの待機期間

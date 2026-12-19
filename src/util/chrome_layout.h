@@ -1,6 +1,6 @@
 #pragma once
-// 描画・ヒット判定・reducer だけが読む。部品の寸法を変えるたびに広く組み直さないよう、大半の TU が読む ui_constants.h とも、
-// 設定の保存やペインの計算が読む pane_layout.h とも分けてある。
+// 描画・ヒット判定と、アプリの状態 (app_state.h) を読む TU だけが読む。部品の寸法を変えるたびに広く組み直さないよう、
+// 大半の TU が読む ui_constants.h とも、設定の保存やペインの計算が読む pane_layout.h とも分けてある。
 #include "ui_types.h"
 #include <d2d1.h>
 #include <algorithm>

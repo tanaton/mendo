@@ -35,14 +35,14 @@ enum class ReloadOp : uint8_t {
 
 struct ReloadDecision {
     ReloadOp op;
-    size_t diff_pos; // NoChange のとき std::string_view::npos、それ以外は差分開始位置。
+    size_t diff_pos; // 差分開始位置。NoChange と、差分を取らずに返した StillGrowing / Locked では std::string_view::npos。
 };
 
 struct Theme;
 class TaskScheduler;
 
 // LoadFile が返す UTF-8 ドキュメントテキスト (BOM 除去・LF 正規化済) + 元の UTF-8 バイト数 (BOM 込み)。
-// byte_size はリロード時の二段階保存検出 (IsFileLargerThan) の参照用。
+// byte_size はリロードで、読み終えた後にファイルが伸びたか (IsFileLargerThan) を見るのに使う。
 struct LoadedFileDoc {
     std::string text;
     size_t byte_size = 0;
@@ -69,7 +69,7 @@ struct ReloadCheck {
     // 判定に使った旧文書。UI 側の文書がこれと同一のときだけ decision と ends を信用できる (同一ならパスも同じ)。
     // 弱参照なので、判定後に UI が文書を差し替えれば旧文書はその時点で解放される。
     std::weak_ptr<const DocumentData> base;
-    // 旧文書のノードと比べて変わらなかった先頭と末尾のノード数 (Replace のとき)。大きな文書で UI を止めないよう worker で数える。
+    // 旧文書のノードと比べて変わらなかった先頭と末尾のノード数 (Replace のとき)。
     // 数えられないのはパース中に UI が旧文書を手放したときだけなので、base が UI の文書と同一なら必ず数えてある。
     UnchangedEnds ends;
 };
@@ -85,9 +85,10 @@ struct AsyncLoadResult {
 
 using AsyncLoadOutcome = std::expected<AsyncLoadResult, FileLoadError>;
 
-// stop_token による cancellation、mutex 保護の結果 sink、in_flight フラグを 1 クラスに閉じる。
+// stop_token による cancellation、mutex 保護の結果 sink、in_flight_ フラグを 1 クラスに閉じる。
 // 全 public API は UI スレッドからのみ呼ぶ前提 (in_flight_ は非 atomic)。
-// worker は自分の stop_token のチェックと、mutex 経由の outcome_ sink への書き込みのみ行う。
+// worker は自分の stop_token のチェック、late_content_width_ (atomic) の読み取り、mutex 経由の outcome_ sink への
+// 書き込みだけ行う。
 // Start と Cancel は必ず旧 source に request_stop するので、停止を要求された token を持つ worker が古い worker。
 class AsyncLoadCoordinator {
 public:
@@ -244,7 +245,8 @@ public:
     enum class Wait : uint8_t {
         // 変更の通知を受けたか、共有を許さずに開かれていて開けなかった。続けて保存されても最初の通知から数える。
         Debounce,
-        // 書き込みの途中を読んだか、テキスト選択のドラッグの途中。差し替えると選択の途中でドラッグが終わる。
+        // 書き込みの途中を読んだ、判定の後に表示文書が差し替わった (ParseCompleteStep::Retry)、またはテキスト選択のドラッグの
+        // 途中。ドラッグの途中で差し替えると、選択の途中でドラッグが終わる。
         Retry,
     };
     // growing_retries: 続けて読み終えた後に伸びていた回数。読み直しを続ける間 (Waiting と Reloading) だけ持ち越す。

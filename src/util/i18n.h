@@ -44,7 +44,7 @@ struct Strings {
     std::wstring_view tooltip_copy_diagram;
     std::wstring_view tooltip_view_diagram;
 
-    // 図の拡大表示ウィンドウ
+    // 拡大表示ウィンドウ
     // 拡大表示の窓のタイトル。画像はファイル名の後ろに付ける。
     std::wstring_view viewer_diagram_title;
     std::wstring_view viewer_image_title;
@@ -85,8 +85,9 @@ struct Strings {
 
     std::wstring_view loading;
 
-    // ダイアグラム描画エラー (詳細メッセージが取れなかった場合のフォールバック)
+    // 図を描けなかったときの文言。mermaid の文言が無いときに出す。
     std::wstring_view diagram_error;
+    // 描画命令にできない要素がある図。
     std::wstring_view diagram_unsupported;
 
     // 設定ダイアログ

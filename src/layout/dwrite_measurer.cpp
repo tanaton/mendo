@@ -588,7 +588,7 @@ void DWriteTextMeasurer::MeasureTableCells(const Node& node, TableLayoutData& tl
     // 列ごとの最大を atomic で重ねる (chunk は 8 セルと細かく、chunk ごとの確保とロックは計測より重い)。自然幅が今の最大以下の
     // セルは最小幅も効かないので DetermineMinWidth を呼ばない。
     std::vector<std::atomic<float>> min_widths(col_count);
-    // 列の自然幅も同じく列ごとの最大を重ねる。代表と同じ中身のセルは同じ幅なので、測ったセルだけで足りる。
+    // 代表と同じ中身のセルは同じ幅なので、自然幅も測ったセルだけで足りる。
     std::vector<std::atomic<float>> natural_maxes(col_count);
     // 測るセル。代表と同じ中身のセルは測らない。
     const auto measured = [&](size_t ci) noexcept { return reps.empty() || reps[ci] == ci; };
@@ -808,7 +808,7 @@ BuiltTable DWriteTextMeasurer::BuildTable(const Node& node, float max_width, std
     });
     BuiltTable built{ .table = std::make_unique<TableLayoutData>(tbl->row_count, tbl->col_count, has_inline_code) };
     auto& tl = *built.table;
-    // 画像の無い表 (大半) はセルを回らない。run はセルより桁違いに少ない。
+    // 画像の無い表 (大半) はセルを回らない。
     if (node.has_images()) {
         const size_t cells = tl.CellCount();
         for (size_t ci = 0; ci < cells; ++ci) {

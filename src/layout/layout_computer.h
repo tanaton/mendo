@@ -153,7 +153,7 @@ void ComputeColumnWidths(std::vector<float>& out, std::span<const float> natural
 // 計測 (FinalizeTableLayout) と幅の変化で行を捨てる判定 (ViewportLayout) は、これで変わるかをそろえる。
 bool ComputeTableColumnWidths(std::vector<float>& out, const TableLayoutData& tl, float max_width);
 
-// node_width > 0 なら、折り返す段落の行数を文字数から見積もる。0 は幅を知らないときの推定 (起動時の先読み)。
+// node_width > 0 なら、折り返す段落の行数をバイト数から見積もる。0 は幅を知らないときの推定 (起動時の先読み)。
 float EstimateNodeHeight(const Node& node, const Theme& theme, float node_width) noexcept;
 
 // content_width > 0 なら折り返しを見積もる。stop_token が stop_requested になると途中 return する (cache は中間状態のまま)。

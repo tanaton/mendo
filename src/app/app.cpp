@@ -158,7 +158,7 @@ void App::OnRenderDeviceRecreated()
 {
     ShareRenderTarget();
     resource_manager_.OnRenderDeviceRecreated();
-    // インライン数式の描画命令はデバイスに依らないので残す。待たせた読み込みの結果を受け取る。
+    // インライン数式の描画命令はデバイスに依らないので残す。描画先が無い間に待たせた図と数式の結果を受け取る。
     mermaid_renderer_.ProcessJobResults();
 }
 
@@ -924,7 +924,7 @@ void App::OpenDocument(Document next, LayoutCache estimated, bool follow_file_pa
     zoom_viewer_.Close();
     // 前の文書の図のコマンドリストは、下の FinishLayout の要求の回の終わりに手放す (新しい文書に同じ図があれば、手放す前に
     // 受け取って記録し直さない)。
-    // 前の文書の数式を描いた型は、新しい文書ではほとんど使わない。同じファイルの読み直しは組んだレイアウトを
+    // 前の文書の数式の寸法と描画命令は、新しい文書ではほとんど使わない。同じファイルの読み直しは組んだレイアウトを
     // 引き継ぐので残す (ReloadDocument)。
     ForgetInlineMath();
     resource_manager_.ForgetInlineImages();
@@ -1109,8 +1109,8 @@ void App::Execute(const SideEffect& effect)
 
 void App::SaveSession()
 {
-    // SaveScrollPosition だけガード外に置くと、Help 表示中に終了したとき
-    // 前回 LastFilePath に Help の node index が紐付き、次回起動時に誤位置へジャンプする。
+    // SaveScrollPosition だけガード外に置くと、ヘルプを表示中に終了したとき前回保存したファイル (SaveLastFilePath) に
+    // ヘルプのノード番号が結び付き、次回起動時に誤った位置へ飛ぶ。
     const auto& doc = state_.document.doc;
     if (doc.HasBackingFile()) {
         session::SaveLastFilePath(config_, doc.GetFilePath());
@@ -1774,7 +1774,7 @@ void App::FinishLayout(LayoutChange change, LayoutCaller caller)
     MENDO_PROFILE("FinishLayout");
     auto& viewport = state_.view.viewport;
     if (change == LayoutChange::Remeasure) {
-        // 可視範囲を即時計測し、scroll_target があれば scroll_y を再評価する。
+        // 可視範囲を即時計測し、スクロールの目的地 (ScrollTarget) があれば scroll_y を再評価する。
         const PaneRect md = ComputePaneLayout(state_).md_rect;
         layout_service_.ViewportLayout(state_.document.doc, state_.document.layout_cache, md.width, md.height);
     }
