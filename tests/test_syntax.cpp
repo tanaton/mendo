@@ -910,10 +910,6 @@ TEST(SyntaxSequence, RawTripleQuoteHasNoEscape)
                         { { "val", Keyword }, { "\"\"\"C:\\\"\"\"", String }, { "val", Keyword }, { "1", Number } });
     ExpectTokenSequence("string p = \"\"\"C:\\\"\"\";\nint x = 1;", SyntaxLanguage::CSharp,
                         { { "string", Type }, { "\"\"\"C:\\\"\"\"", String }, { "int", Type }, { "1", Number } });
-    // C# の raw string は開きと同じ数の " で閉じるので、4 個で囲めば本文に """ を書ける
-    ExpectTokenSequence(R"(var s = """"a"""b"""";
-int x = 1;)", SyntaxLanguage::CSharp,
-                        { { "var", Keyword }, { R"(""""a"""b"""")", String }, { "int", Type }, { "1", Number } });
     // Java のテキストブロックは \" をエスケープとして扱う
     ExpectTokenSequence("String s = \"\"\"\na\\\"\"\"\n\"\"\";", SyntaxLanguage::Java,
                         { { "String", Type }, { "\"\"\"\na\\\"\"\"\n\"\"\"", String } });
@@ -1303,8 +1299,7 @@ TEST(SyntaxSequence, StringDelimiters)
     ExpectTokenSequence("\"a\\\"b\" 'c\\'d' e", Python, { { "\"a\\\"b\"", String }, { "'c\\'d'", String } });
     ExpectTokenSequence("\"\"\"a\\\"\"\" b", Kotlin, { { "\"\"\"a\\\"\"\"", String } });
     ExpectTokenSequence("\"\"\"a\\\"\"\"b\"\"\" c", Java, { { "\"\"\"a\\\"\"\"b\"\"\"", String } });
-    ExpectTokenSequence("\"\"\"a\"b\"\"\" c \"\"\"\" d \"\"\" e \"\"\"\"", CSharp,
-                        { { "\"\"\"a\"b\"\"\"", String }, { "\"\"\"\" d \"\"\" e \"\"\"\"", String } });
+    ExpectTokenSequence("\"\"\"a\"b\"\"\" c", CSharp, { { "\"\"\"a\"b\"\"\"", String } });
     ExpectTokenSequence("let a = 'x' \"y\"", Swift, { { "let", Keyword }, { "\"y\"", String } });
     ExpectTokenSequence("let c = 'a'; let s = \"b\";", Rust, { { "let", Keyword }, { "let", Keyword }, { "\"b\"", String } });
     ExpectTokenSequence("`a\\`b` c `d\ne` f", JavaScript, { { "`a\\`b`", String }, { "`d\ne`", String } });

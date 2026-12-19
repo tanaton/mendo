@@ -187,22 +187,6 @@ constexpr size_t ScanTripleQuote(std::string_view text, size_t pos, char quote, 
     return text.size(); // 未終端
 }
 
-// C# 11 の raw string literal。開きの " の数 (3 以上) と同じ数以上の連続で閉じる。
-// 本文には開きより短い " の連続を書けるので、""""a"""b"""" の内側の """ では閉じない。
-constexpr size_t ScanCountedRawQuote(std::string_view text, size_t pos) noexcept
-{
-    const size_t open_end = SkipChars(text, pos, "\"");
-    const size_t n = open_end - pos;
-    for (size_t p = text.find('"', open_end); p != npos; p = text.find('"', p)) {
-        const size_t e = SkipChars(text, p, "\"");
-        if (e - p >= n) {
-            return e;
-        }
-        p = e;
-    }
-    return text.size(); // 未終端
-}
-
 // posから始まる数値リテラルをスキャン。桁区切りは C++ の ' と、Rust / Java / Python 等の _ を受け付ける。' が値の後ろの演算子に
 // なる言語 (MATLAB の 2' は転置) は QuoteSeparator を偽にして、' の手前で数値を終える。
 template <bool QuoteSeparator = true>
@@ -383,9 +367,8 @@ constexpr size_t ScanBlockComment(std::string_view text, size_t pos, char close1
 
 enum class TripleQuote : uint8_t {
     None,
-    Escaped,    // \ をエスケープにする（Python・Java・Swift）
-    Raw,        // \ をエスケープにしない（Kotlin の raw string）
-    CountedRaw, // 開きと同じ数以上の " で閉じ、\ もエスケープにしない（C# 11 の """" ... """"）
+    Escaped, // \ をエスケープにする（Python・Java・Swift）
+    Raw,     // \ をエスケープにしない（Kotlin の raw string と C# 11 の raw string literal。C# の 4 つ以上の " で囲む形も 3 つで閉じる）
 };
 
 struct LexerConfig {
@@ -631,10 +614,7 @@ void TokenizeRange(
 
         if constexpr (Cfg.triple_quote != TripleQuote::None) {
             if ((c == '"' || c == '\'') && i + 2 < text.size() && text[i + 1] == c && text[i + 2] == c) {
-                const size_t e = Cfg.triple_quote == TripleQuote::CountedRaw && c == '"'
-                                     ? ScanCountedRawQuote(text, i)
-                                     : ScanTripleQuote(text, i, c, Cfg.triple_quote == TripleQuote::Escaped);
-                emit_until(e, SyntaxTokenType::String);
+                emit_until(ScanTripleQuote(text, i, c, Cfg.triple_quote == TripleQuote::Escaped), SyntaxTokenType::String);
                 continue;
             }
         }
@@ -778,7 +758,7 @@ inline constexpr LexerConfig CSHARP_LEXER_CONFIG{
     .line_comment_slash = true,
     .block_comment = true,
     .preprocessor = true,
-    .triple_quote = TripleQuote::CountedRaw,
+    .triple_quote = TripleQuote::Raw,
     .verbatim_at_string = true,
 };
 inline constexpr LexerConfig SWIFT_LEXER_CONFIG{
