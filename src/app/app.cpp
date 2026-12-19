@@ -1790,9 +1790,7 @@ void App::FinishLayout(LayoutChange change, LayoutCaller caller)
         layout_service_.ViewportLayout(state_.document.doc, state_.document.layout_cache, md.width, md.height);
     }
     // 計測や図の確定で内容が縮んだら、scroll_y を上限に収める。
-    const double scroll_y = viewport.GetScrollY();
     viewport.ClampScroll(MdMaxScroll(state_));
-    const bool clamped = viewport.GetScrollY() != scroll_y;
     switch (caller) {
     case LayoutCaller::Message:
         resource_manager_.FlushPendingResources();
@@ -1811,7 +1809,7 @@ void App::FinishLayout(LayoutChange change, LayoutCaller caller)
         }
         break;
     }
-    if (caller != LayoutCaller::Paint && (change != LayoutChange::Offscreen || clamped)) {
+    if (caller != LayoutCaller::Paint) {
         Invalidate();
     }
 }
@@ -1825,32 +1823,9 @@ void App::OnDeferredLayout()
     constexpr auto kDeferredLayoutBudget = std::chrono::milliseconds(4);
 
     const PaneRect md = ComputePaneLayout(state_).md_rect;
-    auto& cache = state_.document.layout_cache;
     auto& run = deferred_layout_;
-    // 先読みが組むのは画面の外なので、見た目が変わるのは見えているノードが未計測だったか、スクロールバーが動いた
-    // ときだけ。スクロールバーは一連の先読みの最初と比べる。
-    const auto scrollbar = [&] {
-        const auto bar = MdPaneScrollbar(cache, md, state_.theme->margin_bottom);
-        return DeferredLayoutRun::Scrollbar{
-            .thumb_y = ComputeThumbY(bar.info, state_.view.viewport.GetScrollY()), .thumb_height = bar.info.thumb_height, .shown = ShowsVScrollbar(bar.info, bar.may_grow)
-        };
-    };
-    if (!run.scrollbar) {
-        run.scrollbar = scrollbar();
-    }
-    const double scroll_y = state_.view.viewport.GetScrollY();
-    const auto visible = ComputeVisibleNodeRange(cache, scroll_y, scroll_y + md.height);
-    run.visible_dirty |= std::ranges::any_of(std::views::iota(visible.begin, visible.end), [&](size_t i) {
-        if (cache[i].layout_dirty) {
-            return true;
-        }
-        // 大きな表は画面の外の行をいつも退避しているので、見えている行だけを見る。
-        const auto* table = cache[i].table_layout();
-        const YRange local = YRange{ scroll_y, scroll_y + md.height }.ToLocal(cache.Top(i));
-        return table && table->HasEvictedRowsIn(local.top, local.bottom);
-    });
     const auto batch = layout_service_.ProcessDirtyBatch(
-        state_.document.doc, cache, md.width, std::chrono::steady_clock::now() + kDeferredLayoutBudget,
+        state_.document.doc, state_.document.layout_cache, md.width, std::chrono::steady_clock::now() + kDeferredLayoutBudget,
         md.height, ResourceManager::DEFERRED_LAYOUT_BUFFER_SCREENS);
     run.measured |= batch.updated;
 
@@ -1863,13 +1838,9 @@ void App::OnDeferredLayout()
     if (!done.measured && !done.settle) {
         return;
     }
-    // 画面の外だけを組んだなら描き直さない (PageDown のたびに次の画面を先読みするので、描き直すと同じ絵を描く)。
-    // 0.5 DIP 未満のつまみの変化は見分けられない。位置が変われば後始末が描き直させる。
-    const auto before = *done.scrollbar;
-    const auto after = scrollbar();
-    const bool bar_changed = before.shown != after.shown || std::abs(before.thumb_y - after.thumb_y) >= 0.5f ||
-                             std::abs(before.thumb_height - after.thumb_height) >= 0.5f;
-    FinishLayout(done.visible_dirty || bar_changed ? LayoutChange::Reflowed : LayoutChange::Offscreen, LayoutCaller::Message);
+    // 画面の外だけを組んだときも描き直す。見えている範囲とスクロールバーが変わったかを比べて省く仕組みは、PageDown の
+    // 連打で同じ絵を描くフレームが減るだけなのでやめた。
+    FinishLayout(LayoutChange::Reflowed, LayoutCaller::Message);
 }
 
 void App::EnsureNodeLayout(int node_index)

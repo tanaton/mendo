@@ -289,10 +289,8 @@ private:
     enum class LayoutChange : uint8_t {
         // レイアウトを捨てた、または文書・幅・ズーム・テーマが変わった。可視範囲を推定し直して測る。
         Remeasure,
-        // 見えている範囲を組んだか、ノードの高さが変わって Y を組み直した。
+        // 何かを組んだか、ノードの高さが変わって Y を組み直した。
         Reflowed,
-        // 画面の外だけを組んだ (先読み)。スクロールの位置が変わらなければ描き直さない。
-        Offscreen,
     };
     // 後始末をどこから呼ぶか。
     enum class LayoutCaller : uint8_t {
@@ -379,15 +377,6 @@ private:
         bool settle = false;
         // 何かを組んだ。
         bool measured = false;
-        // 見えているノードに未計測のものがあった。
-        bool visible_dirty = false;
-        // 一連の最初の、本文のスクロールバー。
-        struct Scrollbar {
-            float thumb_y = 0.0f;
-            float thumb_height = 0.0f;
-            bool shown = false;
-        };
-        std::optional<Scrollbar> scrollbar;
     };
     DeferredLayoutRun deferred_layout_;
     Win32Window& window_;
