@@ -979,7 +979,7 @@ md4c の `MD_FLAG_FOOTNOTES`（v0.6.0 で `MD_DIALECT_GITHUB` に追加）を有
 | コードブロックの背景 | `NodeBoxPadTop` / `NodeBoxPadBottom` は継ぎ目ではみ出さず、`GenCodeBlockBg` は継ぎ目の側の角を丸めない |
 | コピーボタン | 先頭のノードにだけ置き、`ClipboardManager::CopyCodeBlock` が並び全体をコピーする |
 | 横スクロール | `GetBlockHScrollGeometry` が並びの先頭を `scroll_key` として返し、幅は並びのうち計測済みの部分の最大にする |
-| 構文の色分け | パーサが並びを前から字句解析し（`AnnotateCodeChunkLeads`）、続きのノードの先頭を占める前からのトークンの長さと種類を `Node::code_lead_length` / `code_lead_type` に残す。`TokenizeCodeNode` はそれを先頭に置き、その後ろからトークン化する（ブロックコメントや文字列が何ノードにまたがっても色が崩れない）。このときトークンは作らず（`TokensCrossing`）、コメントや文字列が始まりうる文字まで語を飛ばす。数ノードずつの窓で順に解析し、窓の端で切れたトークンはその先頭から解析し直す |
+| 構文の色分け | パーサが並びを前から字句解析し（`AnnotateCodeChunkLeads`）、続きのノードの先頭を占める前からのトークンの長さと種類を `Node::code_lead_length` / `code_lead_type` に、継ぎ目での字句解析の状態（YAML のブロックスカラーや diff のハンクの中かどうか等）を `code_lex_state` に残す。`TokenizeCodeNode` はそのトークンを先頭に置き、その後ろからその状態でトークン化する（ブロックコメントや文字列が何ノードにまたがっても色が崩れない）。8 ノードずつの窓でつないだテキストの全トークンを作り、窓の端に届いたトークンは、その頭かその前の状態の分かる位置（行の頭など）から次の窓で解析し直す。1 つのトークンが窓を越えて進まないときは窓を倍に広げる。継ぎ目がすべて行の頭で、行をまたぐトークンを始めうる並びがどのノードにも無ければ（`MayHaveMultilineToken`）解析を省く。長い 1 行を途中で区切った継ぎ目は行の途中の状態を持たず、続きのノードを行の頭として読む |
 | 検索 | 改行を挟まない継ぎ目をまたぐマッチは前のノードに置き、続きのノードへはみ出す長さを `SearchMatch::next_length_w` に持つ。ハイライトは両方のノードに描く |
 | 語の選択 | `FindNodeWordBoundaries` が、改行を挟まない継ぎ目で切れた語を並びの続く限り隣のノードへ伸ばす |
 | コピー | `ExtractSelectedText` は継ぎ目に元の改行だけを戻し、`ExtractSelectedTextAsHtml` は並びを 1 つの `<p>` / `<pre>` にまとめる |
