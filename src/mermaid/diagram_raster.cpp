@@ -2211,7 +2211,8 @@ bool SvgResolver::CollectText(uint32_t index, const Style& s, float opacity, uin
         if (node.name == "title" || node.name == "desc") {
             continue;
         }
-        if (node.name != "tspan") {
+        // mermaid はリンクのある flowchart のラベルを <a> で囲む。tspan と同じく装飾 (下線など) を読み、リンクにはしない。
+        if (node.name != "tspan" && node.name != "a") {
             return false;
         }
         const Style ts = Compute(s, node);

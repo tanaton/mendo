@@ -374,6 +374,24 @@ TEST_F(MermaidSvgTest, TextDecorationLinesPropagate)
     EXPECT_NE(svg.find(R"svg(text-decoration="underline line-through")svg"), std::string::npos) << svg;
 }
 
+// mermaid はリンクのある flowchart のラベルを <text> の中の <a> で囲む。<a> の中の文字も続けて置き、<a> の下線を付ける。
+TEST_F(MermaidSvgTest, LinkInsideTextIsPlacedLikeTspan)
+{
+    const auto drawing = Resolve(R"svg(<text text-anchor="start"><tspan x="10" y="20">and a </tspan>)svg"
+                                 R"svg(<a href="https://example.com" target="_blank" text-decoration="underline" cursor="pointer" rel="noopener noreferrer">)svg"
+                                 R"svg(<tspan>link</tspan></a></text>)svg");
+    ASSERT_TRUE(drawing);
+    ASSERT_EQ(drawing->layers.size(), 1u);
+    const auto& texts = drawing->layers[0].texts;
+    ASSERT_EQ(texts.size(), 2u);
+    EXPECT_EQ(drawing->Chars(texts[0].text), L"and a ");
+    EXPECT_EQ(texts[0].decoration, 0);
+    EXPECT_EQ(drawing->Chars(texts[1].text), L"link");
+    EXPECT_EQ(texts[1].decoration, mermaid_util::kTextUnderline);
+    EXPECT_NEAR(texts[1].at.x, 10.0f + Width(L"and a "), 0.01f);
+    EXPECT_EQ(texts[1].at.y, 20.0f);
+}
+
 // クリップボードの SVG は文字参照を解いた文字を書き直す。XML は本文に "]]>" を書けないので > も変える。
 TEST_F(MermaidSvgTest, WritesDecodedLabelsEscaped)
 {
@@ -1526,11 +1544,11 @@ TEST_F(MermaidSvgTest, PlacesTspansByOwnPositions)
         }
     }
 
-    // 1 行に置けない指定 (文字ごとのずらしと回転)、tspan でない子、読めない座標があれば図ごと描かない。
+    // 1 行に置けない指定 (文字ごとのずらしと回転)、tspan・a でない子、読めない座標があれば図ごと描かない。
     for (const std::string_view body : {
              R"svg(<text x="0" y="20" dx="1 2">A</text>)svg", R"svg(<text x="0" y="20" dy="x">A</text>)svg", R"svg(<text x="0" y="20" rotate="10">A</text>)svg",
              R"svg(<text x="0" y="20" textLength="50">A</text>)svg", R"svg(<text x="0" y="20"><tspan dy="1 2">A</tspan></text>)svg",
-             R"svg(<text x="0" y="20"><a>A</a></text>)svg", R"svg(<text x="abc" y="20">A</text>)svg", R"svg(<text x="0" y="abc">A</text>)svg" }) {
+             R"svg(<text x="0" y="20"><g>A</g></text>)svg", R"svg(<text x="abc" y="20">A</text>)svg", R"svg(<text x="0" y="abc">A</text>)svg" }) {
         SCOPED_TRACE(body);
         EXPECT_FALSE(Resolve(body));
     }
