@@ -479,7 +479,8 @@ TEST_F(MermaidEngineTest, StaleRenderIsCancelledAndRuntimeStaysUsable)
     EXPECT_EQ(engine_->Render(kShort, false, { &generation, 1 }).status, Status::Drawn);
 }
 
-// 描いている途中で古くなった図は、割り込みで JS を止めて Cancelled で返す。ランタイムはそのまま次の図に使える。
+// 描いている途中で古くなった図は、割り込みで JS を止めて Cancelled で返す。止めたランタイムは JS が途中のままなので捨て、
+// 次の図は新しいランタイムで描く。
 TEST_F(MermaidEngineTest, RenderGoingStaleMidwayIsInterrupted)
 {
     constexpr std::string_view kShort = "flowchart LR\n  A";
@@ -497,7 +498,9 @@ TEST_F(MermaidEngineTest, RenderGoingStaleMidwayIsInterrupted)
     ASSERT_TRUE(started);
     EXPECT_EQ(out.status, Status::Cancelled);
     EXPECT_TRUE(out.error.empty());
+    EXPECT_EQ(engine->IdleRuntimes(), 0u);
     EXPECT_EQ(engine->Render(kShort, false).status, Status::Drawn);
+    EXPECT_EQ(engine->IdleRuntimes(), 1u);
 }
 
 // クリップボードの SVG は 1 枚の svg に、図形と 1 行ずつの <text> を CSS なしで書く。

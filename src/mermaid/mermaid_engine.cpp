@@ -168,7 +168,7 @@ struct MermaidContext {
     std::optional<DiagramTextMeasurer> measurer;
     // 描いている図のラベルの数式。数式の箱 (layoutMath) が足し、DrawingFromMermaidSvg が読む。
     std::vector<DiagramMathLabel> labels;
-    // 中の状態が分からない (読み込めない・確定しない Promise がある)。Release は使い回さずに捨てる。
+    // 中の状態が分からない (読み込めない・割り込みで止めた・確定しない Promise がある)。Release は使い回さずに捨てる。
     bool broken = false;
 
     bool Stopped() const noexcept
@@ -336,12 +336,15 @@ int CheckCancel(JSContext*, void* context)
 
 // value (Promise ならその確定まで) を待つ。ジョブを全部流してから、値か、例外・拒否の理由を unexpected で返す。
 // 割り込み (取り消し) はジョブの中で捕まえられずに JS_ExecutePendingJob から出てくるので、それも理由として返す。
-// ジョブを流し切っても確定しない Promise は、ランタイムに壊れた印を付けて undefined を返す。
+// 割り込みで止めたときと、ジョブを流し切っても確定しない Promise が残ったとき (理由は undefined) は、JS が途中のまま
+// (finally も走らない) なので、ランタイムに壊れた印を付ける。
 std::expected<JSValue, JSValue> Await(MermaidContext& context, JSValue value)
 {
     JSContext* ctx = context.ctx;
     if (JS_IsException(value)) {
-        return std::unexpected(JS_GetException(ctx));
+        JSValue e = JS_GetException(ctx);
+        context.broken |= JS_IsUncatchableError(e);
+        return std::unexpected(e);
     }
     JSValue thrown = JS_UNDEFINED;
     bool threw = false;
@@ -361,6 +364,7 @@ std::expected<JSValue, JSValue> Await(MermaidContext& context, JSValue value)
         return value;
     }
     const JSPromiseStateEnum state = JS_IsPromise(value) ? JS_PromiseState(ctx, value) : JS_PROMISE_REJECTED;
+    context.broken |= threw || state == JS_PROMISE_PENDING;
     std::expected<JSValue, JSValue> out = std::unexpected(JS_UNDEFINED);
     if (threw) {
         out = std::unexpected(thrown);
@@ -370,9 +374,6 @@ std::expected<JSValue, JSValue> Await(MermaidContext& context, JSValue value)
     }
     else if (state == JS_PROMISE_REJECTED) {
         out = std::unexpected(JS_PromiseResult(ctx, value));
-    }
-    else {
-        context.broken = true;
     }
     JS_FreeValue(ctx, value);
     return out;
