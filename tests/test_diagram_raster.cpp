@@ -336,11 +336,11 @@ protected:
     std::optional<DiagramTextMeasurer> measurer_;
 };
 
-// color-mix は図形の属性の色に確定させる (mermaid は sequence の rect などの色をそのまま書く)。背景はテーマで決まる。
-TEST_F(MermaidSvgTest, ResolvesColorMixAndBackground)
+// 色の関数は図形の属性の色に確定させる (mermaid は sequence の rect などの色をそのまま書く)。背景はテーマで決まる。
+TEST_F(MermaidSvgTest, ResolvesColorsAndBackground)
 {
     const std::string_view body =
-        R"svg(<rect x="0" y="0" width="10" height="10" fill="#ececff" stroke="color-mix(in srgb,#000 50%,#fff)" style="rx:4px"/>)svg";
+        R"svg(<rect x="0" y="0" width="10" height="10" fill="#ececff" stroke="rgb(128 128 128)" style="rx:4px"/>)svg";
     const auto light = Resolve(body);
     ASSERT_TRUE(light);
     EXPECT_EQ(light->background, kDiagramLightBackground);
@@ -384,35 +384,6 @@ TEST_F(MermaidSvgTest, WritesDecodedLabelsEscaped)
     EXPECT_EQ(drawing->Chars(drawing->layers[0].texts[0].text), L"a]]>b'c&");
     const auto svg = DrawingToSvg(*drawing);
     EXPECT_NE(svg.find(R"svg(xml:space="preserve">a]]&gt;b&#39;c&amp;</text>)svg"), std::string::npos) << svg;
-}
-
-// color-mix() は入れ子にできる。深すぎる入れ子は読めない宣言として捨て、再帰でスタックを使い切らない
-// (sequence の rect などに書いた色は SVG に届くので、数万段でワーカーのスタックがあふれてプロセスごと落ちる)。
-TEST_F(MermaidSvgTest, DeeplyNestedFunctionsAreInvalidNotStackOverflow)
-{
-    const auto nested = [](std::string_view open, std::string_view innermost, std::string_view close, size_t depth) {
-        std::string s;
-        for (size_t i = 0; i < depth; ++i) {
-            s += open;
-        }
-        s += innermost;
-        for (size_t i = 0; i < depth; ++i) {
-            s += close;
-        }
-        return s;
-    };
-    const auto path = [](std::string_view width, std::string_view stroke) {
-        return std::format(R"svg(<path d="M0 0L10 0" stroke="{}" style="stroke-width:3;stroke-width:{}"/>)svg", stroke, width);
-    };
-    // 浅い入れ子は読む。
-    const auto shallow = Resolve(path("5px", nested("color-mix(in srgb,", "#f00", ",#f00)", 4)));
-    ASSERT_TRUE(shallow);
-    EXPECT_NE(shallow->layers[0].shapes.find(R"svg(stroke="#ff0000" stroke-width="5")svg"), std::string::npos) << shallow->layers[0].shapes;
-
-    constexpr size_t kDeep = 30000;
-    const auto mixed = Resolve(path("3", nested("color-mix(in srgb,", "#f00", ",#f00)", kDeep)));
-    ASSERT_TRUE(mixed);
-    EXPECT_EQ(mixed->layers[0].shapes.find("stroke="), std::string::npos);
 }
 
 // 読めない宣言は CSS と同じく捨て、同じ性質の前の宣言か表示の属性を使う。
@@ -705,6 +676,8 @@ TEST_F(MermaidSvgTest, ResolvesColorNotations)
         { "rgb(300 -5 0)", R"svg(fill="#ff0000")svg" },
         { "rgb(0 0 0 / 2)", R"svg(fill="#000000")svg" },
         { "rgb(0 0 0 / -1)", R"svg(fill="#000000" fill-opacity="0")svg" },
+        // none の成分は 0。
+        { "rgb(none 255 0)", R"svg(fill="#00ff00")svg" },
         // 色相は 60 度ごとに赤・黄・緑・シアン・青・マゼンタ。負や 360 以上は 1 周分ずらす。
         { "hsl(0 100% 50%)", R"svg(fill="#ff0000")svg" },
         { "hsl(60 100% 50%)", R"svg(fill="#ffff00")svg" },
@@ -723,18 +696,11 @@ TEST_F(MermaidSvgTest, ResolvesColorNotations)
         { "transparent", R"svg(fill="#000000" fill-opacity="0")svg" },
         { "currentColor", R"svg(fill="#1f1f1f")svg" },
         { "none", R"svg(fill="none")svg" },
-        // 割合は片方だけなら残りを相手に回し、どちらも無ければ半々。合計が 100% に満たない分はアルファに掛ける。
-        { "color-mix(in srgb, red 25%, blue)", R"svg(fill="#4000bf")svg" },
-        { "color-mix(in srgb, red, blue 25%)", R"svg(fill="#bf0040")svg" },
-        { "color-mix(in srgb, red 50%, blue 50%)", R"svg(fill="#800080")svg" },
-        { "color-mix(in srgb, red, blue)", R"svg(fill="#800080")svg" },
-        { "color-mix(in srgb, red 20%, blue 20%)", R"svg(fill="#800080" fill-opacity="0.4")svg" },
-        { "color-mix(in srgb, currentColor 50%, #fff)", R"svg(fill="#8f8f8f")svg" },
-        // 半透明の色はアルファを掛けてから混ぜる。
-        { "color-mix(in srgb, rgb(0 0 0 / 0.5), #fff)", R"svg(fill="#aaaaaa" fill-opacity="0.75")svg" },
-        { "color-mix(in srgb, red 0%, blue 0%)", R"svg(fill="#1f1f1f")svg" },
-        { "color-mix(in srgb, red 150%, blue)", R"svg(fill="#1f1f1f")svg" },
-        { "color-mix(in srgb, red)", R"svg(fill="#1f1f1f")svg" },
+        // CSS Color 4・5 で入った書き方は読まない。
+        { "lab(29.2345% 39.3825 20.0664)", R"svg(fill="#1f1f1f")svg" },
+        { "oklch(40.101% 0.12332 21.555)", R"svg(fill="#1f1f1f")svg" },
+        { "color-mix(in srgb, red, blue)", R"svg(fill="#1f1f1f")svg" },
+        { "light-dark(red, blue)", R"svg(fill="#1f1f1f")svg" },
         { "#", R"svg(fill="#1f1f1f")svg" },
         { "#ab", R"svg(fill="#1f1f1f")svg" },
         { "#abcde", R"svg(fill="#1f1f1f")svg" },
@@ -1685,8 +1651,8 @@ TEST_F(MermaidSvgTest, ResolvesLengthNotations)
               R"svg(<rect x="0" y="0" width="50" height="50" fill="#1f1f1f" stroke="#ff0000" stroke-width="16"/>)svg");
 }
 
-// hsl() の色相の単位と範囲の外の値、color-mix() の百分率の置き方。
-TEST_F(MermaidSvgTest, ResolvesHslUnitsAndColorMixWeights)
+// hsl() の色相の単位と範囲の外の値。
+TEST_F(MermaidSvgTest, ResolvesHslUnits)
 {
     struct Case {
         std::string_view color;
@@ -1703,8 +1669,11 @@ TEST_F(MermaidSvgTest, ResolvesHslUnitsAndColorMixWeights)
         { "hsl(0 100% 75%)", R"svg(fill="#ff8080")svg" },
         { "hsl(0 0% 100%)", R"svg(fill="#ffffff")svg" },
         { "hsl(0 0% 0%)", R"svg(fill="#000000")svg" },
+        // 色相の角度の単位 (CSS Values 4)。
         { "hsl(120deg 100% 50%)", R"svg(fill="#00ff00")svg" },
         { "hsl(0.25turn 100% 50%)", R"svg(fill="#80ff00")svg" },
+        { "hsl(0.25TURN 100% 50%)", R"svg(fill="#80ff00")svg" },
+        { "hsl(120grad 100% 50%)", R"svg(fill="#33ff00")svg" },
         { "hsl(3.14159265rad 100% 50%)", R"svg(fill="#00ffff")svg" },
         { "hsl(480 100% 50%)", R"svg(fill="#00ff00")svg" },
         // 彩度と明度は % が無ければ 0〜100 の数。範囲の外は端に寄せる。
@@ -1722,106 +1691,10 @@ TEST_F(MermaidSvgTest, ResolvesHslUnitsAndColorMixWeights)
         { "hsl(120 100%)", R"svg(fill="#1f1f1f")svg" },
         { "hsl(120 100% 50% / x)", R"svg(fill="#1f1f1f")svg" },
         { "hsl(120 100% 50% / 0.5 0.5)", R"svg(fill="#1f1f1f")svg" },
-        // 百分率は色の前にも書ける。合計が 100% を超えたら割合だけを使う。1 つが 0〜100% の外なら誤り。
-        { "color-mix(in srgb, 25% red, blue)", R"svg(fill="#4000bf")svg" },
-        { "color-mix(in srgb, red, 25% blue)", R"svg(fill="#bf0040")svg" },
-        { "color-mix(IN SRGB, red, blue)", R"svg(fill="#800080")svg" },
-        { "color-mix(in srgb, red 60%, blue 60%)", R"svg(fill="#800080")svg" },
-        { "color-mix(in srgb, red 150%, blue 50%)", R"svg(fill="#1f1f1f")svg" },
-        { "color-mix(in srgb, red 100%, blue 0%)", R"svg(fill="#ff0000")svg" },
-        { "color-mix(in srgb, red 0%, blue)", R"svg(fill="#0000ff")svg" },
-        { "color-mix(in srgb, red, blue 0%)", R"svg(fill="#ff0000")svg" },
-        // 透明と混ぜても色は濁らず、不透明度だけが下がる。
-        { "color-mix(in srgb, transparent, red)", R"svg(fill="#ff0000" fill-opacity="0.5")svg" },
-        { "color-mix(in srgb, transparent, transparent)", R"svg(fill="#000000" fill-opacity="0")svg" },
-        { "color-mix(in srgb, color-mix(in srgb, red, blue), black)", R"svg(fill="#400040")svg" },
-        { "color-mix(in srgb, red, blue, green)", R"svg(fill="#1f1f1f")svg" },
-        { "color-mix(in srgb, red, bogus)", R"svg(fill="#1f1f1f")svg" },
-        { "color-mix(in srgb, bogus, red)", R"svg(fill="#1f1f1f")svg" },
     };
     for (const auto& c : kCases) {
         SCOPED_TRACE(c.color);
         EXPECT_EQ(ShapesOf(std::format(R"svg(<rect x="0" y="0" width="10" height="10" fill="{}"/>)svg", c.color)),
                   std::format(R"svg(<rect x="0" y="0" width="10" height="10" {}/>)svg", c.written));
     }
-}
-
-// CSS Color 4・5 の色: lab()・lch()・oklab()・oklch()・hwb()・color()、空間を選ぶ color-mix()、light-dark()。
-// 期待値は CSS Color 4 の見本のコードの式で求めたもの。
-TEST_F(MermaidSvgTest, ResolvesCssColor4Functions)
-{
-    struct Case {
-        std::string_view color;
-        std::string_view written;
-    };
-    constexpr Case kCases[] = {
-        // CSS Color 4 の例の色 (#7d2329) を空間ごとに書いたもの。百分率は lab の a・b が 125、lch の C が 150、
-        // oklab の a・b が 0.4 にあたる。
-        { "lab(29.2345% 39.3825 20.0664)",                       R"svg(fill="#7d2329")svg"                    },
-        { "lab(29.2345 31.506% 16.05312%)",                      R"svg(fill="#7d2329")svg"                    },
-        { "lch(29.2345% 44.2 27)",                               R"svg(fill="#7d2329")svg"                    },
-        { "lch(29.2345% 29.46667% 27deg)",                       R"svg(fill="#7d2329")svg"                    },
-        { "oklab(40.101% 0.1147 0.0453)",                        R"svg(fill="#7d2329")svg"                    },
-        { "oklab(0.40101 28.675% 11.325%)",                      R"svg(fill="#7d2329")svg"                    },
-        { "oklch(40.101% 0.12332 21.555)",                       R"svg(fill="#7d2329")svg"                    },
-        { "OKLCH(0.40101 0.12332 21.555 / 50%)",                 R"svg(fill="#7d2329" fill-opacity="0.5")svg" },
-        // L は 0〜100 (oklab・oklch は 0〜1) に、C は 0 以上に寄せる。none は 0 として働く。
-        { "lab(150% 0 0)",                                       R"svg(fill="#ffffff")svg"                    },
-        { "oklch(-1 -0.1 0)",                                    R"svg(fill="#000000")svg"                    },
-        { "oklch(none none none)",                               R"svg(fill="#000000")svg"                    },
-        { "rgb(none 255 0)",                                     R"svg(fill="#00ff00")svg"                    },
-        // hwb は白と黒の割合 (数も書ける)。足して 100% 以上なら灰色。
-        { "hwb(120 25% 25%)",                                    R"svg(fill="#40bf40")svg"                    },
-        { "hwb(0 0 0)",                                          R"svg(fill="#ff0000")svg"                    },
-        { "hwb(0 60% 60%)",                                      R"svg(fill="#808080")svg"                    },
-        // color() の空間。百分率は 100% が 1。sRGB の外は成分ごとに切る。
-        { "color(srgb 0.5 0 100%)",                              R"svg(fill="#8000ff")svg"                    },
-        { "color(srgb-linear 0.5 0.5 0.5)",                      R"svg(fill="#bcbcbc")svg"                    },
-        { "color(display-p3 0.5 0.25 0.75)",                     R"svg(fill="#893bc6")svg"                    },
-        { "color(display-p3 1 0 0)",                             R"svg(fill="#ff0000")svg"                    },
-        { "color(xyz-d50 0.2 0.3 0.4)",                          R"svg(fill="#00a8bd")svg"                    },
-        // 空間を省いた color-mix() は oklab で混ぜる。
-        { "color-mix(red, blue)",                                R"svg(fill="#8c53a2")svg"                    },
-        { "color-mix(in oklab, red, blue)",                      R"svg(fill="#8c53a2")svg"                    },
-        // 極座標の空間は色相を近いほうへ回す。回り方は選べる。
-        { "color-mix(in hsl, red, blue)",                        R"svg(fill="#ff00ff")svg"                    },
-        { "color-mix(in oklch, red, blue)",                      R"svg(fill="#ba00c2")svg"                    },
-        { "color-mix(in oklch longer hue, red, blue)",           R"svg(fill="#009300")svg"                    },
-        // 無彩色の色相は決まらないので相手の色相を使い、none の成分も相手の値を使う。
-        { "color-mix(in oklch, white, blue)",                    R"svg(fill="#74a3ff")svg"                    },
-        { "color-mix(in lch, lch(50% 0 none), lch(50% 60 120))", R"svg(fill="#697e49")svg"                    },
-        // light-dark() は明るいテーマでは前の色。
-        { "light-dark(red, blue)",                               R"svg(fill="#ff0000")svg"                    },
-        // 色相の角度の単位 (CSS Values 4)。百分率は 0〜100% の外なら誤り。
-        { "hsl(120grad 100% 50%)",                               R"svg(fill="#33ff00")svg"                    },
-        { "hsl(0.25TURN 100% 50%)",                              R"svg(fill="#80ff00")svg"                    },
-        { "color-mix(in srgb, red -10%, blue)",                  R"svg(fill="#1f1f1f")svg"                    },
-        // 後から入った関数はカンマで区切れない。知らない空間・単位、色相の無い空間の回り方は誤り。
-        { "lab(50, 0, 0)",                                       R"svg(fill="#1f1f1f")svg"                    },
-        { "color(srgb, 0, 0, 0)",                                R"svg(fill="#1f1f1f")svg"                    },
-        { "color(hsl 0 0 0)",                                    R"svg(fill="#1f1f1f")svg"                    },
-        { "color(bogus 0 0 0)",                                  R"svg(fill="#1f1f1f")svg"                    },
-        { "oklch(0.5 0.1 10px)",                                 R"svg(fill="#1f1f1f")svg"                    },
-        { "lab(50 0)",                                           R"svg(fill="#1f1f1f")svg"                    },
-        { "color-mix(in srgb longer hue, red, blue)",            R"svg(fill="#1f1f1f")svg"                    },
-        { "color-mix(in bogus, red, blue)",                      R"svg(fill="#1f1f1f")svg"                    },
-        { "light-dark(red)",                                     R"svg(fill="#1f1f1f")svg"                    },
-        { "light-dark(red, bogus)",                              R"svg(fill="#1f1f1f")svg"                    },
-    };
-    for (const auto& c : kCases) {
-        SCOPED_TRACE(c.color);
-        EXPECT_EQ(ShapesOf(std::format(R"svg(<rect x="0" y="0" width="10" height="10" fill="{}"/>)svg", c.color)),
-                  std::format(R"svg(<rect x="0" y="0" width="10" height="10" {}/>)svg", c.written));
-    }
-}
-
-// light-dark() は図のテーマで選ぶ。
-TEST_F(MermaidSvgTest, LightDarkFollowsDiagramTheme)
-{
-    constexpr std::string_view kBody = R"svg(<rect x="0" y="0" width="10" height="10" fill="light-dark(red, color-mix(in srgb, blue, black))"/>)svg";
-    const auto light = Resolve(kBody);
-    const auto dark = Resolve(kBody, true);
-    ASSERT_TRUE(light && dark);
-    EXPECT_EQ(light->layers[0].shapes, R"svg(<rect x="0" y="0" width="10" height="10" fill="#ff0000"/>)svg");
-    EXPECT_EQ(dark->layers[0].shapes, R"svg(<rect x="0" y="0" width="10" height="10" fill="#000080"/>)svg");
 }
