@@ -180,7 +180,6 @@ using RS = ReloadScheduler;
 
 constexpr UINT kDebounceMs = app_timer::FILE_RELOAD_DEBOUNCE_MS;
 constexpr UINT kRetryMs = app_timer::FILE_RELOAD_RETRY_MS;
-constexpr UINT kLockedMs = app_timer::FILE_RELOAD_LOCKED_RETRY_MS;
 constexpr UINT kGrowingMs = app_timer::FILE_RELOAD_GROWING_MS;
 constexpr UINT kGapFirstMs = app_timer::FILE_RELOAD_GAP_FIRST_MS;
 constexpr UINT kGapMs = app_timer::FILE_RELOAD_GAP_MS;
@@ -260,35 +259,16 @@ TEST(ReloadScheduler, RetryAfterShortInterval)
     EXPECT_TRUE(In<RS::Idle>(s));
 }
 
-TEST(ReloadScheduler, LockedFileNotifiesOnceThenWaitsLonger)
+// 共有を許さずに開かれている間は、諦めずに変更の通知と同じ間隔で読み直し、開けたら差し替える。
+TEST(ReloadScheduler, LockedFileIsRetriedUntilOpened)
 {
     auto s = StartedReload();
-    for (int i = 1; i < RS::kLockedRetriesBeforeNotice; ++i) {
-        const auto cmd = s.OnLoadFinished(Step::RetryLocked, false);
-        ASSERT_FALSE(cmd.notify_locked) << i;
-        ASSERT_EQ(cmd.set_timer_ms, kRetryMs) << i;
-        ASSERT_TRUE(s.OnTimer(false).start_reload);
+    for (int i = 0; i < 100; ++i) {
+        ASSERT_EQ(s.OnLoadFinished(Step::RetryLocked, false).set_timer_ms, kDebounceMs) << i;
+        ASSERT_TRUE(s.OnTimer(false).start_reload) << i;
     }
-    auto cmd = s.OnLoadFinished(Step::RetryLocked, false);
-    EXPECT_TRUE(cmd.notify_locked);
-    EXPECT_EQ(cmd.set_timer_ms, kLockedMs);
-    ASSERT_TRUE(s.OnTimer(false).start_reload);
-    cmd = s.OnLoadFinished(Step::RetryLocked, false);
-    EXPECT_FALSE(cmd.notify_locked);
-    EXPECT_EQ(cmd.set_timer_ms, kLockedMs);
-}
-
-// 開けても書き込みの途中だったら、開けなかった回数は数え直す。
-TEST(ReloadScheduler, LockedCountRestartsAfterOtherResult)
-{
-    auto s = StartedReload();
-    for (int i = 1; i < RS::kLockedRetriesBeforeNotice; ++i) {
-        (void)s.OnLoadFinished(Step::RetryLocked, false);
-        (void)s.OnTimer(false);
-    }
-    (void)s.OnLoadFinished(Step::Retry, false);
-    (void)s.OnTimer(false);
-    EXPECT_FALSE(s.OnLoadFinished(Step::RetryLocked, false).notify_locked);
+    EXPECT_TRUE(s.OnLoadFinished(Step::ApplyReload, false).apply_result);
+    EXPECT_TRUE(In<RS::Idle>(s));
 }
 
 // 読み終えるたびに伸びているファイルは、短い間隔で数回読み直しても揃わなければ、間隔を空けて読めたところまでで差し替える。
@@ -589,8 +569,7 @@ TEST(ReloadScheduler, TimerAndLoadFollowStateUnderRandomEvents)
                                   : w->wait == RS::Wait::Debounce ? kDebounceMs
                                   : w->wait == RS::Wait::Retry    ? kRetryMs
                                   : w->wait == RS::Wait::Growing  ? std::max(kGrowingMs, RS::kGrowingIntervalPerReadTime * w->attempts.read_ms)
-                                  : w->wait == RS::Wait::WriteGap ? (w->attempts.writes_confirmed ? kGapMs : kGapFirstMs)
-                                                                  : kLockedMs;
+                                                                  : (w->attempts.writes_confirmed ? kGapMs : kGapFirstMs);
             ASSERT_EQ(armed, expected) << "run " << run << " event " << i;
             ASSERT_EQ(loading, In<RS::Reloading>(s) || In<RS::LoadingOther>(s)) << "run " << run << " event " << i;
         }

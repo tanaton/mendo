@@ -236,8 +236,6 @@ UINT WaitInterval(const ReloadScheduler::State& state) noexcept
         return app_timer::FILE_RELOAD_DEBOUNCE_MS;
     case ReloadScheduler::Wait::Retry:
         return app_timer::FILE_RELOAD_RETRY_MS;
-    case ReloadScheduler::Wait::Locked:
-        return app_timer::FILE_RELOAD_LOCKED_RETRY_MS;
     case ReloadScheduler::Wait::Growing:
         return std::max(app_timer::FILE_RELOAD_GROWING_MS, ReloadScheduler::kGrowingIntervalPerReadTime * w->attempts.read_ms);
     case ReloadScheduler::Wait::WriteGap:
@@ -365,24 +363,18 @@ ReloadCommand ReloadScheduler::OnLoadFinished(ParseCompleteStep step, bool selec
     case ParseCompleteStep::ReplaceWithResult:
         return Enter(Idle{});
     case ParseCompleteStep::Retry:
-        attempts.locked_retries = 0;
         return Enter(Waiting{ Wait::Retry, attempts });
     case ParseCompleteStep::RetryGrowing:
         // 上限に達したら、次の読み直しで worker が伸びていても受け入れる (AcceptGrowing)。それまでは短い間隔で読み直す。
         ++attempts.growing_retries;
-        attempts.locked_retries = 0;
         return Enter(Waiting{ attempts.FollowingGrowth() ? Wait::Growing : Wait::Retry, attempts });
-    case ParseCompleteStep::RetryLocked: {
-        ++attempts.locked_retries;
-        ReloadCommand cmd = Enter(Waiting{ attempts.locked_retries < kLockedRetriesBeforeNotice ? Wait::Retry : Wait::Locked, attempts });
-        cmd.notify_locked = attempts.locked_retries == kLockedRetriesBeforeNotice;
-        return cmd;
-    }
+    case ParseCompleteStep::RetryLocked:
+        // 開けるまで、変更の通知と同じ間隔で読み直す。
+        return Enter(Waiting{ Wait::Debounce, attempts });
     case ParseCompleteStep::ApplyReload: {
         // 読み始めた後にテキスト選択のドラッグが始まった。読み直しはドラッグの後に回す。待つ間 (OnTimer) と同じく回数は
         // 持ち越すので、書き続けられているファイルは追ったまま読み直す。
         if (selecting) {
-            attempts.locked_retries = 0;
             return Enter(Waiting{ Wait::Retry, attempts });
         }
         ReloadCommand cmd = FinishRead(attempts, r->changed);

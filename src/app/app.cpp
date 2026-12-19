@@ -800,9 +800,6 @@ void App::RunReloadCommand(const ReloadCommand& cmd)
     if (cmd.set_timer_ms != 0) {
         SetTimer(app_timer::Id::FILE_RELOAD, cmd.set_timer_ms);
     }
-    if (cmd.notify_locked) {
-        ShowToast(FileLoadErrorMessage(FileLoadError::Locked, i18n::S()));
-    }
     if (cmd.resume_resources) {
         // 読み込み中は頼まない (IsLoadingOtherDocument) が、reload_ はもう読み込み中を抜けている。
         resource_manager_.ScheduleResourceManage();

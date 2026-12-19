@@ -179,7 +179,8 @@ enum class ParseCompleteStep : uint8_t {
     // 書き込みの途中を読んだ (読み込み後にファイルが伸びている)。読み直し、伸び続けるなら読めたところまでで差し替える
     // (ReloadScheduler::kGrowingRetriesBeforeFollow)。
     RetryGrowing,
-    // 共有を許さずに書き込んでいる間で開けなかった。開けるまで読み直し、長引けば知らせる (ReloadScheduler::kLockedRetriesBeforeNotice)。
+    // 共有を許さずに書き込んでいる間で開けなかった。開けるまで数えずに読み直す。諦めると、最後の変更通知を読み直しの前に
+    // 捨てているので次の保存まで古い内容のままになる。
     RetryLocked,
     // 同一ファイルを読み直したが中身が変わっていなかった。
     ReloadUnchanged,
@@ -230,7 +231,6 @@ struct ReloadCommand {
     bool kill_timer = false;
     bool start_reload = false;
     bool apply_result = false;
-    bool notify_locked = false;
     // 別の文書の読み込みを、文書を差し替えずに抜けた。読み始めに捨てて止めていた、表示を続ける文書の画像と図を頼み直す。
     bool resume_resources = false;
 };
@@ -239,9 +239,6 @@ struct ReloadCommand {
 // Waiting の間だけ掛かる。読み込み中 (Reloading / LoadingOther) は AsyncLoadCoordinator が読み込み中なのと一致する。
 class ReloadScheduler {
 public:
-    // 共有を許さずに開かれている間は開けるまで読み直す。諦めると、最後の変更通知を読み直しの前に捨てているので
-    // 次の保存まで古い内容のままになる。短い間隔で 50 回 (約 3 秒) 開けなければ一度知らせ、以後は間隔を空ける。
-    static constexpr int kLockedRetriesBeforeNotice = 50;
     // 保存の書き込みの途中を読んだのなら、短い間隔の読み直しで揃う。この回数続けて伸びていたら書き続けられている
     // (ログの追記など) とみなし、揃うのを待たずに読めたところまでで差し替える。待ち続けると表示が更新されないまま
     // 読み直しを続けるので、差し替えの後も書き込みが続く間は間隔を空けて (kGrowingIntervalPerReadTime) 読み直して追う。
@@ -252,12 +249,10 @@ public:
     static constexpr UINT kGrowingIntervalPerReadTime = 9;
 
     enum class Wait : uint8_t {
-        // 変更の通知を受けた。続けて保存されても最初の通知から数える。
+        // 変更の通知を受けたか、共有を許さずに開かれていて開けなかった。続けて保存されても最初の通知から数える。
         Debounce,
         // 書き込みの途中を読んだか、テキスト選択のドラッグの途中。差し替えると選択の途中でドラッグが終わる。
         Retry,
-        // 共有を許さずに開かれたまま長引いている。
-        Locked,
         // 書き続けられているファイルを、間隔を空けて追う。
         Growing,
         // 追っているファイルの書き込みが、読んでいる間に来なかった。窓の間に来れば追い続け、来なければ書き終えたとみなす。
@@ -266,8 +261,6 @@ public:
     };
     // 読み直しを続ける間 (Waiting と Reloading) だけ持ち越す回数。
     struct Attempts {
-        // 続けて開けなかった回数。
-        int locked_retries = 0;
         // 読み終えた後に伸びていた回数。kGrowingRetriesBeforeFollow に達したら、書き込みが止まるまで数え直さない。
         int growing_retries = 0;
         // 追い始めた後に、書き込みが続くのを確かめた。Wait::WriteGap の窓を長くする。
