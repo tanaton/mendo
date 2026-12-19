@@ -444,7 +444,6 @@ namespace {
 
 constexpr size_t kHeaderBytes = offsetof(FILE_NOTIFY_INFORMATION, FileName);
 constexpr std::wstring_view kName = L"readme.md";
-constexpr std::wstring_view kShort = L"README~1.MD";
 
 struct Entry {
     DWORD action = FILE_ACTION_MODIFIED;
@@ -482,13 +481,13 @@ std::vector<std::byte> BuildBuffer(const std::vector<Entry>& entries)
 }
 
 // 正確なサイズのヒープ領域へ複製して解析する。範囲外読み取りがあれば ASan ビルドで検出される。
-bool Analyze(std::span<const std::byte> bytes, std::wstring_view short_name = kShort)
+bool Analyze(std::span<const std::byte> bytes)
 {
     auto exact = std::make_unique<std::byte[]>(bytes.size());
     if (!bytes.empty()) {
         std::memcpy(exact.get(), bytes.data(), bytes.size());
     }
-    return NotifyBufferHasTargetChange({ exact.get(), bytes.size() }, kName, short_name);
+    return NotifyBufferHasTargetChange({ exact.get(), bytes.size() }, kName);
 }
 
 struct NotifyCase {
@@ -496,7 +495,6 @@ struct NotifyCase {
     std::vector<Entry> entries;
     // BuildBuffer 結果の末尾を削るバイト数 (bytes_returned が実データより短い状況)。
     size_t truncate = 0;
-    std::wstring_view short_name = kShort;
     bool expected;
 };
 
@@ -515,52 +513,50 @@ TEST_P(NotifyBufferTest, DetectsTargetChange)
     auto buf = BuildBuffer(c.entries);
     ASSERT_LE(c.truncate, buf.size());
     buf.resize(buf.size() - c.truncate);
-    EXPECT_EQ(Analyze(buf, c.short_name), c.expected);
+    EXPECT_EQ(Analyze(buf), c.expected);
 }
 
 INSTANTIATE_TEST_SUITE_P(
     Table, NotifyBufferTest,
     ::testing::Values(
-        NotifyCase{ "Modified", { { FILE_ACTION_MODIFIED, L"readme.md" } }, 0, kShort, true },
-        NotifyCase{ "Added", { { FILE_ACTION_ADDED, L"readme.md" } }, 0, kShort, true },
-        NotifyCase{ "RenamedNewName", { { FILE_ACTION_RENAMED_NEW_NAME, L"readme.md" } }, 0, kShort, true },
-        NotifyCase{ "RemovedIgnored", { { FILE_ACTION_REMOVED, L"readme.md" } }, 0, kShort, false },
-        NotifyCase{ "RenamedOldNameIgnored", { { FILE_ACTION_RENAMED_OLD_NAME, L"readme.md" } }, 0, kShort, false },
-        NotifyCase{ "CaseInsensitive", { { FILE_ACTION_MODIFIED, L"README.MD" } }, 0, kShort, true },
-        NotifyCase{ "OtherFile", { { FILE_ACTION_MODIFIED, L"other.md" } }, 0, kShort, false },
-        NotifyCase{ "LongerNameSamePrefix", { { FILE_ACTION_MODIFIED, L"readme.md.bak" } }, 0, kShort, false },
-        NotifyCase{ "ShorterName", { { FILE_ACTION_MODIFIED, L"readme.m" } }, 0, kShort, false },
-        NotifyCase{ "ShortNameMatches", { { FILE_ACTION_MODIFIED, L"readme~1.md" } }, 0, kShort, true },
-        NotifyCase{ "ShortNameUnknown", { { FILE_ACTION_MODIFIED, L"README~1.MD" } }, 0, L"", false },
+        NotifyCase{ "Modified", { { FILE_ACTION_MODIFIED, L"readme.md" } }, 0, true },
+        NotifyCase{ "Added", { { FILE_ACTION_ADDED, L"readme.md" } }, 0, true },
+        NotifyCase{ "RenamedNewName", { { FILE_ACTION_RENAMED_NEW_NAME, L"readme.md" } }, 0, true },
+        NotifyCase{ "RemovedIgnored", { { FILE_ACTION_REMOVED, L"readme.md" } }, 0, false },
+        NotifyCase{ "RenamedOldNameIgnored", { { FILE_ACTION_RENAMED_OLD_NAME, L"readme.md" } }, 0, false },
+        NotifyCase{ "CaseInsensitive", { { FILE_ACTION_MODIFIED, L"README.MD" } }, 0, true },
+        NotifyCase{ "OtherFile", { { FILE_ACTION_MODIFIED, L"other.md" } }, 0, false },
+        NotifyCase{ "LongerNameSamePrefix", { { FILE_ACTION_MODIFIED, L"readme.md.bak" } }, 0, false },
+        NotifyCase{ "ShorterName", { { FILE_ACTION_MODIFIED, L"readme.m" } }, 0, false },
         // 一時ファイルへ書いてから rename で置き換えるエディタの保存列。
         NotifyCase{ "AtomicSaveSequence",
                     { { FILE_ACTION_ADDED, L"readme.md.tmp" },
                       { FILE_ACTION_REMOVED, L"readme.md" },
                       { FILE_ACTION_RENAMED_OLD_NAME, L"readme.md.tmp" },
                       { FILE_ACTION_RENAMED_NEW_NAME, L"readme.md" } },
-                    0, kShort, true },
+                    0, true },
         NotifyCase{ "TargetOnlyRemovedAmongOthers",
                     { { FILE_ACTION_MODIFIED, L"a.md" }, { FILE_ACTION_REMOVED, L"readme.md" }, { FILE_ACTION_MODIFIED, L"b.md" } },
-                    0, kShort, false },
+                    0, false },
         NotifyCase{ "TargetInLastOfMany",
                     { { FILE_ACTION_MODIFIED, L"a.md" }, { FILE_ACTION_ADDED, L"bb.md" }, { FILE_ACTION_MODIFIED, L"readme.md" } },
-                    0, kShort, true },
-        NotifyCase{ "EmptyBufferMeansOverflow", {}, 0, kShort, true },
-        NotifyCase{ "HeaderTruncated", { { FILE_ACTION_MODIFIED, L"readme.md" } }, 18 + 4, kShort, false },
-        NotifyCase{ "NameTruncated", { { FILE_ACTION_MODIFIED, L"readme.md" } }, 2, kShort, false },
+                    0, true },
+        NotifyCase{ "EmptyBufferMeansOverflow", {}, 0, true },
+        NotifyCase{ "HeaderTruncated", { { FILE_ACTION_MODIFIED, L"readme.md" } }, 18 + 4, false },
+        NotifyCase{ "NameTruncated", { { FILE_ACTION_MODIFIED, L"readme.md" } }, 2, false },
         NotifyCase{ "LastEntryNameTruncated",
-                    { { FILE_ACTION_MODIFIED, L"a.md" }, { FILE_ACTION_MODIFIED, L"readme.md" } }, 2, kShort, false },
-        NotifyCase{ "HugeFileNameLength", { { FILE_ACTION_MODIFIED, L"readme.md", 0xFFFFFFF0u } }, 0, kShort, false },
-        NotifyCase{ "FileNameLengthOneBytePastEnd", { { FILE_ACTION_MODIFIED, L"readme.md", 19u } }, 0, kShort, false },
-        NotifyCase{ "OddFileNameLength", { { FILE_ACTION_MODIFIED, L"readme.md", 17u } }, 0, kShort, false },
+                    { { FILE_ACTION_MODIFIED, L"a.md" }, { FILE_ACTION_MODIFIED, L"readme.md" } }, 2, false },
+        NotifyCase{ "HugeFileNameLength", { { FILE_ACTION_MODIFIED, L"readme.md", 0xFFFFFFF0u } }, 0, false },
+        NotifyCase{ "FileNameLengthOneBytePastEnd", { { FILE_ACTION_MODIFIED, L"readme.md", 19u } }, 0, false },
+        NotifyCase{ "OddFileNameLength", { { FILE_ACTION_MODIFIED, L"readme.md", 17u } }, 0, false },
         NotifyCase{ "NextOffsetPastEnd",
-                    { { FILE_ACTION_MODIFIED, L"a.md", std::nullopt, 0x10000u }, { FILE_ACTION_MODIFIED, L"readme.md" } }, 0, kShort, false },
+                    { { FILE_ACTION_MODIFIED, L"a.md", std::nullopt, 0x10000u }, { FILE_ACTION_MODIFIED, L"readme.md" } }, 0, false },
         // 次エントリの固定部が収まらない位置を指す NextEntryOffset。
         NotifyCase{ "NextOffsetLeavesNoHeader",
-                    { { FILE_ACTION_MODIFIED, L"a.md", std::nullopt, 40u }, { FILE_ACTION_MODIFIED, L"readme.md" } }, 0, kShort, false },
+                    { { FILE_ACTION_MODIFIED, L"a.md", std::nullopt, 40u }, { FILE_ACTION_MODIFIED, L"readme.md" } }, 0, false },
         // 一致は次エントリの検証より先に確定する。
         NotifyCase{ "MatchBeforeCorruptNext",
-                    { { FILE_ACTION_MODIFIED, L"readme.md", std::nullopt, 0xFFFFFFF0u } }, 0, kShort, true }),
+                    { { FILE_ACTION_MODIFIED, L"readme.md", std::nullopt, 0xFFFFFFF0u } }, 0, true }),
     [](const ::testing::TestParamInfo<NotifyCase>& info) static { return std::string(info.param.label); });
 
 // 実データ領域は名前の最後まであるが、bytes_returned (span) はその手前で切れている状況。
@@ -568,10 +564,10 @@ INSTANTIATE_TEST_SUITE_P(
 TEST(NotifyBuffer, NameBeyondReportedLengthIsNotRead)
 {
     const auto full = BuildBuffer({ { FILE_ACTION_MODIFIED, L"a.md" }, { FILE_ACTION_MODIFIED, L"readme.md" } });
-    ASSERT_TRUE(NotifyBufferHasTargetChange(full, kName, {}));
+    ASSERT_TRUE(NotifyBufferHasTargetChange(full, kName));
     for (size_t cut = 1; cut < full.size(); ++cut) {
         SCOPED_TRACE(::testing::Message() << "cut=" << cut);
-        EXPECT_FALSE(NotifyBufferHasTargetChange(std::span{ full }.first(full.size() - cut), kName, {}));
+        EXPECT_FALSE(NotifyBufferHasTargetChange(std::span{ full }.first(full.size() - cut), kName));
     }
 }
 
@@ -579,7 +575,7 @@ TEST(NotifyBuffer, NameBeyondReportedLengthIsNotRead)
 // だけから結果が決まる (2) 破損版でも範囲外を読まない (ASan ビルドで検出) ことを確かめる。
 TEST(NotifyBuffer, RandomBuffersMatchModelAndStayInBounds)
 {
-    const std::wstring names[] = { L"readme.md", L"README.MD", L"readme~1.md", L"other.md", L"readme.md.tmp", L"x" };
+    const std::wstring names[] = { L"readme.md", L"README.MD", L"other.md", L"readme.md.tmp", L"x" };
     const DWORD actions[] = { FILE_ACTION_ADDED, FILE_ACTION_REMOVED, FILE_ACTION_MODIFIED, FILE_ACTION_RENAMED_OLD_NAME,
                               FILE_ACTION_RENAMED_NEW_NAME };
     const auto is_hit = [&](const Entry& e) {

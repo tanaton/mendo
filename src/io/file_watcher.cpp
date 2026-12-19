@@ -1,7 +1,6 @@
 #include "file_watcher.h"
 #include "file_io.h"
 #include "task_scheduler.h"
-#include "win32_util.h"
 #include <algorithm>
 #include <cstring>
 #include <utility>
@@ -62,27 +61,22 @@ std::unique_ptr<DirectoryChangeRead> OpenDirectoryRead(const std::wstring& dir)
     return nullptr;
 }
 
-// 画像のパス paths のうち、ファイル名が name のものを changed に足す。あれば true。
-bool AddNamed(std::span<const std::wstring> paths, std::wstring_view name, std::vector<std::wstring>& changed)
+// 画像のパス paths のうち、ファイル名が name のものを changed に足す。
+void AddNamed(std::span<const std::wstring> paths, std::wstring_view name, std::vector<std::wstring>& changed)
 {
     // フォルダのほかのファイルの通知でも登録した画像を全部見るので、大小無視の比較の前に長さで弾く。
-    bool found = false;
     for (const std::wstring& path : paths) {
         if (const auto watched = path_util::FilenameView(path); watched.size() == name.size() && path_util::iequal(watched, name)) {
             changed.push_back(path);
-            found = true;
         }
     }
-    return found;
 }
 
 } // namespace
 
-bool NotifyBufferHasTargetChange(std::span<const std::byte> buf, std::wstring_view name, std::wstring_view short_name) noexcept
+bool NotifyBufferHasTargetChange(std::span<const std::byte> buf, std::wstring_view name) noexcept
 {
-    return buf.empty() || AnyUpdatedName(buf, [&](std::wstring_view changed) noexcept {
-        return path_util::iequal(changed, name) || (!short_name.empty() && path_util::iequal(changed, short_name));
-    });
+    return buf.empty() || AnyUpdatedName(buf, [&](std::wstring_view changed) noexcept { return path_util::iequal(changed, name); });
 }
 
 DirectoryChangeRead::~DirectoryChangeRead()
@@ -131,12 +125,6 @@ FileWatcher::~FileWatcher()
 FileWatchTarget OpenWatchTarget(const std::wstring& file_path)
 {
     FileWatchTarget target{ .filename = std::wstring(path_util::FilenameView(file_path)) };
-    const auto short_path = QueryPath([&](wchar_t* b, UINT n) { return GetShortPathNameW(file_path.c_str(), b, n); });
-    if (!short_path.empty()) {
-        if (const auto short_name = path_util::FilenameView(short_path); !path_util::iequal(short_name, target.filename)) {
-            target.short_filename = short_name;
-        }
-    }
     const auto dir = path_util::ParentDirectory(file_path);
     if (dir.empty()) {
         return target;
@@ -180,7 +168,7 @@ void FileWatcher::CheckForChanges()
         return;
     }
 
-    if (NotifyBufferHasTargetChange(notified, target_.filename, target_.short_filename)) {
+    if (NotifyBufferHasTargetChange(notified, target_.filename)) {
         on_change_();
     }
     // 通知を受けた側が監視をやめたか替えたなら引き直さない。替えた対象は読み取りを発行済みで、同じ overlapped に重ねて発行できない
@@ -238,7 +226,7 @@ void ImageFolderWatcher::Watch(const std::wstring& abs_path, TaskScheduler* sche
             folders_.erase(unused);
         }
         const uint64_t id = next_folder_id_++;
-        const bool posted = PostWork([id, dir](Inbox& inbox) { inbox.Put({ .folder_id = id, .opened = true, .read = OpenDirectoryRead(dir) }); });
+        const bool posted = PostWork([id, dir](Inbox& inbox) { inbox.Put({ .folder_id = id, .read = OpenDirectoryRead(dir) }); });
         it = folders_.insert(folders_.end(), Folder{ .id = id, .dir = std::move(dir), .opening = posted });
     }
     else {
@@ -293,15 +281,10 @@ void ImageFolderWatcher::CheckForChanges(std::vector<std::wstring>& changed)
                 }
                 continue;
             }
-            if (result.opened) {
-                it->opening = false;
-                it->read = std::move(result.read);
-                if (!it->read) {
-                    it->paths.clear();
-                }
-            }
-            else {
-                AddNamed(it->paths, result.long_name, changed);
+            it->opening = false;
+            it->read = std::move(result.read);
+            if (!it->read) {
+                it->paths.clear();
             }
         }
     }
@@ -331,18 +314,7 @@ void ImageFolderWatcher::CheckForChanges(std::vector<std::wstring>& changed)
         // 前の文書のために開いたままのフォルダは、次の読み取りを発行するだけにする。
         else if (!f.paths.empty()) {
             AnyUpdatedName(notified, [&](std::wstring_view name) {
-                // 通知は 8.3 短縮名で来ることがある (未規定)。短縮名を画像ごとに前もって問い合わせると枚数ぶんの往復に
-                // なるので、当たらなかった短縮名の形 (12 文字以内で ~ の直後が数字) の名前だけ長い名前に直して照らす。
-                // ~ だけで問い合わせると、エディタの一時ファイル (~$x.docx・x.md~) の通知のたびに走る。
-                // 問い合わせはファイルに触れるので worker でし、結果は次の CheckForChanges で照らす。
-                const size_t tilde = name.find(L'~');
-                const bool short_form = name.size() <= 12 && tilde != name.npos && tilde + 1 < name.size() && ascii_util::IsAsciiDigit(name[tilde + 1]);
-                if (!AddNamed(f.paths, name, changed) && short_form) {
-                    PostWork([id = f.id, short_path = f.dir + L'\\' + std::wstring{ name }](Inbox& inbox) {
-                        const auto long_path = QueryPath([&](wchar_t* b, UINT n) { return GetLongPathNameW(short_path.c_str(), b, n); });
-                        inbox.Put({ .folder_id = id, .long_name = std::wstring{ path_util::FilenameView(long_path) } });
-                    });
-                }
+                AddNamed(f.paths, name, changed);
                 return false;
             });
         }
