@@ -6,7 +6,6 @@
 #include <limits>
 #include <optional>
 #include <ranges>
-#include <utility>
 
 void SearchState::BeginSearch(std::string_view query)
 {
@@ -17,29 +16,9 @@ void SearchState::BeginSearch(std::string_view query)
     }
     // ASCII 英字を含まないクエリは fold しても結果が同じなので省く。文書の小文字コピーは持たず走査中に畳み込む。
     const bool fold = !case_sensitive_ && ascii_util::HasAsciiLetter(query);
-    std::string active = fold ? ascii_util::ToLowerAsciiCopy(query) : std::string{ query };
-    // 比べ方 (fold) が同じなら、前回のクエリを伸ばしたクエリは前回マッチのあったノードにしか現れない。
-    narrowing_ = completed_ && fold == matched_.fold &&
-                 active.size() > matched_.text.size() && active.starts_with(matched_.text);
-    candidate_nodes_.clear();
-    if (narrowing_) {
-        const auto add = [this](int node) {
-            if (candidate_nodes_.empty() || candidate_nodes_.back() != node) {
-                candidate_nodes_.push_back(node);
-            }
-        };
-        // 継ぎ目をまたいだマッチの続きのノードは、またいだ分を飛ばして探したので、
-        // その先頭から始まる前回のクエリを数えていない。マッチが無くても調べ直す。
-        for (const SearchMatch& m : matches_) {
-            add(m.node_index);
-            if (m.next_length_w > 0) {
-                add(m.node_index + 1);
-            }
-        }
-    }
     next_node_ = 0;
     skip_node_ = -1;
-    active_ = { std::move(active), fold };
+    active_ = { fold ? ascii_util::ToLowerAsciiCopy(query) : std::string{ query }, fold };
     searching_ = true;
 }
 
@@ -52,11 +31,11 @@ bool SearchState::ContinueSearch(std::span<const Node> nodes, std::chrono::stead
     constexpr size_t kBytesPerClockCheck = 256 * 1024;
     constexpr size_t kNodesPerClockCheck = 256;
     const std::string_view query = active_.text;
-    const size_t end = narrowing_ ? candidate_nodes_.size() : nodes.size();
+    const size_t end = nodes.size();
     size_t scanned_bytes = 0;
     size_t scanned_nodes = 0;
     while (next_node_ < end && pending_.size() < kCollectLimit) {
-        const int i = narrowing_ ? candidate_nodes_[next_node_++] : static_cast<int>(next_node_++);
+        const int i = static_cast<int>(next_node_++);
         const auto& node = nodes[i];
         if (node.has_table()) {
             FindTableMatches(node, query, active_.fold, i);
@@ -89,8 +68,6 @@ bool SearchState::ContinueSearch(std::span<const Node> nodes, std::chrono::stead
     matches_.swap(pending_);
     pending_.clear();
     current_match_ = -1;
-    std::swap(matched_, active_);
-    completed_ = !truncated;
     truncated_ = truncated;
     has_result_ = true;
     return true;
@@ -122,8 +99,6 @@ void SearchState::KeepMatchesOfUnchangedNodes(const UnchangedEnds& ends) noexcep
     matches_.erase(first, last);
     // 全部消えたら、変わった範囲にあったマッチが今も 0 件とは限らないので「見つからない」と見せない。
     has_result_ = has_result_ && !(matches_.empty() && removed > 0);
-    // 変わった範囲のマッチが抜けているので、伸ばしたクエリの絞り込みには使えない。
-    completed_ = false;
 }
 
 namespace {

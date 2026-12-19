@@ -56,7 +56,6 @@ public:
         ClearMatches();
         std::vector<SearchMatch>().swap(matches_);
         std::vector<SearchMatch>().swap(pending_);
-        std::vector<int>().swap(candidate_nodes_);
     }
 
     constexpr const std::vector<SearchMatch>& GetMatches() const noexcept
@@ -106,9 +105,9 @@ public:
     // 途中のマッチは見せず、終わるまで前回の結果 (件数・ハイライト) を見せ続け、終わったら差し替える。
     // 途中経過を見せると、保存のたびの再検索で 0 件・赤背景になりハイライトが消えるちらつきが出る (bd237563)。
     // 同期に戻すと大きい文書で UI が止まるので、区切ったまま見せ方で解決する。
-    // 前回の検索を調べ切っていて、クエリを後ろへ伸ばしただけなら、前回マッチのあったノードだけを調べる
-    // (新しいクエリが現れるノードには前回のクエリも現れる)。文書を差し替えたら Hide するか、
-    // KeepMatchesOfUnchangedNodes の後に同じクエリで調べ直すこと。
+    // クエリを後ろへ伸ばしても前回のマッチのあったノードに絞らず、いつも全ノードを調べる。区切って調べるので巨大な文書でも
+    // 入力は止まらず、6MB の英文で 1 回 0.4〜3ms (BM_SearchRun) なので、前回の結果に頼らない簡素さを取った。
+    // 文書を差し替えたら Hide するか、KeepMatchesOfUnchangedNodes の後に同じクエリで調べ直すこと。
     void BeginSearch(std::string_view query);
     bool ContinueSearch(std::span<const Node> nodes, std::chrono::steady_clock::time_point deadline);
     // リロードで中身の変わらなかったノードのマッチだけを新しいノード番号で残す。
@@ -142,7 +141,6 @@ private:
     {
         matches_.clear();
         current_match_ = -1;
-        completed_ = false;
         truncated_ = false;
         has_result_ = false;
     }
@@ -158,16 +156,10 @@ private:
 
     QueryKey active_;
     bool searching_ = false;
-    // 進行中 (または直前) の検索が調べるノード。narrowing_ なら candidate_nodes_ の番号、でなければ全ノード。
-    bool narrowing_ = false;
     // 継ぎ目をまたいだマッチが使った、ノード skip_node_ の先頭のバイト数。
     int skip_node_ = -1;
     size_t skip_bytes_ = 0;
-    std::vector<int> candidate_nodes_;
     size_t next_node_ = 0;
-    // matches_ を出した検索。completed_ なら matches_ はその全マッチ (上限で打ち切っていない)。
-    QueryKey matched_;
-    bool completed_ = false;
     bool truncated_ = false;
     bool has_result_ = false;
     // 見せている結果。進行中の検索は pending_ に貯め、終わったら入れ替える。

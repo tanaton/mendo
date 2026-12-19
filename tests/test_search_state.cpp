@@ -329,7 +329,7 @@ TEST(SearchStateTest, KeepMatchesOfUnchangedNodesRemapsTail)
     EXPECT_EQ(s.GetCurrentMatchIndex(), 2) << "旧ノード 3 のマッチを選んだまま";
 }
 
-// 選んでいたマッチが変わった範囲にあれば選択を外す。残したマッチは全マッチではないので絞り込みに使わない。
+// 選んでいたマッチが変わった範囲にあれば選択を外す。調べ直せば変わった範囲のマッチも戻る。
 TEST(SearchStateTest, KeepMatchesOfUnchangedNodesDropsChangedRange)
 {
     const auto nodes = RepeatedTextNodes("xy", 5);
@@ -399,44 +399,6 @@ TEST(SearchStateTest, TableMatchDoesNotCrossCellBoundary)
     EXPECT_EQ(s.GetMatches()[0].table_col, 0);
 }
 
-namespace {
-bool SameMatches(const SearchState& a, const SearchState& b)
-{
-    return std::ranges::equal(a.GetMatches(), b.GetMatches(), [](const SearchMatch& x, const SearchMatch& y) {
-        return x.node_index == y.node_index && x.table_row == y.table_row && x.table_col == y.table_col &&
-               x.start_w == y.start_w && x.length_w == y.length_w;
-    });
-}
-} // namespace
-
-// クエリを伸ばしたときは前回マッチのあったノードだけを調べ直すが、結果は最初から調べた場合と同じになる。
-// "aa" の貪欲なマッチは重なる位置を飛ばすので、マッチ位置ではなくノード単位で絞る必要がある。
-TEST(SearchStateTest, ExtendingQueryMatchesFullSearch)
-{
-    std::vector<Node> nodes = TextNodes({ "aaab", "xyz", "Aab aab", "b" });
-    nodes.push_back(MakeTableNode({ { "aab", "q" }, { "aa", "aaB" } }));
-    for (const bool case_sensitive : { false, true }) {
-        SCOPED_TRACE(case_sensitive);
-        SearchState s = Searched(nodes, "a", case_sensitive);
-        for (const char* q : { "aa", "aab" }) {
-            SCOPED_TRACE(q);
-            RunSearchToEnd(s, nodes, q);
-            EXPECT_TRUE(SameMatches(s, Searched(nodes, q, case_sensitive)));
-        }
-    }
-}
-
-// 調べ終わる前に伸ばしたときは、途中までのマッチが全マッチではないので最初から調べる。
-TEST(SearchStateTest, ExtendingQueryBeforeSearchFinishesScansAll)
-{
-    const auto nodes = RepeatedTextNodes("ab", 600);
-    SearchState s;
-    s.BeginSearch("a");
-    ASSERT_FALSE(s.ContinueSearch(nodes, kExpiredDeadline));
-    RunSearchToEnd(s, nodes, "ab");
-    EXPECT_EQ(s.GetMatchCount(), 600);
-}
-
 // ═══════════════════════════════════════════════
 // 区切ったノードの継ぎ目
 // ═══════════════════════════════════════════════
@@ -481,31 +443,6 @@ TEST(SearchStateTest, NewlineChunkSeamIsNotJoined)
 {
     const auto nodes = ChunkedTextNodes({ "abc fo", "o bar" }, /*newline_before=*/true);
     EXPECT_EQ(Searched(nodes, "foo").GetMatchCount(), 0);
-}
-
-// 前回のクエリを伸ばした絞り込みでも、継ぎ目をまたぐマッチを拾う。
-TEST(SearchStateTest, NarrowedSearchFindsMatchAcrossChunkSeam)
-{
-    const auto nodes = ChunkedTextNodes({ "zz fo", "o bar", "fo" });
-    auto s = Searched(nodes, "fo");
-    ASSERT_EQ(s.GetMatchCount(), 2);
-    RunSearchToEnd(s, nodes, "foo b");
-    ASSERT_EQ(s.GetMatchCount(), 1);
-    EXPECT_EQ(s.GetMatches()[0].node_index, 0);
-    EXPECT_EQ(s.GetMatches()[0].next_length_w, 3u);
-}
-
-// またいだマッチが続きのノードの先頭を使うと、そこから始まる前回のクエリは数えられない。
-// 伸ばしたクエリがそこにしか無くても、最初から調べた場合と同じに見つける。
-TEST(SearchStateTest, NarrowedSearchRescansNodeAfterSeamMatch)
-{
-    const auto nodes = ChunkedTextNodes({ "xa", "aab" });
-    auto s = Searched(nodes, "aa");
-    ASSERT_EQ(s.GetMatchCount(), 1);
-    ASSERT_EQ(s.GetMatches()[0].next_length_w, 1u);
-    RunSearchToEnd(s, nodes, "aab");
-    EXPECT_TRUE(SameMatches(s, Searched(nodes, "aab")));
-    EXPECT_EQ(s.GetMatchCount(), 1);
 }
 
 // 変わった範囲の先頭のノードへはみ出したマッチは、リロードで残さない。
