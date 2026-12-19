@@ -159,11 +159,20 @@ constexpr float ALERT_BG_PAD = 4.0f;
 static_assert(std::to_underlying(BrushId::AlertCaution) - std::to_underlying(BrushId::AlertNote) + 1 == ALERT_TYPE_COUNT,
               "AlertBrushIdFromIndex must cover every AlertType");
 
-// MeasureNode 時に確定済みの first_line_height を優先利用し、描画ホットパスから COM 越境呼び出しを排除する。
-// 0 (text_layout の無いゆるいリストと空の項目) は、続く段落の 1 行目と同じ本文の行送りにする。
+// 記号を 1 行目の中央に置くための 1 行目の高さ。描くたびに layout から引く (計測のときに覚えても、リストが見えるフレームで
+// 数 µs しか減らない)。text_layout の無いゆるいリストと空の項目は、続く段落の 1 行目と同じ本文の行送りにする。
 float GetFirstLineHeight(const NodeLayoutEntry& entry, float font_size) noexcept
 {
-    return (entry.first_line_height() > 0.0f) ? entry.first_line_height() : font_size * BODY_LINE_HEIGHT_FACTOR;
+    if (auto* const layout = entry.text_layout()) {
+        DWRITE_LINE_METRICS lm{};
+        UINT32 lc = 0;
+        // 複数行レイアウトでは E_NOT_SUFFICIENT_BUFFER が返るが、先頭 1 行分は lm に書き込まれる。
+        const HRESULT hr = layout->GetLineMetrics(&lm, 1, &lc);
+        if ((SUCCEEDED(hr) || hr == E_NOT_SUFFICIENT_BUFFER) && lc > 0 && lm.height > 0.0f) {
+            return lm.height;
+        }
+    }
+    return font_size * BODY_LINE_HEIGHT_FACTOR;
 }
 
 // 失敗していなければ空。

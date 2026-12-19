@@ -164,22 +164,9 @@ void RaiseTo(std::atomic<float>& a, float value) noexcept
 // セル layout の無い行は高さを見積もるだけで、chunk の取得のほうが重いので粗く分ける (直列にすると大きな表で遅れる)。
 constexpr size_t kEstimatedRowsPerChunk = 256;
 
-// 記号を 1 行目の中央に置くため (GenListBullet)。layout 自体は変えない。
-void CacheFirstLineHeight(IDWriteTextLayout* layout, NodeLayoutEntry& entry) noexcept
-{
-    DWRITE_LINE_METRICS lm{};
-    UINT32 lc = 0;
-    // 複数行レイアウトでは E_NOT_SUFFICIENT_BUFFER が返るが、先頭 1 行分は lm に書き込まれる。
-    const HRESULT hr = layout->GetLineMetrics(&lm, 1, &lc);
-    entry.set_first_line_height(((SUCCEEDED(hr) || hr == E_NOT_SUFFICIENT_BUFFER) && lc > 0) ? lm.height : 0.0f);
-}
-
 // entry.text_layout の計測結果から高さを返す
 float FinishTextMeasure(const Node& node, NodeLayoutEntry& entry, const DWRITE_TEXT_METRICS& metrics, const Theme& theme)
 {
-    if (node.type == NodeType::ListItem) {
-        CacheFirstLineHeight(entry.text_layout(), entry);
-    }
     if (node.type == NodeType::CodeBlock) {
         entry.set_natural_code_width(metrics.widthIncludingTrailingWhitespace + 2.0f * layout::NodeTextXOffset(node, theme));
     }

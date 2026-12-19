@@ -370,14 +370,6 @@ struct NodeLayoutEntry {
         }
     }
 
-    constexpr float first_line_height() const noexcept
-    {
-        return GetAux(&Aux::first_line_height);
-    }
-    constexpr void set_first_line_height(float h)
-    {
-        SetAux(&Aux::first_line_height, h);
-    }
     constexpr float natural_code_width() const noexcept
     {
         return GetAux(&Aux::natural_code_width);
@@ -445,9 +437,6 @@ private:
         __declspec(noinline) ~Aux();
 
         Microsoft::WRL::ComPtr<IDWriteTextLayout> text_layout;
-        // GetLineMetrics(&lm, 1, &lc) の結果をキャッシュ。0 なら未確定 (フォールバック計算する)。
-        // MeasureNode で text_layout 確定時に同時に求める。
-        float first_line_height = 0.0f;
         // CodeBlock の自然幅 (NO_WRAP で計測した最長行 + 左右の余白、CodeBlock 以外は 0)。横スクロールバーのスケール
         // 計算とクランプに使う。余白込みにしないと末尾までスクロールしても最長行の右端が clip に隠れる。
         float natural_code_width = 0.0f;
