@@ -38,10 +38,6 @@ struct ReloadDecision {
     size_t diff_pos; // NoChange のとき std::string_view::npos、それ以外は差分開始位置。
 };
 
-// リロード方針を決める純粋関数。新しい方が古い方の先頭部分 (末尾を削った保存) でも、縮んだ内容に差し替える。
-// truncate→rewrite の途中を読んでも、読み終えた後に伸びていれば StillGrowing で読み直す。
-ReloadDecision AnalyzeReloadDiff(std::string_view old_text, std::string_view new_text) noexcept;
-
 struct Theme;
 class TaskScheduler;
 
@@ -251,19 +247,15 @@ public:
         // 書き込みの途中を読んだか、テキスト選択のドラッグの途中。差し替えると選択の途中でドラッグが終わる。
         Retry,
     };
-    // 読み直しを続ける間 (Waiting と Reloading) だけ持ち越す回数。
-    struct Attempts {
-        // 続けて読み終えた後に伸びていた回数。
-        int growing_retries = 0;
-    };
+    // growing_retries: 続けて読み終えた後に伸びていた回数。読み直しを続ける間 (Waiting と Reloading) だけ持ち越す。
     struct Idle {};
     struct Waiting {
         Wait wait = Wait::Debounce;
-        Attempts attempts;
+        int growing_retries = 0;
     };
     // changed: 読み始めた後に変更が届いた。読み終えたら読み直す。
     struct Reloading {
-        Attempts attempts;
+        int growing_retries = 0;
         bool changed = false;
     };
     // 文書を差し替えずに終わったら (失敗・取り消し)、changed (表示中のファイルの変更か、取りやめた読み直し) を読み直す。
@@ -300,7 +292,7 @@ public:
     bool AcceptGrowing() const noexcept
     {
         const auto* r = std::get_if<Reloading>(&state_);
-        return r && r->attempts.growing_retries >= kGrowingRetriesBeforeAccept;
+        return r && r->growing_retries >= kGrowingRetriesBeforeAccept;
     }
 
 private:
@@ -315,7 +307,7 @@ private:
     {
         return Enter(SettledState(changed));
     }
-    ReloadCommand StartReload(Attempts attempts);
+    ReloadCommand StartReload(int growing_retries);
     // 別の文書の読み込みを、文書を差し替えずに抜ける。
     ReloadCommand LeaveOtherLoad(State next)
     {

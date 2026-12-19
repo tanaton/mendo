@@ -980,37 +980,6 @@ TEST(FindFirstDifference, ReturnsFirstDifferingByte)
     }
 }
 
-// diff_pos は UTF-8 byte。NoChange のときのみ npos。
-TEST(AnalyzeReloadDiff, ClassifiesEdit)
-{
-    struct Case {
-        std::string_view old_text;
-        std::string_view new_text;
-        ReloadOp op;
-        size_t diff_pos;
-    };
-    constexpr Case kCases[] = {
-        { "hello world", "hello world", ReloadOp::NoChange, std::string_view::npos },
-        { "", "", ReloadOp::NoChange, std::string_view::npos },
-        // 末尾追記も差し替えて差分位置へスクロールする
-        { "abc", "abcdef", ReloadOp::Replace, 3 },
-        { "", "new content", ReloadOp::Replace, 0 },
-        { "あいう", "あいうえお", ReloadOp::Replace, 9 },
-        // 末尾を削った保存も、縮んだ位置へ差し替える
-        { "abcdef", "abc", ReloadOp::Replace, 3 },
-        { "old content", "", ReloadOp::Replace, 0 },
-        { "abcdef", "abcXef", ReloadOp::Replace, 3 },
-        { "abc", "Xbc", ReloadOp::Replace, 0 },
-        { "abcdef", "abcYYYz", ReloadOp::Replace, 3 },
-    };
-    for (const auto& c : kCases) {
-        SCOPED_TRACE(::testing::PrintToString(c.old_text) + " -> " + ::testing::PrintToString(c.new_text));
-        const auto d = AnalyzeReloadDiff(c.old_text, c.new_text);
-        EXPECT_EQ(d.op, c.op);
-        EXPECT_EQ(d.diff_pos, c.diff_pos);
-    }
-}
-
 namespace {
 
 // offsets[i] をノード i の source_offset にする。
