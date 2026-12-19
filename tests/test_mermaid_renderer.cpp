@@ -405,30 +405,19 @@ TEST_F(MermaidRendererTest, RecordsFromCachedDrawing)
     EXPECT_EQ(entry.width, drawn.width);
 }
 
-// 覚えた描画命令を記録できなければ、その項目を捨てて描き直す。
-TEST_F(MermaidRendererTest, RerendersWhenCachedDrawingCannotBeRecorded)
+// 覚えた描画命令を記録できなければ、描き直さずにエラーで確定する (組み直しの要求を止める)。
+TEST_F(MermaidRendererTest, UnrecordableCachedDrawingSettlesAsError)
 {
     const DiagramDoc beta(kBeta);
     StoreUnrecordableAs(beta.RequestHash());
 
     DiagramEntry entry;
-    ASSERT_TRUE(RenderUntilSettled(beta, entry));
-    EXPECT_TRUE(entry.HasImage());
-    EXPECT_TRUE(SvgOf(entry).contains("Beta"));
-}
-
-// 覚えた描画命令を記録できず、描き直してもエラーなら、エラーで確定する (組み直しと描き直しの要求を止める)。
-TEST_F(MermaidRendererTest, UnrecordableCachedDrawingSettlesWhenRerenderFails)
-{
-    const DiagramDoc broken(kBroken);
-    StoreUnrecordableAs(broken.RequestHash());
-
-    DiagramEntry entry;
-    ASSERT_TRUE(RenderUntilSettled(broken, entry)) << "要求が止まらない";
+    ASSERT_TRUE(RenderUntilSettled(beta, entry)) << "要求が止まらない";
     EXPECT_EQ(entry.error.kind, DiagramError::Kind::Render);
-    const auto* item = CachedItem(broken.RequestHash());
+    const auto* item = CachedItem(beta.RequestHash());
     ASSERT_NE(item, nullptr);
     EXPECT_EQ(item->drawing, nullptr);
+    EXPECT_EQ(engine_, nullptr) << "JS で描き直さない";
 }
 
 // 取り消すと、投入済みの表示用の図は描かずに返り、待ちの表示用の図は捨てる。どちらも要求中の印を外して頼み直させる。

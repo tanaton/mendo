@@ -69,7 +69,6 @@ public:
     // 捨てず、次の ReleaseIdleDrawings で捨てる。表示中の図だけで上限を超えていると、置いたばかりのエラーを図が受け取る前に
     // 捨て、同じ図を JS で描き直し続けてしまう。
     void Put(uint64_t key, DiagramResult result);
-    void Erase(uint64_t key);
     // どの図も拡大表示も worker の仕事も持たなくなった (描画命令をこの表だけが持つ) 図のコマンドリストを外し、上限より大きい図は捨てる。
     // その後、上限を超えていれば、表示していない項目を使っていない順に捨てる。
     void ReleaseIdleDrawings();
@@ -197,7 +196,7 @@ private:
     };
 
     struct RenderRequest {
-        // UTF-8 の原文。呼び出し側の文字列の寿命から切り離して持つ。
+        // UTF-8 の原文。呼び出し側の文字列の寿命から切り離して持つ。描く要求 (StartRender) だけが使う。
         std::string code;
         bool dark_mode = false;
         // 結果の渡し先。図 (DisplayTarget) は結果をキャッシュに持ち、数式 (MathRequest) はコールバックで返す。数式は code などを使わない。

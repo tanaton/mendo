@@ -52,16 +52,11 @@ void DiagramCache::Put(uint64_t key, DiagramResult result)
         oversized = cost + bytes > max_bytes_;
         cost += oversized ? 0 : bytes;
     }
-    Erase(key);
-    total_bytes_ += cost;
-    slots_.emplace(key, Slot{ .result = std::move(result), .cost = cost, .last_used = ++lru_seq_, .oversized = oversized });
-}
-
-void DiagramCache::Erase(uint64_t key)
-{
     if (const auto it = slots_.find(key); it != slots_.end()) {
         Erase(it);
     }
+    total_bytes_ += cost;
+    slots_.emplace(key, Slot{ .result = std::move(result), .cost = cost, .last_used = ++lru_seq_, .oversized = oversized });
 }
 
 void DiagramCache::ReleaseIdleDrawings()
@@ -263,13 +258,13 @@ const DiagramResult* MermaidRenderer::FindOrRequest(std::string_view code, bool 
         PromoteWaiting(key);
         return nullptr;
     }
-    // 記録できなかったときは描き直すので、キャッシュに当たってもコードを持たせる。
-    RenderRequest req{ .code = std::string{ code }, .dark_mode = dark_mode, .target = DisplayTarget{ key } };
-    // 画面外へ出たかデバイスが変わってコマンドリストの無い図は、文字を組んで記録し直す。
+    RenderRequest req{ .dark_mode = dark_mode, .target = DisplayTarget{ key } };
+    // 画面外へ出たかデバイスが変わってコマンドリストの無い図は、文字を組んで記録し直す (コードは使わない)。
     if (result) {
         StartLayout(std::move(req), result->drawing);
     }
     else {
+        req.code = code;
         StartRender(std::move(req));
     }
     return nullptr;
@@ -348,7 +343,6 @@ bool MermaidRenderer::SettleDisplayError(uint64_t request_hash, const DiagramErr
 
 bool MermaidRenderer::ApplyDisplayResult(Job& r)
 {
-    const bool rendered = r.work == JobWork::Render;
     const uint64_t key = std::get<DisplayTarget>(r.req.target).request_hash;
     // clang-format off
     return std::visit(overloaded{
@@ -366,14 +360,10 @@ bool MermaidRenderer::ApplyDisplayResult(Job& r)
             if (!d.texts.runs.empty()) {
                 DisposeOnWorker(*bg_scheduler_, std::move(d.texts));
             }
+            // 覚えていた図も、同じコードを描き直せば同じ描画命令になって記録できないので、エラーで確定させる。デバイスが
+            // 変われば ResetDevice がこのエラーを捨てる。
             if (!result.commands) {
-                // 描いたばかりの図は描き直しても記録できないので確定させる。覚えていた図は項目を捨てて描き直す。
-                if (rendered) {
-                    return SettleDisplayError(key, { DiagramError::Kind::Render });
-                }
-                cache_.Erase(key);
-                StartRender(std::move(r.req));
-                return false;
+                return SettleDisplayError(key, { DiagramError::Kind::Render });
             }
             result.drawing = std::move(d.drawing);
             cache_.Put(key, std::move(result));
