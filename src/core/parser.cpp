@@ -316,41 +316,15 @@ struct ParseContext : NodeStorage {
         pending_joined = false;
     }
 
-    // window の中で最後の和文の句読点 (、。，．！？) の直後。無ければ npos。
-    // 1 バイトずつ調べると、句読点の無い長い 1 行で毎回窓を調べ切って遅い。
-    // 2 バイト目 (0x80 / 0xBC) は和文でもまれなので、ベクトル化される find_last_of でまとめて探してから前後を確かめる。
-    static size_t FindLastCjkPunctuationEnd(std::string_view window) noexcept
-    {
-        constexpr std::string_view kSecondBytes = "\x80\xBC";
-        for (size_t mid = window.find_last_of(kSecondBytes); mid != std::string_view::npos && mid > 0;
-             mid = window.find_last_of(kSecondBytes, mid - 1)) {
-            if (mid + 1 >= window.size()) {
-                continue;
-            }
-            const auto b0 = static_cast<uint8_t>(window[mid - 1]);
-            const auto b1 = static_cast<uint8_t>(window[mid]);
-            const auto b2 = static_cast<uint8_t>(window[mid + 1]);
-            if ((b0 == 0xE3 && b1 == 0x80 && (b2 == 0x81 || b2 == 0x82)) ||
-                (b0 == 0xEF && b1 == 0xBC && (b2 == 0x81 || b2 == 0x8C || b2 == 0x8E || b2 == 0x9F))) {
-                return mid + 2;
-            }
-        }
-        return std::string_view::npos;
-    }
-
     // chunk を先頭から target バイト付近で区切る位置 (target < chunk.size())。前後 kTextChunkWindow にある最後の空白の
-    // 直後で区切り、空白が無ければ和文の句読点の直後、それも無ければ target の手前の文字の境目で区切る。
+    // 直後で区切り、空白が無ければ target の手前の文字の境目で区切る。
     // 語の途中で区切ると、見た目も語の途中で改行し、検索や語の選択も継ぎ目をつながないと切れる。後ろに必ず 1 バイト以上残す。
     static size_t FindChunkCut(std::string_view chunk, size_t target) noexcept
     {
         const size_t lo = target > kTextChunkWindow ? target - kTextChunkWindow : 0;
         const size_t hi = std::min(chunk.size() - 1, target + kTextChunkWindow);
-        const std::string_view window = chunk.substr(lo, hi - lo);
-        if (const size_t space = window.find_last_of(" \t"); space != std::string_view::npos) {
+        if (const size_t space = chunk.substr(lo, hi - lo).find_last_of(" \t"); space != std::string_view::npos) {
             return lo + space + 1;
-        }
-        if (const size_t punct = FindLastCjkPunctuationEnd(window); punct != std::string_view::npos) {
-            return lo + punct;
         }
         // 文字の境目まで戻れないほど壊れた UTF-8 でも、区切りが進むよう target で切る。
         const size_t cut = utf8_codec::SnapToCpStart(chunk, static_cast<uint32_t>(target));

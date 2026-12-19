@@ -1795,25 +1795,6 @@ TEST(ParserChunks, CodeLineLongerThanChunkSplitsInsideLine)
     }
 }
 
-// 空白の無い和文は、目安の前後にある句読点の直後で区切る (語の途中で改行して見えないように)。
-TEST(ParserChunks, LongJapaneseLineSplitsAfterPunctuation)
-{
-    std::string md;
-    for (int i = 0; i < 1500; ++i) {
-        md += "日本語の文章です、続きます。";
-    }
-    const auto nodes = ParseNodes(md);
-    ASSERT_GT(nodes.size(), 2u);
-    EXPECT_TRUE(ParseInvariantsHold(md, nodes));
-    EXPECT_EQ(JoinChunks(nodes, 0), md);
-    for (size_t i = 0; i + 1 < nodes.size(); ++i) {
-        SCOPED_TRACE(i);
-        const auto text = nodes[i].GetText();
-        EXPECT_TRUE(text.ends_with("。") || text.ends_with("、"));
-        EXPECT_LE(text.size(), kChunkMax);
-    }
-}
-
 // 装飾の無い段落やコードは原文を指す (コピーしない)。字下げは md4c から静的な空白で届くが、原文も空白なら
 // 1 行目が字下げされたコードも原文を指す。タブの字下げは空白に置き換わるのでコピーになる。
 TEST(ParserRawView, PlainTextPointsIntoRaw)
