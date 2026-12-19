@@ -1,7 +1,7 @@
 #pragma once
-#include <deque>
 #include <string>
 #include <variant>
+#include <vector>
 
 // ファイルが編集されて絶対 y 座標が変わっても、同じノードの相対位置に戻れる。
 struct NavEntry {
@@ -50,8 +50,8 @@ private:
     int PendingSteps() const noexcept;
 
     // 確定した履歴。
-    std::deque<NavEntry> back_stack_;
-    std::deque<NavEntry> forward_stack_;
+    std::vector<NavEntry> back_stack_;
+    std::vector<NavEntry> forward_stack_;
 
     struct Settled {};
     // 別のファイルを開いている (PushPending)。left は表示中の文書の、開くと決めた時点の位置。
