@@ -559,6 +559,17 @@ std::pair<std::string_view, std::string_view> ParagraphTags(const Node& node) no
                                 : std::pair<std::string_view, std::string_view>{ "<p>", "</p>" };
 }
 
+// 選んだ範囲のバイト数の和。コピーの文字列の予約に使う (ノード全体で見積もると、巨大な表の数セルだけのコピーで
+// ノード全体分を確保する)。
+size_t SelectedBytes(std::span<const Node> nodes, const TextSelection& selection)
+{
+    size_t bytes = 0;
+    ForEachSelectedNode(nodes, selection, [&bytes](int, const Node&, uint32_t start, uint32_t end) {
+        bytes += end > start ? end - start : 0;
+    });
+    return bytes;
+}
+
 } // namespace
 
 std::string ExtractSelectedText(std::span<const Node> nodes, const TextSelection& selection)
@@ -567,42 +578,26 @@ std::string ExtractSelectedText(std::span<const Node> nodes, const TextSelection
         return {};
     }
 
-    // 全選択 (100MB 級) で倍々成長の再確保と旧新バッファの同時保持を避け、先に正確な長さを数えて 1 回で確保する。
     // CF_UNICODETEXT は CRLF が慣例で、LF だけでは改行しないアプリがあるため、
     // ノード内の改行 (コード行・BR・表の行区切り) も CRLF にする。本文は読み込み時に LF へ正規化済み。
-    static constexpr std::string_view kCrlf = "\r\n";
-    const auto for_each_selected = [&](auto&& fn) {
-        ForEachSelectedNode(nodes, selection, [&](int i, const Node& node, uint32_t start, uint32_t end) {
-            if (start < end) {
-                ForEachCopiedSlice(node, start, end, fn);
-            }
-            if (i < selection.end_node && !JoinsNextInline(nodes, static_cast<size_t>(i))) {
-                fn("\n");
-            }
-        });
-    };
-    // 数えるだけなら行に分けず、LF 1 個につき CR 1 個増えるとして足す (count はベクトル化される)。
-    size_t total = 0;
-    for_each_selected([&total](std::string_view s) {
-        total += s.size() + static_cast<size_t>(std::ranges::count(s, '\n'));
-    });
+    // 予約は選択の大きさだけにし、CR で増える分は伸ばす。先に正確な長さを数えて 1 回で確保する 2 パスは、全選択
+    // (100MB 級) の伸長で一時的に旧新のバッファを持つのを避けるだけなのでやめた。
     std::string result;
-    // 短い行が数百万続くと append ごとの容量確認が効くので、確保済みの領域へ直接書く。
-    result.resize_and_overwrite(total, [&](char* const out, size_t) {
-        char* p = out;
-        const auto put = [&p](std::string_view s) {
-            p = std::ranges::copy(s, p).out;
-        };
-        for_each_selected([&](std::string_view s) {
-            for (size_t lf = s.find('\n'); lf != std::string_view::npos; lf = s.find('\n')) {
-                put(s.substr(0, lf));
-                put(kCrlf);
-                s.remove_prefix(lf + 1);
-            }
-            put(s);
-        });
-        assert(static_cast<size_t>(p - out) == total);
-        return static_cast<size_t>(p - out);
+    result.reserve(SelectedBytes(nodes, selection));
+    const auto put = [&result](std::string_view s) {
+        for (size_t lf = s.find('\n'); lf != std::string_view::npos; lf = s.find('\n')) {
+            result.append(s.substr(0, lf)).append("\r\n");
+            s.remove_prefix(lf + 1);
+        }
+        result.append(s);
+    };
+    ForEachSelectedNode(nodes, selection, [&](int i, const Node& node, uint32_t start, uint32_t end) {
+        if (start < end) {
+            ForEachCopiedSlice(node, start, end, put);
+        }
+        if (i < selection.end_node && !JoinsNextInline(nodes, static_cast<size_t>(i))) {
+            result.append("\r\n");
+        }
     });
     return result;
 }
@@ -614,16 +609,9 @@ std::string ExtractSelectedTextAsHtml(std::span<const Node> nodes, const TextSel
     }
 
     std::string out;
-    size_t estimated = 0;
-    // ノード全体ではなく選択範囲で見積もる (巨大な表の数セルだけのコピーでノード全体分を確保しない)。
-    ForEachSelectedNode(nodes, selection, [&](int, const Node&, uint32_t start, uint32_t end) {
-        if (start < end) {
-            estimated += end - start;
-        }
-    });
     // シンタックスハイライトの span やテーブルの style 属性でタグのオーバーヘッドが増える。
     // 3 倍の予約は 100MB 選択で 300MB を確保するため 2 倍に留め、超過分は成長に任せる。
-    out.reserve(estimated * 2 + 128);
+    out.reserve(SelectedBytes(nodes, selection) * 2 + 128);
 
     HtmlListStack lists(out);
     ForEachSelectedNode(nodes, selection, [&](int i, const Node& node, uint32_t start, uint32_t end) {
@@ -667,7 +655,7 @@ std::string ExtractSelectedTextAsHtml(std::span<const Node> nodes, const TextSel
                 out.push_back('\n');
             }
             if (start < end) {
-                AppendHighlightedCode(out, node.GetText(), TokenizeCodeNode(node), start, end, PaletteFor(dark_mode));
+                AppendHighlightedCode(out, node.GetText(), Tokenize(node.GetText(), node.code_language), start, end, PaletteFor(dark_mode));
             }
             if (closes) {
                 out.append(kCodeBlockClose);

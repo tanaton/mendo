@@ -1,8 +1,6 @@
 #include <gtest/gtest.h>
 #include <algorithm>
 #include <format>
-#include <iterator>
-#include <optional>
 #include <random>
 #include <span>
 #include <string>
@@ -225,11 +223,10 @@ TEST(Syntax, TokenCount)
     static constexpr std::string_view kLispReader = "#'car #\\Space :key &optional #xFF #|c|#";
     static constexpr std::string_view kLispCond = "(cond ((> x 0) 'pos) (t 'neg))";
     static constexpr std::string_view kElispDefun = "(defun my-cmd (arg)\n  (interactive \"p\")\n  (message \"%d\" arg))";
-    static constexpr std::string_view kScheme = "#t #f #;(ignored form) ; c\n#| block |#";
+    static constexpr std::string_view kScheme = "#t #f ; c\n#| block |#";
     static constexpr std::string_view kRacket = "#lang racket\n(λ (x) x)";
     static constexpr std::string_view kClojure =
         "(ns app.core\n  (:require [clojure.string :as str]))\n\n(defn greet\n  \"Say hi.\"\n  [name]\n  (str \"Hello, \" name \\!))";
-    static constexpr std::string_view kClojureDiscard = "#_(println \"x\") (inc 1)";
     static constexpr std::string_view kVimrc =
         "\" settings\nset number \" show numbers\nlet g:mapleader = \",\"\nif has('nvim')\n  echo \"neovim\"\nendif\n"
         "nnoremap <silent> <leader>w :w<CR>";
@@ -438,7 +435,7 @@ TEST(Syntax, TokenCount)
         { "EmacsLispDefun/Function", kElispDefun, EmacsLisp, Function, 2 },
         { "EmacsLispDefun/Keyword", kElispDefun, EmacsLisp, Keyword, 2 },
         { "Scheme/Keyword", kScheme, Scheme, Keyword, 2 },
-        { "Scheme/Comment", kScheme, Scheme, Comment, 3 },
+        { "Scheme/Comment", kScheme, Scheme, Comment, 2 },
         { "SchemeDefine", "(define (square x) (* x x))", Scheme, Function, 2 },
         { "Racket/Preprocessor", kRacket, Scheme, Preprocessor, 1 },
         { "Racket/Keyword", kRacket, Scheme, Keyword, 1 },
@@ -448,8 +445,6 @@ TEST(Syntax, TokenCount)
         { "Clojure/Function", kClojure, Clojure, Function, 2 },
         { "Clojure/Type", kClojure, Clojure, Type, 2 },
         { "Clojure/String", kClojure, Clojure, String, 3 },
-        { "ClojureDiscard/Comment", kClojureDiscard, Clojure, Comment, 1 },
-        { "ClojureDiscard/Function", kClojureDiscard, Clojure, Function, 1 },
         { "ClojureAnonFn", "#(+ % 1)", Clojure, Function, 1 },
         { "ClojureRegex", "#\"\\d+\" #{1 2}", Clojure, String, 1 },
         // Clojure の cond は節を持たないので (pos? x) は呼び出し
@@ -488,9 +483,6 @@ TEST(Syntax, TokenCount)
         { "VimLuaHeredoc/Keyword", kVimLuaHeredoc, Vim, Keyword, 3 },
         { "VimLuaHeredoc/Type", kVimLuaHeredoc, Vim, Type, 1 },
         { "VimLuaInline", "lua require('x').setup()", Vim, Function, 1 },
-        // let のヒアドキュメント本文は文字列で、" もコメントではない
-        { "VimLetHeredoc/String", "let lines =<< trim END\n  a \" b\n  END\necho lines", Vim, String, 1 },
-        { "VimLetHeredoc/Comment", "let lines =<< trim END\n  a \" b\n  END\necho lines", Vim, Comment, 0 },
     };
     for (const auto& c : kCases) {
         SCOPED_TRACE(c.name);
@@ -680,7 +672,6 @@ TEST(Syntax, WholeInputIsSingleToken)
         { "ZigLineStringOnly", "\\\\raw text", Zig, String },
         { "HaskellBlockCommentUnterminated", "{- never closed", Haskell, Comment },
         { "LispNestedBlockComment", "#| a #| b |# c |#", CommonLisp, Comment },
-        { "SchemeDatumComment", "#;(a (b) \"c)\")", Scheme, Comment },
         { "ClojureNamedCharOnly", "\\newline", Clojure, String },
         { "LuaLevelLongComment", "--[==[ x ]] y ]==]", Lua, Comment },
         { "LuaLongStringUnterminated", "[[never closed", Lua, String },
@@ -809,11 +800,9 @@ namespace {
 using ExpectedToken = std::pair<std::string_view, SyntaxTokenType>;
 
 // 個数や最初の 1 個だけでは、閉じ損ねた文字列やコメントが後続を飲み込む退行を見逃すため列全体を比べる。
-// state はコードの頭での状態 (行の途中から始める kSyntaxMidLine など)。
-void ExpectTokenSequence(std::string_view code, SyntaxLanguage lang, std::initializer_list<ExpectedToken> expected, SyntaxLexState state = 0)
+void ExpectTokenSequence(std::string_view code, SyntaxLanguage lang, std::initializer_list<ExpectedToken> expected)
 {
-    std::vector<SyntaxToken> tokens;
-    AppendTokens(code, lang, tokens, 0, state);
+    const auto tokens = Tokenize(code, lang);
     AssertTokensWellFormed(tokens, code.size());
     std::vector<ExpectedToken> actual;
     for (const auto& t : tokens) {
@@ -919,10 +908,6 @@ TEST(SyntaxSequence, RawTripleQuoteHasNoEscape)
                         { { "val", Keyword }, { "\"\"\"C:\\\"\"\"", String }, { "val", Keyword }, { "1", Number } });
     ExpectTokenSequence("string p = \"\"\"C:\\\"\"\";\nint x = 1;", SyntaxLanguage::CSharp,
                         { { "string", Type }, { "\"\"\"C:\\\"\"\"", String }, { "int", Type }, { "1", Number } });
-    // C# の raw string は開きと同じ数の " で閉じるので、4 個で囲めば本文に """ を書ける
-    ExpectTokenSequence(R"(var s = """"a"""b"""";
-int x = 1;)", SyntaxLanguage::CSharp,
-                        { { "var", Keyword }, { R"(""""a"""b"""")", String }, { "int", Type }, { "1", Number } });
     // Java のテキストブロックは \" をエスケープとして扱う
     ExpectTokenSequence("String s = \"\"\"\na\\\"\"\"\n\"\"\";", SyntaxLanguage::Java,
                         { { "String", Type }, { "\"\"\"\na\\\"\"\"\n\"\"\"", String } });
@@ -964,8 +949,6 @@ TEST(SyntaxSequence, VimHeredocNeedsMarkerRightAfterCommand)
     // 行の途中のシフト演算子 << をヒアドキュメントと読むと、文書の残りが埋め込み言語になる
     ExpectTokenSequence("lua print(1 << 2)\nset nu", SyntaxLanguage::Vim,
                         { { "lua", Keyword }, { "print", Type }, { "1", Number }, { "2", Number }, { "set", Keyword } });
-    ExpectTokenSequence("let s = \"a =<< b\"\nset nu", SyntaxLanguage::Vim,
-                        { { "let", Keyword }, { "\"a =<< b\"", String }, { "set", Keyword } });
 }
 
 TEST(SyntaxSequence, VimStringAndTrailingCommentOnSameLine)
@@ -1025,227 +1008,6 @@ TEST(SyntaxSequence, TokenStartCharsReachTheirBranches)
     ExpectTokenSequence("rem a", Cmd, { { "rem a", Comment } });
     ExpectTokenSequence("REM a", Cmd, { { "REM a", Comment } });
     ExpectTokenSequence("% a", Matlab, { { "% a", Comment } });
-}
-
-namespace {
-
-// begin から後ろで始まるトークン。begin がトークンの途中なら nullopt。
-std::optional<std::vector<SyntaxToken>> TokensFrom(const std::vector<SyntaxToken>& tokens, size_t begin)
-{
-    const auto first = std::ranges::upper_bound(tokens, begin, {}, [](const SyntaxToken& t) { return size_t{ t.start } + t.length; });
-    if (first != tokens.end() && first->start < begin) {
-        return std::nullopt;
-    }
-    return std::vector<SyntaxToken>(first, tokens.end());
-}
-
-// begin での状態から解析を始めた結果。状態は、先頭から解析したときに残るものを使う。
-std::vector<SyntaxToken> ResumeAt(std::string_view text, SyntaxLanguage language, size_t begin)
-{
-    SyntaxStateTrace trace;
-    const size_t wanted[]{ begin };
-    trace.Reset(0, text.size(), wanted);
-    std::vector<SyntaxToken> from_head;
-    AppendTokens(text, language, from_head, 0, 0, &trace);
-    std::vector<SyntaxToken> resumed;
-    AppendTokens(text, language, resumed, begin, trace.For(begin).state);
-    return resumed;
-}
-
-// 区切ったコードの続きのノードは、行の頭から、そこでの状態だけを頼りに解析する。トークンの外にあるどの行の頭から
-// 始めても、先頭から解析したのと同じトークンになること。
-void ExpectResumableAtLineStarts(SyntaxLanguage language, std::string_view text)
-{
-    SCOPED_TRACE(static_cast<int>(language));
-    const auto full = Tokenize(text, language);
-    size_t checked = 0;
-    for (size_t newline = text.find('\n'); newline != std::string_view::npos; newline = text.find('\n', newline + 1)) {
-        const size_t begin = newline + 1;
-        const auto expected = TokensFrom(full, begin);
-        if (!expected) {
-            continue;
-        }
-        ASSERT_TRUE(ResumeAt(text, language, begin) == *expected) << "begin=" << begin << " 続き=" << text.substr(begin, 40);
-        ++checked;
-    }
-    EXPECT_GT(checked, 3u);
-}
-
-} // namespace
-
-TEST(SyntaxResume, Html)
-{
-    constexpr std::string_view kTags = "<div\n  class=\"a b\"\n  id='x1'\n  data-n=1\n  hidden>text &amp; more</div>\n"
-                                       "<img src=\"x.png\"\n     alt=\"multi\nline\"/>\n<!-- a\n     comment -->\n<p>after</p>\n";
-    const std::string html = std::format(
-        "<!DOCTYPE html>\n<html lang=\"en\">\n<head>\n<style>\n.a > b {{\n  color: red;\n  margin: 0 auto;\n}}\n@media (max-width: 600px) {{\n"
-        "  .c,\n  .d {{ padding: 1px 2em; }}\n}}\n</style>\n<script\n  type=\"module\">\nfor (let i = 0; i < n; i++) {{\n  total += f(i, \"s\"); // c\n}}\n"
-        "/* block\n   comment */ const x = `t\n u`;\n</script>\n<style></style>\n</head>\n<body>\n{}</body>\n</html>\n",
-        kTags);
-    ExpectResumableAtLineStarts(SyntaxLanguage::Html, html);
-    ExpectResumableAtLineStarts(SyntaxLanguage::Xml, kTags);
-    // 閉じタグの無い <script> / <style> は末尾まで中身。
-    ExpectResumableAtLineStarts(SyntaxLanguage::Html, "<script>\nlet a = 1;\nif (a < 2) {\n  f();\n}\n// end\n");
-    ExpectResumableAtLineStarts(SyntaxLanguage::Html, "<style>\n.a {\n  color: red;\n}\n.b {\n  top: 0;\n");
-}
-
-TEST(SyntaxResume, CssAndScss)
-{
-    constexpr std::string_view kCss = "@import url(foo.css);\n.a {\n  color: red;\n  margin: 0 auto;\n  .b,\n  .c {\n    width: calc(100% - 2px);\n  }\n"
-                                      "  font-family: \"A\",\n    serif;\n}\n@media screen and (min-width: 10px) {\n  #d { left: -2em !important; }\n}\n"
-                                      "/* comment\n   more */\n.e { color: blue; }\n";
-    ExpectResumableAtLineStarts(SyntaxLanguage::Css, kCss);
-    ExpectResumableAtLineStarts(SyntaxLanguage::Scss, kCss);
-    ExpectResumableAtLineStarts(SyntaxLanguage::Scss, "$w: 10px;\n.a {\n  // line comment\n  $x: 1;\n  &:hover { top: $w; }\n  @include m(1px);\n}\n@mixin m($a) {\n  left: $a;\n}\n");
-}
-
-TEST(SyntaxResume, Yaml)
-{
-    ExpectResumableAtLineStarts(SyntaxLanguage::Yaml,
-                                "name: test\nscript: |\n  echo key: value # not a comment\n  - item: 12\n\n  more\nafter: 1\nitems:\n  - text: >-\n"
-                                "      folded: line \"x\"\n      next\n  - n: 2\n  - |\n   indented\nkey: [a, b]\n--- \nlast: ~\n");
-}
-
-TEST(SyntaxResume, Toml)
-{
-    ExpectResumableAtLineStarts(SyntaxLanguage::Toml,
-                                "[server]\nhost = \"localhost\"\nlist = [\n  { name = \"a\", n = 1, on = true },\n  [1, 2.5,\n   1979-05-27],\n"
-                                "  \"text = not a key\",\n]\nkey = 2\nt = { a = [1, 2], b = \"s\" }\nstr = \"\"\"\nmulti\n\"\"\"\n[[item]]\nname = \"x\"\n");
-}
-
-TEST(SyntaxResume, Lisp)
-{
-    constexpr std::string_view kCode = "(defun f (x &optional y)\n  \"Doc.\"\n  (cond\n    ((= x 1) (foo \"s\" 1))\n    ((bar x) nil)\n    (t (baz))))\n"
-                                       "(let (\n      (v1 (compute 1))\n      (v2 'sym)\n     )\n  (message \"%d\" v1))\n(defvar\n  name\n  (list 1 2))\n"
-                                       "(defun\n  g\n  (a b)\n  (h a))\n'(a\n  b)\n(next\n  1)\n";
-    for (const SyntaxLanguage language : { SyntaxLanguage::EmacsLisp, SyntaxLanguage::CommonLisp, SyntaxLanguage::Scheme, SyntaxLanguage::Clojure }) {
-        ExpectResumableAtLineStarts(language, kCode);
-    }
-}
-
-// 入れ子の深さごとの印 (cond の節や束縛リストは呼び出しではない) は内側の 16 段だけを持ち越す。16 段より外側にある印は
-// 忘れるので、そこまで抜けた後の cond の節を呼び出しとして色付けする。
-TEST(SyntaxResume, LispKeepsInnermostSixteenLevels)
-{
-    const auto code_with_depth = [](int inner) {
-        std::string code = "(cond\n";
-        for (int i = 0; i < inner; ++i) {
-            code += "((a\n";
-        }
-        code += "x\n";
-        code += std::string(static_cast<size_t>(inner) * 2, ')');
-        code += "\n(clause 1)\n)\n";
-        return code;
-    };
-    // cond の段と合わせて 15 段。
-    ExpectResumableAtLineStarts(SyntaxLanguage::EmacsLisp, code_with_depth(7));
-
-    const std::string deep = code_with_depth(8);
-    const size_t innermost = deep.find("x\n");
-    const auto full = Tokenize(deep, SyntaxLanguage::EmacsLisp);
-    const auto resumed = ResumeAt(deep, SyntaxLanguage::EmacsLisp, innermost);
-    const auto is_clause = [&](const SyntaxToken& t) { return deep.substr(t.start, t.length) == "clause"; };
-    EXPECT_TRUE(std::ranges::none_of(full, is_clause));
-    EXPECT_TRUE(std::ranges::any_of(resumed, is_clause));
-}
-
-TEST(SyntaxResume, Diff)
-{
-    ExpectResumableAtLineStarts(SyntaxLanguage::Diff,
-                                "diff --git a/x.sql b/x.sql\nindex 1..2\n--- a/x.sql\n+++ b/x.sql\n@@ -1,3 +1,3 @@\n--- old sql comment\n+++ new sql comment\n"
-                                " context\n-removed\n+added\ndiff --git a/y b/y\n--- a/y\n+++ b/y\n@@ -1 +1 @@\n-a\n+b\n");
-}
-
-TEST(SyntaxResume, Vim)
-{
-    ExpectResumableAtLineStarts(SyntaxLanguage::Vim,
-                                "let g:a = 1 \" comment\nlua << EOF\nlocal t = { 1, \"s\" } -- comment\n--[[ long\n     comment ]] print(t)\nEOF\n"
-                                "let lines =<< trim END\n  some text \" not a comment\n  let x = 1\n  END\npython3 << EOF\nlet x = \"y\"\nEOF\n"
-                                "function! F(a)\n  return a:a\nendfunction\nlua << EOF\nprint(1)\n");
-    // ```vim と書いた Vim9 script。# がコメントで、閉じていない " はコメントではない。
-    constexpr std::string_view kVim9 = "vim9script\nvar name = \"value\" # trailing comment\n# full line comment\ndef F(n: number): string\n  return \"x\n"
-                                       "enddef\n";
-    ExpectResumableAtLineStarts(SyntaxLanguage::Vim, kVim9);
-    ExpectResumableAtLineStarts(SyntaxLanguage::Vim9, kVim9);
-}
-
-TEST(SyntaxResume, Makefile)
-{
-    ExpectResumableAtLineStarts(SyntaxLanguage::Makefile,
-                                "CC = gcc\nSRCS = first.c \\\n    name.c \\\n    last.c\nall: a b\n    @echo $(CC) -o out: file=x > log.txt\n"
-                                "    $(CC) a.c && \\\n        echo \"done: x\" \\\n        more\n\n    rm -f $@ # comment\nifeq ($(X),1)\nX = 1\nendif\n"
-                                "clean: dep \\\n       dep2\n    rm x\n");
-}
-
-// 継続行の途中から始めると、残りは変数参照とコメントだけを色付けする。ターゲットの名前が 2 行目まで続く行では
-// 名前に色が付かないが、続く行がレシピになることは持ち越す。
-TEST(SyntaxResume, MakefileTargetNameOnContinuationLineIsPlain)
-{
-    constexpr std::string_view kCode = "first \\\n  second: dep\n    echo $(X)\n";
-    const size_t line2 = kCode.find("  second");
-    const auto full = Tokenize(kCode, SyntaxLanguage::Makefile);
-    const auto resumed = ResumeAt(kCode, SyntaxLanguage::Makefile, line2);
-    const size_t recipe = kCode.find("    echo");
-    EXPECT_NE(TokensFrom(full, line2), resumed);
-    EXPECT_EQ(TokensFrom(full, recipe), TokensFrom(resumed, recipe));
-    EXPECT_FALSE(TokensFrom(resumed, recipe)->empty());
-}
-
-TEST(SyntaxResume, Dockerfile)
-{
-    ExpectResumableAtLineStarts(SyntaxLanguage::Dockerfile,
-                                "FROM alpine AS build\n# comment\nRUN apk update && \\\n    add-pkg \"name\" && \\\n    run --flag from as copy\nCOPY a b\n"
-                                "ENV A=1 \\\n    B=2\nRUN echo \"multi \\\n    line\" && \\\n    true\n");
-}
-
-// 状態を持たない言語は、状態 0 のままどの行の頭からでも始められる。
-TEST(SyntaxResume, StatelessLanguages)
-{
-    ExpectResumableAtLineStarts(SyntaxLanguage::Ini, "[section]\nkey = \"value\"\n; comment\nn: 12\n[other]\nx = true\n");
-    ExpectResumableAtLineStarts(SyntaxLanguage::Haskell, "module M where\n{- nested {- comment -}\n   continues -}\nmain :: IO ()\nmain = putStrLn \"x\" -- c\n#if X\nf x = 1\n");
-    ExpectResumableAtLineStarts(SyntaxLanguage::Cpp, "#include <a>\nint f() { return 1; } // c\n/* block\n   comment */ #define X\nconst char* s = \"a\";\n");
-    ExpectResumableAtLineStarts(SyntaxLanguage::Matlab, "x = a' + 'b'; % c\n%{\n  %{\n  y = 1\n  %}\n%}\n'd' ... e\n%} f\n#{\ng\n#}\nh = \"i\"\n");
-}
-
-// 行をまたぐトークンを始める並びが無いテキスト (MayHaveMultilineToken が偽) は、行の頭で区切ったコードの並びを前から解析せずに
-// 済ませる (AnnotateCodeChunkLeads)。トークンが改行をまたがず、どの行の頭から状態なしで始めても同じ結果になること。
-// 断片は行をまたぐトークンの開きの片割れや似た並びを多めにし、偶然そろった開きを含むテキストは判定が真になるので飛ばす。
-TEST(SyntaxResume, TextsWithoutMultilineTokenStartsNeedNoState)
-{
-    constexpr std::string_view kPieces[] = {
-        "[", "]", "=", ":", ";", "#", "\"", "'", " ", " ", "\t", "\n", "\n", "\n", "\r\n", "key", "1.5", "true", "\\", "値",
-        "/", "*", "<", ">", "@", "$", "R", "`", "(", ")", "-", "--", "//", "::", "rem ", "#define x", "begin", "x", "int", "\"\"", "''",
-        "\\\\", "\\\"", "a(", "{", "}", "+", "%", ",",
-    };
-    for (int l = 0; l <= kLastLanguage; ++l) {
-        const auto language = static_cast<SyntaxLanguage>(l);
-        int checked = 0;
-        for (uint32_t seed = 0; seed < 400; ++seed) {
-            std::mt19937 rng(seed);
-            std::string text;
-            for (size_t i = rng() % 60; i > 0; --i) {
-                text += kPieces[rng() % std::size(kPieces)];
-            }
-            if (MayHaveMultilineToken(language, text)) {
-                continue;
-            }
-            ++checked;
-            const auto full = Tokenize(text, language);
-            for (const auto& t : full) {
-                ASSERT_FALSE(GetTokenText(text, t).contains('\n')) << std::format("language={} seed={} text={}", l, seed, utf8_fuzz::HexEscape(text));
-            }
-            for (size_t newline = text.find('\n'); newline != std::string::npos; newline = text.find('\n', newline + 1)) {
-                std::vector<SyntaxToken> resumed;
-                AppendTokens(text, language, resumed, newline + 1);
-                ASSERT_TRUE(resumed == TokensFrom(full, newline + 1))
-                    << std::format("language={} seed={} begin={} text={}", l, seed, newline + 1, utf8_fuzz::HexEscape(text));
-            }
-        }
-        // 判定が使える言語 (行をまたがないテキストで偽になる言語) は、十分な数のテキストで確かめる。
-        if (!MayHaveMultilineToken(language, "x\ny")) {
-            EXPECT_GT(checked, 100) << "language=" << l;
-        }
-    }
 }
 
 // コメントの開きは 2 文字そろって初めてコメントになる。1 文字だけの演算子は後ろを飲み込まない。
@@ -1314,8 +1076,7 @@ TEST(SyntaxSequence, StringDelimiters)
     ExpectTokenSequence("\"a\\\"b\" 'c\\'d' e", Python, { { "\"a\\\"b\"", String }, { "'c\\'d'", String } });
     ExpectTokenSequence("\"\"\"a\\\"\"\" b", Kotlin, { { "\"\"\"a\\\"\"\"", String } });
     ExpectTokenSequence("\"\"\"a\\\"\"\"b\"\"\" c", Java, { { "\"\"\"a\\\"\"\"b\"\"\"", String } });
-    ExpectTokenSequence("\"\"\"a\"b\"\"\" c \"\"\"\" d \"\"\" e \"\"\"\"", CSharp,
-                        { { "\"\"\"a\"b\"\"\"", String }, { "\"\"\"\" d \"\"\" e \"\"\"\"", String } });
+    ExpectTokenSequence("\"\"\"a\"b\"\"\" c", CSharp, { { "\"\"\"a\"b\"\"\"", String } });
     ExpectTokenSequence("let a = 'x' \"y\"", Swift, { { "let", Keyword }, { "\"y\"", String } });
     ExpectTokenSequence("let c = 'a'; let s = \"b\";", Rust, { { "let", Keyword }, { "let", Keyword }, { "\"b\"", String } });
     ExpectTokenSequence("`a\\`b` c `d\ne` f", JavaScript, { { "`a\\`b`", String }, { "`d\ne`", String } });
@@ -1665,17 +1426,17 @@ TEST(SyntaxSequence, LispSyntax)
                         { { "defun", Keyword }, { "f", Function }, { "interactive", Keyword }, { "let", Keyword }, { "?a", String },
                           { "?\\n", String }, { "?\\(", String }, { "?\\C-a", String }, { "setq", Keyword }, { "; c", Comment },
                           { "message", Function }, { "\"a?b\"", String }, { "?\\\"", String } });
-    ExpectTokenSequence("(defn f [x] {:a 1 :b/c 2} #{3} (let [a \\a b \\newline c \\( d a\\b] (.m x) @y ^z #(+ % 1) #\"re\" #_ign #inst \"t\" 1N 2M 3/4 ,))", Clojure,
+    ExpectTokenSequence("(defn f [x] {:a 1 :b/c 2} #{3} (let [a \\a b \\newline c \\( d a\\b] (.m x) @y ^z #(+ % 1) #\"re\" #inst \"t\" 1N 2M 3/4 ,))", Clojure,
                         { { "defn", Keyword }, { "f", Function }, { ":a", Type }, { "1", Number }, { ":b/c", Type }, { "2", Number },
                           { "3", Number }, { "let", Keyword }, { "\\a", String }, { "\\newline", String }, { "\\(", String }, { ".m", Function },
-                          { "+", Function }, { "1", Number }, { "#\"re\"", String }, { "#_ign", Comment }, { "#inst", Preprocessor },
+                          { "+", Function }, { "1", Number }, { "#\"re\"", String }, { "#inst", Preprocessor },
                           { "\"t\"", String }, { "1N", Number }, { "2M", Number }, { "3/4", Number } });
     ExpectTokenSequence("(cond a b :else c) (ns x (:require [y :as z])) ; c\n#!shebang\n(comment x) ;; d", Clojure,
                         { { "cond", Keyword }, { ":else", Type }, { "ns", Keyword }, { ":require", Type }, { ":as", Type }, { "; c", Comment },
                           { "#!shebang", Comment }, { "comment", Keyword }, { ";; d", Comment } });
-    ExpectTokenSequence("(define (f x) (let loop ((i 0)) (if #t #f)) #\\a #\\space '(a . b) `(c ,d) #(1 2) #;(ig) #| b |# 1.5 #e1 #xFF)", Scheme,
+    ExpectTokenSequence("(define (f x) (let loop ((i 0)) (if #t #f)) #\\a #\\space '(a . b) `(c ,d) #(1 2) #| b |# 1.5 #e1 #xFF)", Scheme,
                         { { "define", Keyword }, { "f", Function }, { "let", Keyword }, { "0", Number }, { "if", Keyword }, { "#t", Keyword },
-                          { "#f", Keyword }, { "#\\a", String }, { "#\\space", String }, { "1", Number }, { "2", Number }, { "#;(ig)", Comment },
+                          { "#f", Keyword }, { "#\\a", String }, { "#\\space", String }, { "1", Number }, { "2", Number },
                           { "#| b |#", Comment }, { "1.5", Number }, { "#e1", Number }, { "#xFF", Number } });
     ExpectTokenSequence("#lang racket\n#!r6rs\n(define-syntax s (syntax-rules () ((_ a) a))) (lambda (x) x) #:key #rx\"a\" #true x#y", Scheme,
                         { { "#lang racket", Preprocessor }, { "#!r6rs", Comment }, { "define-syntax", Keyword }, { "syntax-rules", Keyword },
@@ -1715,12 +1476,13 @@ TEST(SyntaxSequence, VimSyntax)
                           { "inoremap", Keyword }, { "<expr>", Preprocessor }, { "<Tab>", Preprocessor }, { "<C-n>", Preprocessor },
                           { "<Tab>", Preprocessor }, { "map", Keyword }, { "<F1>", Preprocessor }, { "au", Keyword }, { "set", Keyword },
                           { "autocmd", Keyword }, { "1", Number } });
-    ExpectTokenSequence("let a =<< trim END\n  text \"x\n  END\nlet b =<< EOF\n\" not c\nEOF\nlet c = 1", Vim,
-                        { { "let", Keyword }, { "text \"x", String }, { "let", Keyword }, { "\" not c", String }, { "let", Keyword },
-                          { "1", Number } });
-    ExpectTokenSequence("let a =<< END\nx\nENDX\n END\nEND y\nEND\necho 2", Vim,
-                        { { "let", Keyword }, { "x", String }, { "ENDX", String }, { "END", String }, { "END y", String }, { "echo", Keyword },
-                          { "2", Number } });
+    // lua のヒアドキュメントの本文は、終端の行の前まで Lua として読む (trim なら行の頭の空白を除いて比べる。終端を省くと ".")。
+    // 終端を取り違えると、続く行を Vim script として読み、大文字始まりの語をユーザー定義コマンドの色にする。
+    ExpectTokenSequence("lua << trim END\n  local s = \"a\"\n  END\nlua << EOF\n  EOF\nEOF\nlua <<\nprint(1)\n.\nlet c = 1", Vim,
+                        { { "lua", Keyword }, { "local", Keyword }, { "\"a\"", String }, { "lua", Keyword }, { "lua", Keyword }, { "print", Type },
+                          { "1", Number }, { "let", Keyword }, { "1", Number } });
+    ExpectTokenSequence("lua << END\nlocal x = 1\nENDX\n END\nEND y\nEND\necho 2", Vim,
+                        { { "lua", Keyword }, { "local", Keyword }, { "1", Number }, { "echo", Keyword }, { "2", Number } });
     ExpectTokenSequence("echo 1.5 0x1F 1e3 010 a1\nlet l = [1, 'a', {'k': v}]\nlet d = #{k: 1}\ncall f(a)(b)\nlet F = {x -> x + 1}\necho a.b a->f() a ? b : c", Vim,
                         { { "echo", Keyword }, { "1.5", Number }, { "0x1F", Number }, { "1e3", Number }, { "010", Number }, { "let", Keyword },
                           { "1", Number }, { "'a'", String }, { "'k'", String }, { "let", Keyword }, { "1", Number }, { "call", Keyword },
@@ -1780,7 +1542,7 @@ TEST(SyntaxSequence, MatlabSyntax)
                           { "\"w\"", String } });
     ExpectTokenSequence("'abc\nx = 1", Matlab, { { "'abc", String }, { "1", Number } });
     // % と Octave の # は行末まで。行に単独の %{ (#{) は入れ子にできるブロックコメントで、%} (#}) も行に単独のときだけ閉じる。
-    // 行の途中から読み始めた %{ はその行だけのコメント。行を続ける ... の後ろは行末までコメント。
+    // 行を続ける ... の後ろは行末までコメント。
     ExpectTokenSequence("x = 1 % c 'q\n# o\ny = \"%s\" # d", Matlab,
                         { { "1", Number }, { "% c 'q", Comment }, { "# o", Comment }, { "\"%s\"", String }, { "# d", Comment } });
     ExpectTokenSequence("%{\na = 1\n  %{  \n  b\n  %} x\n  %}\nc\n%}\t\nd = 2", Matlab,
@@ -1788,7 +1550,6 @@ TEST(SyntaxSequence, MatlabSyntax)
     ExpectTokenSequence("%{ x\ne = 1\nf %{\ng = 2\n%}\nh = 3", Matlab,
                         { { "%{ x", Comment }, { "1", Number }, { "%{", Comment }, { "2", Number }, { "%}", Comment }, { "3", Number } });
     ExpectTokenSequence("#{\na\n#}\nb = 4", Matlab, { { "#{\na\n#}", Comment }, { "4", Number } });
-    ExpectTokenSequence("%{\nx = 1\n%}", Matlab, { { "%{", Comment }, { "1", Number }, { "%}", Comment } }, kSyntaxMidLine);
     ExpectTokenSequence("z = f(1, ...  rest 'x\n  2) + g(...\n3) + .5 + a.b", Matlab,
                         { { "f", Function }, { "1", Number }, { "rest 'x", Comment }, { "2", Number }, { "g", Function }, { "3", Number },
                           { ".5", Number } });
@@ -1797,7 +1558,7 @@ TEST(SyntaxSequence, MatlabSyntax)
                         { { "1", Number }, { "2", Number }, { "3", Number }, { "r 'x", Comment }, { "4i", Number }, { "2.5j", Number },
                           { "1e-3J", Number } });
     // 文字列もコメントも行末の \ で次の行へ続かない。
-    EXPECT_FALSE(MayHaveMultilineToken(Matlab, "% C:\\data\\\np = 'C:\\data\\\nq = 1"));
+    ExpectTokenSequence("% C:\\data\\\np = 'C:\\data\\\nq = 1", Matlab, { { "% C:\\data\\", Comment }, { "'C:\\data\\", String }, { "1", Number } });
     ExpectTokenSequence("function y = g(x)\n  if x > pi, y = Inf; else, y = nargin; end\nend", Matlab,
                         { { "function", Keyword }, { "g", Function }, { "if", Keyword }, { "pi", Type }, { "Inf", Type }, { "else", Keyword },
                           { "nargin", Type }, { "end", Keyword }, { "end", Keyword } });
@@ -1835,44 +1596,4 @@ TEST(SyntaxSequence, QuoteEscapesAndLineEnds)
     ExpectTokenSequence("RUN echo \"a\\\"b\" 'c' # d", Dockerfile,
                         { { "RUN", Keyword }, { "echo", Type }, { "\"a\\\"b\"", String }, { "'c'", String }, { "# d", Comment } });
     ExpectTokenSequence("(f \"a\\\"b\" \"c\nd\" e)", CommonLisp, { { "f", Function }, { "\"a\\\"b\"", String }, { "\"c\nd\"", String } });
-}
-
-// 区切ったコードの続きを読み始める所が行の頭か。改行から後ろが空白だけなら行の頭で、cmd だけはエコーを抑える @ も行の頭を崩さない。
-// 改行が無ければ前のテキストで決まる。
-TEST(EndsAtLineHead, BlanksAfterNewlineKeepLineHead)
-{
-    using enum SyntaxLanguage;
-    EXPECT_EQ(EndsAtLineHead(Cpp, "int a;\n  \t"), true);
-    EXPECT_EQ(EndsAtLineHead(Cpp, "int a;\n  b "), false);
-    EXPECT_EQ(EndsAtLineHead(Cpp, "  "), std::nullopt);
-    EXPECT_EQ(EndsAtLineHead(Cpp, ""), std::nullopt);
-    EXPECT_EQ(EndsAtLineHead(Cmd, "echo\n @@ "), true);
-    EXPECT_EQ(EndsAtLineHead(Cpp, "x\n @"), false);
-}
-
-// 行の途中から始める状態 (kSyntaxMidLine) を渡すと、行の頭でだけ効くトークンにしない。
-TEST(EndsAtLineHead, MidLineStateSkipsLineHeadTokens)
-{
-    using enum SyntaxLanguage;
-    const std::pair<SyntaxLanguage, std::string_view> cases[] = {
-        { Cpp, "#define X 1" },
-        { CSharp, "#region r" },
-        { Swift, "#if DEBUG" },
-        { Cmd, "rem note" },
-        { Cmd, ":: note" },
-        { Ruby, "=begin\nnote\n=end" },
-    };
-    const auto starts_with_line_head_token = [](std::span<const SyntaxToken> tokens) {
-        return !tokens.empty() && tokens.front().start == 0 &&
-               (tokens.front().type == SyntaxTokenType::Comment || tokens.front().type == SyntaxTokenType::Preprocessor);
-    };
-    for (const auto& [language, text] : cases) {
-        SCOPED_TRACE(text);
-        std::vector<SyntaxToken> head;
-        AppendTokens(text, language, head, 0, 0);
-        EXPECT_TRUE(starts_with_line_head_token(head));
-        std::vector<SyntaxToken> mid;
-        AppendTokens(text, language, mid, 0, kSyntaxMidLine);
-        EXPECT_FALSE(starts_with_line_head_token(mid));
-    }
 }

@@ -1,6 +1,5 @@
 #pragma once
 #include "app_constants.h"
-#include <memory_resource>
 #include <string>
 #include <utility>
 #include <variant>
@@ -92,13 +91,14 @@ using SideEffect = std::variant<
     effect::SetTimer,
     effect::KillTimer>;
 
-using SideEffectList = std::pmr::vector<SideEffect>;
+// 入力 1 件ごとに確保する一覧。呼び出しごとのスタックの領域 (pmr) から取る仕組みは、確保 1 回ほどを省くだけなので
+// やめた。
+using SideEffectList = std::vector<SideEffect>;
 
 template <typename T>
 void PushEffect(SideEffectList& effects, T&& e)
 {
-    // スクロール等は 1 回で数件積むので、最初の 1 件で多めに確保して伸長ごとの再確保を避ける
-    // (App::Dispatch の領域は解放しないので、伸長のたびに使い捨てる)。
+    // スクロール等は 1 回で数件積むので、最初の 1 件で多めに確保して伸長ごとの再確保を避ける。
     if (effects.capacity() == 0) {
         effects.reserve(4);
     }

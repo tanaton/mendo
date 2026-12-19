@@ -11,7 +11,6 @@
 #include <dwrite.h>
 #include <wincodec.h>
 #include <wrl/client.h>
-#include <process.h>
 #include <algorithm>
 #include <array>
 #include <atomic>
@@ -363,20 +362,6 @@ std::string NestedTex(std::string_view open, std::string_view close, int depth)
     return tex;
 }
 
-// スタックの予約が reserve バイトのスレッドで f を走らせる (std::thread は exe の既定の大きさになる)。
-template <class F>
-void RunOnThreadWithStack(size_t reserve, F f)
-{
-    const auto run = [](void* p) -> unsigned {
-        (*static_cast<F*>(p))();
-        return 0;
-    };
-    const auto thread = reinterpret_cast<HANDLE>(_beginthreadex(nullptr, static_cast<unsigned>(reserve), run, &f, STACK_SIZE_PARAM_IS_A_RESERVATION, nullptr));
-    ASSERT_NE(thread, nullptr);
-    WaitForSingleObject(thread, INFINITE);
-    CloseHandle(thread);
-}
-
 } // namespace
 
 // 分数・根号・行列を深く入れ子にした数式も描く。JS のスタックが 512KB だった頃は、分数と上付き 3 段・根号 4 段・行列 2 段を
@@ -397,24 +382,6 @@ TEST_F(MermaidEngineTest, TooDeepMathFailsWithoutOverflowingStack)
     EXPECT_EQ(Math(NestedTex("\\frac{", "}{b}", 300)), nullptr);
     EXPECT_EQ(Math(NestedTex("{", "}", 3000)), nullptr);
     EXPECT_NE(Math("\\frac{x}{y}"), nullptr);
-}
-
-// スタックの小さいスレッドでは JS に使わせる量も減らし、深い数式は溢れさせずに描けない式として返す。
-// 別のスレッドで作ったランタイムを使い回しても、走らせるスレッドのスタックで決める。スタックが足りなかった式は描けない TeX
-// として覚えないので、スタックの足りるスレッドでは同じ式も描ける。
-TEST_F(MermaidEngineTest, SmallStackThreadLimitsNestingInsteadOfOverflowing)
-{
-    const auto engine = NewEngine();
-    const auto math = [&](const std::string& tex) {
-        const MermaidEngine::MathSource source{ tex, 16.0f };
-        return engine->RenderMaths({ &source, 1 })[0];
-    };
-    ASSERT_NE(math("x"), nullptr);
-    RunOnThreadWithStack(1u << 20, [&] {
-        EXPECT_EQ(math(NestedTex("\\frac{", "}{b}", 12)), nullptr);
-        EXPECT_NE(math("y^2"), nullptr);
-    });
-    EXPECT_NE(math(NestedTex("\\frac{", "}{b}", 12)), nullptr);
 }
 
 // mermaid は入れ子を 100 段で止める (maxDepth)。上限いっぱいの subgraph と mindmap も JS のスタックに収まって描け、

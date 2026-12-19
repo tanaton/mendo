@@ -80,13 +80,12 @@ private:
     AsyncLister lister_;
 };
 
-// FileExplorer の列挙を別スレッドで行い、結果を UI スレッドへ渡す。同じフォルダの列挙が走っている間の要求は
-// 1 つにまとめ、終わってから最新の要求で 1 回だけ列挙し直す。切断されたネットワークドライブのように列挙が止まる
-// フォルダで更新を繰り返しても、止まったスレッドが溜まらない。ほかのフォルダは止まった列挙を待たせないよう別の
-// スレッドで列挙する。スレッドは持ち主より長生きしうるので、make_shared で作って共有で持つ。
+// FileExplorer の列挙を別スレッドで行い、結果を UI スレッドへ渡す。止まった列挙 (切断されたネットワークドライブ
+// など) を待たせないよう、要求ごとに別のスレッドで列挙する。古い要求の結果は Take と FileExplorer::ApplyListing が
+// 捨てる。スレッドは持ち主より長生きしうるので、make_shared で作って共有で持つ。
 class AsyncFileLister : public std::enable_shared_from_this<AsyncFileLister> {
 public:
-    // 別のフォルダの列挙スレッドから同時に呼ぶ。
+    // 列挙のスレッドから同時に呼ぶ。
     using ListFn = std::move_only_function<std::vector<FileEntry>(std::wstring_view dir) const>;
     using Result = std::pair<uint32_t, std::vector<FileEntry>>;
 
@@ -102,17 +101,8 @@ public:
 private:
     void Run(std::wstring dir, uint32_t request);
 
-    struct Running {
-        std::wstring dir;
-        // 列挙している間に届いた同じフォルダの要求。終わったらこの要求で列挙し直す。
-        std::optional<uint32_t> again;
-    };
-    // mutex_ を持って呼ぶ。
-    std::vector<Running>::iterator FindRunning(std::wstring_view dir);
-
     WorkerWake wake_;
     ListFn list_;
     std::mutex mutex_;
-    std::vector<Running> running_;
     std::optional<Result> result_;
 };

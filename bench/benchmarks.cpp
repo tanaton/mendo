@@ -15,7 +15,6 @@
 #include <functional>
 #include <iterator>
 #include <memory>
-#include <memory_resource>
 #include <numeric>
 #include <optional>
 #include <ranges>
@@ -286,9 +285,8 @@ void BM_ParseLongLine(benchmark::State& state, std::string_view unit)
 }
 BENCHMARK_CAPTURE(BM_ParseLongLine, ascii, std::string_view{ "QUJDREVGR0hJSktMTU5PUFFSU1RVVldYWVo" })->UseManualTime()->Unit(benchmark::kMillisecond);
 BENCHMARK_CAPTURE(BM_ParseLongLine, cjk, std::string_view{ "あいうえおかきくけこ日本語文章" })->UseManualTime()->Unit(benchmark::kMillisecond);
-BENCHMARK_CAPTURE(BM_ParseLongLine, cjk_punct, std::string_view{ "日本語の文章です、続きます。" })->UseManualTime()->Unit(benchmark::kMillisecond);
 
-// 同じ 20 万行の 1 つのコードブロック。区切ったコードの続きのノードに、前から続くトークンを付ける字句解析も通る。
+// 同じ 20 万行の 1 つのコードブロック。コードを行の頭で区切ったノードの並びにする経路を通る。
 void BM_ParseGiantCode(benchmark::State& state)
 {
     RunParse(state, LogLines(200000, "```cpp\n", "```\n"));
@@ -320,12 +318,13 @@ void BM_ParseRealCode(benchmark::State& state)
 }
 BENCHMARK(BM_ParseRealCode)->UseManualTime()->Unit(benchmark::kMillisecond);
 
-// 語を飛ばせない言語の入力。パースと字句解析の両方のベンチで使う。
+// 構造で色が決まり、専用の lexer で読む言語の入力。字句解析とパースのベンチで使う。
 constexpr std::string_view kHtmlSnippet = "<div class=\"note\" id='a1'><p>text &amp; more <b>bold</b></p><img src=\"x.png\" alt=\"y\"/></div>\n";
 constexpr std::string_view kYamlSnippet = "key: value\nlist: [a, b, {c: d}]\nitems:\n  - name: one\n    count: 12\n  - &ref {x: 1, y: \"s\"}\n";
 constexpr std::string_view kElispSnippet = "(defun my-cmd (arg)\n  \"Doc.\"\n  (interactive \"p\")\n  (let ((x 'sym) (y #'fn)) (message \"%d\" (+ arg 1))))\n";
 
-// 語を飛ばしにくいコード。空白の無い 1 行、コメントや文字列が始まりうる文字が密な場合、語を飛ばせない言語。
+// 形の違うコードのパース。空白の無い 1 行 (行の途中で区切る) と、短い行の続くコード。パースでは字句解析をせず、
+// 色分けはノードを測るときにノードごとにする。
 void BM_ParseCodeBlock(benchmark::State& state, std::string_view language, std::string_view unit)
 {
     RunParse(state, RepeatedCodeBlock(language, unit));
@@ -337,7 +336,6 @@ BENCHMARK_CAPTURE(BM_ParseCodeBlock, js_calls, "js", "a.b(c,d);")->UseManualTime
 BENCHMARK_CAPTURE(BM_ParseCodeBlock, html, "html", kHtmlSnippet)->UseManualTime()->Unit(benchmark::kMillisecond);
 BENCHMARK_CAPTURE(BM_ParseCodeBlock, yaml, "yaml", kYamlSnippet)->UseManualTime()->Unit(benchmark::kMillisecond);
 BENCHMARK_CAPTURE(BM_ParseCodeBlock, elisp, "elisp", kElispSnippet)->UseManualTime()->Unit(benchmark::kMillisecond);
-// 行の中で完結する言語。行の頭で区切った並びは、続きのノードのための字句解析をしない。
 BENCHMARK_CAPTURE(BM_ParseCodeBlock, ini, "ini", "[section]\nkey = \"value\"\n; comment\ncount = 12\nflag: true\n")->UseManualTime()->Unit(benchmark::kMillisecond);
 
 // 100MB の 50 バイトの行。line は改行を含めた 1 行。
@@ -663,7 +661,7 @@ void BM_InlineMathArrival(benchmark::State& state, bool affected)
                 pred = [&](size_t i) { return HasInlineMathKey(nodes[i], l.theme, keys); };
             }
             bool invalidated = false;
-            seconds += SecondsOf([&] { invalidated = cache.InvalidatePendingInlineLayouts(doc.GetTableNodeIndices(), true, pred); });
+            seconds += SecondsOf([&] { invalidated = cache.InvalidatePendingInlineLayouts(true, pred); });
             remeasured += CountDirty(cache) - before;
             if (invalidated) {
                 seconds += SecondsOf([&] { l.engine.EnsureVisibleLayout(nodes, cache, kWidth, 0.0f, kRange); });
@@ -800,9 +798,9 @@ BENCHMARK_CAPTURE(BM_GiantBlock, table5k_jump, GiantBlock::Table5k, OpenPhase::J
 BENCHMARK_CAPTURE(BM_GiantBlock, table50k_first, GiantBlock::Table50k, OpenPhase::FirstScreen)->Apply(GiantBlockOptions);
 BENCHMARK_CAPTURE(BM_GiantBlock, table50k_jump, GiantBlock::Table50k, OpenPhase::Jump)->Apply(GiantBlockOptions);
 
-// 実際の C++ ソース (syntax.cpp、約 100KB) を 1 つのコードブロックにした文書を doc に作り、先頭のノードか
-// 2 つ目のノード (continuation) を返す。kTextChunkTarget ごとの続きのノードに区切られる。取れなければスキップにする。
-const Node* CodeChunkOrSkip(benchmark::State& state, std::optional<Document>& doc, bool continuation)
+// 実際の C++ ソース (syntax.cpp、約 100KB) を 1 つのコードブロックにした文書を doc に作り、先頭のノードを返す。
+// kTextChunkTarget ごとの続きのノードに区切られる。取れなければスキップにする。
+const Node* CodeChunkOrSkip(benchmark::State& state, std::optional<Document>& doc)
 {
     const auto src = ReadOrSkip(state, "../src/core/syntax.cpp");
     if (state.skipped()) {
@@ -813,9 +811,7 @@ const Node* CodeChunkOrSkip(benchmark::State& state, std::optional<Document>& do
     md += "```\n";
     doc = Document::FromMarkdown(std::move(md), L"bench.md");
     const auto& nodes = doc->GetNodes();
-    const auto it = std::ranges::find_if(nodes, [continuation](const Node& n) {
-        return n.type == NodeType::CodeBlock && n.continues_prev() == continuation;
-    });
+    const auto it = std::ranges::find(nodes, NodeType::CodeBlock, &Node::type);
     if (it == nodes.end()) {
         state.SkipWithError("code chunk not parsed");
         return nullptr;
@@ -824,20 +820,19 @@ const Node* CodeChunkOrSkip(benchmark::State& state, std::optional<Document>& do
 }
 
 // 区切ったコードブロックの 1 ノードのトークナイズ。計測で text_layout を作るたびに走る。
-void BM_TokenizeCodeChunk(benchmark::State& state, bool continuation)
+void BM_TokenizeCodeChunk(benchmark::State& state)
 {
     std::optional<Document> doc;
-    const Node* node = CodeChunkOrSkip(state, doc, continuation);
+    const Node* node = CodeChunkOrSkip(state, doc);
     if (!node) {
         return;
     }
     for (auto _ : state) {
-        benchmark::DoNotOptimize(TokenizeCodeNode(*node));
+        benchmark::DoNotOptimize(Tokenize(node->GetText(), node->code_language));
     }
     state.SetBytesProcessed(state.iterations() * static_cast<int64_t>(node->GetText().size()));
 }
-BENCHMARK_CAPTURE(BM_TokenizeCodeChunk, head, false)->Unit(benchmark::kMicrosecond);
-BENCHMARK_CAPTURE(BM_TokenizeCodeChunk, continuation, true)->Unit(benchmark::kMicrosecond);
+BENCHMARK(BM_TokenizeCodeChunk)->Unit(benchmark::kMicrosecond);
 
 // 文書を開いた直後 (layout があるのは見えている範囲だけ) の 1 回目の EvictTextLayouts。30 万ノードは 100MB 程度の文書。
 void BM_FirstEvictAfterOpen(benchmark::State& state)
@@ -872,10 +867,10 @@ BENCHMARK_CAPTURE(BM_TokenizeLanguage, sql, SyntaxLanguage::Sql,
     ->Unit(benchmark::kMicrosecond);
 
 // 比較用: 同じノードを text_layout から作って計測する全体 (レイアウト作成・トークナイズ・装飾)。
-void BM_MeasureCodeChunk(benchmark::State& state, bool continuation)
+void BM_MeasureCodeChunk(benchmark::State& state)
 {
     std::optional<Document> doc;
-    const Node* node = CodeChunkOrSkip(state, doc, continuation);
+    const Node* node = CodeChunkOrSkip(state, doc);
     if (!node) {
         return;
     }
@@ -888,8 +883,7 @@ void BM_MeasureCodeChunk(benchmark::State& state, bool continuation)
         benchmark::DoNotOptimize(l.measurer.MeasureNode(*node, entry, 1200.0f));
     }
 }
-BENCHMARK_CAPTURE(BM_MeasureCodeChunk, head, false)->Unit(benchmark::kMicrosecond);
-BENCHMARK_CAPTURE(BM_MeasureCodeChunk, continuation, true)->Unit(benchmark::kMicrosecond);
+BENCHMARK(BM_MeasureCodeChunk)->Unit(benchmark::kMicrosecond);
 
 constexpr float kViewWidth = 1100.0f;
 constexpr float kViewHeight = 950.0f;
@@ -2019,20 +2013,6 @@ BENCHMARK_DEFINE_F(Reload, CarryOverUnchanged)(benchmark::State& state)
 }
 BENCHMARK_REGISTER_F(Reload, CarryOverUnchanged)->UseManualTime()->Iterations(3)->Unit(benchmark::kMicrosecond);
 
-// 保存した直後の 1 回目の EvictTextLayouts。旧キャッシュで layout を持っていたのは末尾近く (編集している所) だけ。
-BENCHMARK_DEFINE_F(Reload, FirstEvictAfterCarryOver)(benchmark::State& state)
-{
-    const size_t n = new_doc_->GetNodes().size();
-    const size_t keep_begin = n - std::min<size_t>(n, 200);
-    for (auto _ : state) {
-        ResetCaches();
-        old_cache_.EvictTextLayouts(keep_begin, old_cache_.size());
-        layout::CarryOverUnchanged(old_doc_->GetNodes(), old_cache_, new_doc_->GetNodes(), new_cache_, ends_);
-        state.SetIterationTime(SecondsOf([&] { new_cache_.EvictTextLayouts(keep_begin, n); }));
-    }
-}
-BENCHMARK_REGISTER_F(Reload, FirstEvictAfterCarryOver)->UseManualTime()->Iterations(10)->Unit(benchmark::kMicrosecond);
-
 BENCHMARK_DEFINE_F(Reload, MakeEstimatedLayoutCache)(benchmark::State& state)
 {
     for (auto _ : state) {
@@ -2055,30 +2035,6 @@ BENCHMARK_DEFINE_F(Reload, RecomputeYPositions)(benchmark::State& state)
 BENCHMARK_REGISTER_F(Reload, RecomputeYPositions)->Iterations(500)->Unit(benchmark::kMicrosecond);
 
 // ===== reducer =====
-
-// 既定のリソースからの確保を数える。Reduce は副作用の一覧を既定のリソースから取る。
-class CountingResource final : public std::pmr::memory_resource {
-public:
-    explicit CountingResource(std::pmr::memory_resource* upstream) noexcept : upstream_(upstream)
-    {}
-    size_t allocations = 0;
-
-private:
-    void* do_allocate(size_t bytes, size_t align) override
-    {
-        ++allocations;
-        return upstream_->allocate(bytes, align);
-    }
-    void do_deallocate(void* p, size_t bytes, size_t align) override
-    {
-        upstream_->deallocate(p, bytes, align);
-    }
-    bool do_is_equal(const std::pmr::memory_resource& other) const noexcept override
-    {
-        return this == &other;
-    }
-    std::pmr::memory_resource* upstream_;
-};
 
 // マウスの移動・ホイール・ドラッグで 1 イベントごとに Reduce が受けるアクション。どれも毎回見た目が変わる (副作用を積む)。
 enum class ReduceEvent : uint8_t {
@@ -2107,7 +2063,6 @@ AppAction MakeReduceEvent(ReduceEvent kind, int i)
     std::unreachable();
 }
 
-// App::Dispatch と同じく、副作用の一覧をイベントごとのスタックの領域から取る。allocs/event は領域からあふれた確保の回数。
 void BM_ReduceEvents(benchmark::State& state, ReduceEvent kind)
 {
     constexpr int kEvents = 10000;
@@ -2125,24 +2080,18 @@ void BM_ReduceEvents(benchmark::State& state, ReduceEvent kind)
         events.push_back(MakeReduceEvent(kind, i));
     }
 
-    CountingResource counter(std::pmr::new_delete_resource());
-    std::pmr::memory_resource* const previous = std::pmr::set_default_resource(&counter);
     size_t effects = 0;
     size_t duplicate_invalidates = 0;
     for (auto _ : state) {
         for (const auto& e : events) {
-            alignas(std::max_align_t) std::array<std::byte, 1024> buffer;
-            std::pmr::monotonic_buffer_resource arena(buffer.data(), buffer.size());
-            const auto list = h.Dispatch(e, &arena);
+            const auto list = h.Dispatch(e);
             effects += list.size();
             const auto invalidates = CountEffect<effect::InvalidateWindow>(list);
             duplicate_invalidates += invalidates > 1 ? static_cast<size_t>(invalidates - 1) : 0;
             benchmark::DoNotOptimize(list.data());
         }
     }
-    std::pmr::set_default_resource(previous);
     const auto total = static_cast<double>(state.iterations()) * kEvents;
-    state.counters["allocs/event"] = static_cast<double>(counter.allocations) / total;
     state.counters["effects/event"] = static_cast<double>(effects) / total;
     state.counters["dup_invalidate/event"] = static_cast<double>(duplicate_invalidates) / total;
     state.SetItemsProcessed(state.iterations() * kEvents);

@@ -159,11 +159,20 @@ constexpr float ALERT_BG_PAD = 4.0f;
 static_assert(std::to_underlying(BrushId::AlertCaution) - std::to_underlying(BrushId::AlertNote) + 1 == ALERT_TYPE_COUNT,
               "AlertBrushIdFromIndex must cover every AlertType");
 
-// MeasureNode 時に確定済みの first_line_height を優先利用し、描画ホットパスから COM 越境呼び出しを排除する。
-// 0 (text_layout の無いゆるいリストと空の項目) は、続く段落の 1 行目と同じ本文の行送りにする。
+// 記号を 1 行目の中央に置くための 1 行目の高さ。描くたびに layout から引く (計測のときに覚えても、リストが見えるフレームで
+// 数 µs しか減らない)。text_layout の無いゆるいリストと空の項目は、続く段落の 1 行目と同じ本文の行送りにする。
 float GetFirstLineHeight(const NodeLayoutEntry& entry, float font_size) noexcept
 {
-    return (entry.first_line_height() > 0.0f) ? entry.first_line_height() : font_size * BODY_LINE_HEIGHT_FACTOR;
+    if (auto* const layout = entry.text_layout()) {
+        DWRITE_LINE_METRICS lm{};
+        UINT32 lc = 0;
+        // 複数行レイアウトでは E_NOT_SUFFICIENT_BUFFER が返るが、先頭 1 行分は lm に書き込まれる。
+        const HRESULT hr = layout->GetLineMetrics(&lm, 1, &lc);
+        if ((SUCCEEDED(hr) || hr == E_NOT_SUFFICIENT_BUFFER) && lc > 0 && lm.height > 0.0f) {
+            return lm.height;
+        }
+    }
+    return font_size * BODY_LINE_HEIGHT_FACTOR;
 }
 
 // 失敗していなければ空。
@@ -1354,19 +1363,18 @@ struct MdPaneEmitter : CmdWriter {
     {
         size_t global_index = nm.first_global + static_cast<size_t>(sub.data() - nm.matches.data());
         for (const auto& m : sub) {
-            EmitSearchSpan(layout, m.start_w, m.length_w, m.on_cluster_bounds, global_index++, origin_x, origin_y);
+            EmitSearchSpan(layout, m.start_w, m.length_w, global_index++, origin_x, origin_y);
         }
     }
 
-    void EmitSearchSpan(IDWriteTextLayout* layout, uint32_t start_w, uint32_t length_w, bool on_cluster_bounds, size_t global_index, float origin_x,
-                        float origin_y)
+    void EmitSearchSpan(IDWriteTextLayout* layout, uint32_t start_w, uint32_t length_w, size_t global_index, float origin_x, float origin_y)
     {
         const bool is_current = (static_cast<int>(global_index) == p.current_match_index);
         const BrushId hl_brush = is_current ? BrushId::SearchHighlightCurrent : BrushId::SearchHighlight;
-        // 結果は持たない。英文の e が画面に 1000 個見えるスクロールで 1 フレーム 13 → 136µs (BM_SearchFrame)。
-        // 結合文字の基底だけの検索でもクラスタ全体を塗るので、数式の無いノードでも広げる。境目にあると分かるマッチは広げない。
-        const DWRITE_TEXT_RANGE range = on_cluster_bounds ? DWRITE_TEXT_RANGE{ start_w, length_w } : ExpandToClusters(layout, start_w, length_w);
-        EmitRangeRects(layout, range, origin_x, origin_y, hl_brush);
+        // 結果は持たない。英文の e が画面に 1000 個見えるスクロールで 1 フレーム 0.3ms (BM_SearchFrame の english_e_scroll)。
+        // 結合文字の基底だけの検索でもクラスタ全体を塗るので、数式の無いノードでも広げる。ASCII だけのマッチも、フォントに
+        // 合字が無いという前提に頼らないよう広げる。
+        EmitRangeRects(layout, ExpandToClusters(layout, start_w, length_w), origin_x, origin_y, hl_brush);
     }
 
     // 本文ノードのマッチのうち lines (可視範囲の前後の行) にかかるものを描く。
@@ -1375,7 +1383,7 @@ struct MdPaneEmitter : CmdWriter {
         // マッチは start_w 昇順で重ならないので、終端も昇順に並ぶ。
         const auto [line_begin, line_end] = lines;
         if (nm.spill_length_w > line_begin) {
-            EmitSearchSpan(entry.text_layout(), 0, nm.spill_length_w, false, nm.first_global - 1, origin_x, origin_y);
+            EmitSearchSpan(entry.text_layout(), 0, nm.spill_length_w, nm.first_global - 1, origin_x, origin_y);
         }
         const auto first = std::ranges::partition_point(nm.matches, [b = line_begin](const SearchMatch& m) noexcept {
             return m.start_w + m.length_w <= b;

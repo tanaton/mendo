@@ -135,43 +135,21 @@ void FileExplorer::ApplyCurrentFile()
 
 void AsyncFileLister::Request(std::wstring dir, uint32_t request)
 {
-    {
-        const std::lock_guard lock(mutex_);
-        if (const auto it = FindRunning(dir); it != running_.end()) {
-            it->again = request;
-            return;
-        }
-        running_.push_back({ dir });
-    }
     // 共有 scheduler の画像デコード待ちの後ろに並ばないよう専用スレッドにする。
     std::thread(&AsyncFileLister::Run, shared_from_this(), std::move(dir), request).detach();
 }
 
-std::vector<AsyncFileLister::Running>::iterator AsyncFileLister::FindRunning(std::wstring_view dir)
-{
-    return std::ranges::find_if(running_, [dir](const Running& r) { return path_util::iequal(r.dir, dir); });
-}
-
 void AsyncFileLister::Run(std::wstring dir, uint32_t request)
 {
-    for (;;) {
-        auto entries = list_(dir);
-        std::unique_lock lock(mutex_);
-        const auto it = FindRunning(dir);
-        if (it->again) {
-            // 列挙している間に頼み直された。この結果は古いので出さずに列挙し直す。
-            request = *std::exchange(it->again, std::nullopt);
-            continue;
-        }
-        running_.erase(it);
+    auto entries = list_(dir);
+    {
+        const std::lock_guard lock(mutex_);
         if (result_ && result_->first >= request) {
             return;
         }
         result_.emplace(request, std::move(entries));
-        lock.unlock();
-        wake_();
-        return;
     }
+    wake_();
 }
 
 std::optional<AsyncFileLister::Result> AsyncFileLister::Take()

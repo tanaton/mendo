@@ -164,22 +164,9 @@ void RaiseTo(std::atomic<float>& a, float value) noexcept
 // セル layout の無い行は高さを見積もるだけで、chunk の取得のほうが重いので粗く分ける (直列にすると大きな表で遅れる)。
 constexpr size_t kEstimatedRowsPerChunk = 256;
 
-// 記号を 1 行目の中央に置くため (GenListBullet)。layout 自体は変えない。
-void CacheFirstLineHeight(IDWriteTextLayout* layout, NodeLayoutEntry& entry) noexcept
-{
-    DWRITE_LINE_METRICS lm{};
-    UINT32 lc = 0;
-    // 複数行レイアウトでは E_NOT_SUFFICIENT_BUFFER が返るが、先頭 1 行分は lm に書き込まれる。
-    const HRESULT hr = layout->GetLineMetrics(&lm, 1, &lc);
-    entry.set_first_line_height(((SUCCEEDED(hr) || hr == E_NOT_SUFFICIENT_BUFFER) && lc > 0) ? lm.height : 0.0f);
-}
-
 // entry.text_layout の計測結果から高さを返す
 float FinishTextMeasure(const Node& node, NodeLayoutEntry& entry, const DWRITE_TEXT_METRICS& metrics, const Theme& theme)
 {
-    if (node.type == NodeType::ListItem) {
-        CacheFirstLineHeight(entry.text_layout(), entry);
-    }
     if (node.type == NodeType::CodeBlock) {
         entry.set_natural_code_width(metrics.widthIncludingTrailingWhitespace + 2.0f * layout::NodeTextXOffset(node, theme));
     }
@@ -553,7 +540,7 @@ std::optional<float> DWriteTextMeasurer::MeasureNode(const Node& node, NodeLayou
     layout->GetMetrics(&metrics);
 
     if (node.type == NodeType::CodeBlock && node.code_language != SyntaxLanguage::None) {
-        entry.set_syntax_tokens(ToWideMergedTokens(text, TokenizeCodeNode(node)));
+        entry.set_syntax_tokens(ToWideMergedTokens(text, Tokenize(text, node.code_language)));
     }
 
     entry.set_text_layout(std::move(layout));
@@ -706,11 +693,12 @@ void DWriteTextMeasurer::FinalizeTableLayout(const Node& node, TableLayoutData& 
 
     // 列幅が前に組んだときと同じなら、セルの layout も行の高さも累積位置も変わらないので、組んだ幅だけ進める。
     // 収まる表と最小幅でも収まらない表は、どの幅でも自然幅か最小幅を写すだけなので、ここを通る。
-    if (tl.HasGeometry() && !layout::TableColumnWidthsChange(tl, max_width)) {
+    std::vector<float> col_widths;
+    if (!layout::ComputeTableColumnWidths(col_widths, tl, max_width) && tl.HasGeometry()) {
         tl.last_applied_max_width = max_width;
         return;
     }
-    layout::ComputeTableColumnWidths(tl, max_width);
+    tl.col_widths = std::move(col_widths);
 
     // 画像を縮めずに置けない列幅になったセルだけ、今の列幅で組み直す (ほかのセルは下で幅を付け替えるだけで済む)。layout の
     // 無いセル (evict 中の行) は行を戻すときに組む。

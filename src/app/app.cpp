@@ -20,10 +20,7 @@
 #include "window.h"
 #include <psapi.h>
 #include <algorithm>
-#include <array>
-#include <cstddef>
 #include <functional>
-#include <memory_resource>
 #include <thread>
 #include <tuple>
 #include <utility>
@@ -136,7 +133,6 @@ bool App::Init(HWND hwnd)
 bool App::CreateRenderDevice()
 {
     renderer_.PrepareChrome(BuildTitleBarRenderState(), BuildSidePaneState(ComputePaneLayout(state_)));
-    AwaitImageFoldersBeforeDevice();
     if (!renderer_.CreateDevice()) {
         return false;
     }
@@ -148,24 +144,6 @@ bool App::CreateRenderDevice()
     resource_manager_.OnImagesDecoded(kNoDeadline);
     mermaid_renderer_.ProcessJobResults(kNoDeadline);
     return true;
-}
-
-void App::AwaitImageFoldersBeforeDevice()
-{
-    // 文書の画像は、画像のフォルダの監視を worker で開き終えてから頼む (ResourceManager)。開き終えるのを D3D の作成の裏で
-    // 待って頼めば、デコードも作成の裏で進んで最初のフレームに入る。待たないと頼むのが最初のフレームの後になり、画像が
-    // 幅 0 で出てから寸法が届いて本文が動く
-    const HANDLE device_ready = D3DPrefetchDoneEvent();
-    while (device_ready && resource_manager_.IsOpeningImageFolders()) {
-        HANDLE handles[kMaxFileWatchEvents + 1]{ device_ready };
-        const auto count = static_cast<DWORD>(1 + GetFileWatchEvents(std::span{ handles }.subspan(1)));
-        // 作成が先に終われば待たない (画像は最初のフレームの後に頼む)。
-        const DWORD wait = WaitForMultipleObjects(count, handles, FALSE, INFINITE);
-        if (wait == WAIT_OBJECT_0 || wait >= WAIT_OBJECT_0 + count) {
-            return;
-        }
-        OnFileWatchEvent();
-    }
 }
 
 void App::ShareRenderTarget()
@@ -511,7 +489,7 @@ bool App::InvalidatePendingInline(bool force_tables, const std::vector<uint64_t>
             return HasInlineMathKey(nodes[i], theme, *arrived);
         };
     }
-    return state_.document.layout_cache.InvalidatePendingInlineLayouts(state_.document.doc.GetTableNodeIndices(), tables, affected);
+    return state_.document.layout_cache.InvalidatePendingInlineLayouts(tables, affected);
 }
 
 void App::RelayoutPendingInline(bool force_tables, const std::vector<uint64_t>* arrived)
@@ -599,12 +577,7 @@ void App::RunCommand(AppCommand command)
 
 void App::Dispatch(const AppAction& action)
 {
-    // マウスの移動・ホイール・ドラッグは 1 イベントごとに副作用を積む。一覧の確保と解放が Reduce の 3〜4 割を占めていた
-    // (BM_ReduceEvents) ので、スタックの領域から取る。
-    alignas(std::max_align_t) std::array<std::byte, 1024> buffer;
-    std::pmr::monotonic_buffer_resource arena(buffer.data(), buffer.size());
-    auto effects = Reduce(state_, action, *this, &arena);
-    Execute(effects);
+    Execute(Reduce(state_, action, *this));
 }
 
 void App::OnDropFiles(HDROP hDrop)
@@ -805,8 +778,7 @@ void App::BeginAsyncLoad(std::wstring path, bool show_animation)
     if (show_animation) {
         ScheduleLoadingAnimation();
     }
-    ReloadBase reload_base = ReloadBaseFor(state_.document.doc, path, reload_.AcceptPrefixShrink(), reload_.AcceptGrowing());
-    load_started_ = std::chrono::steady_clock::now();
+    ReloadBase reload_base = ReloadBaseFor(state_.document.doc, path, reload_.AcceptGrowing());
     // 進行中の読み込み (preload を含む) は置き換える。
     load_coordinator_.Start(std::move(path), theme_service_.GetTheme(), MdContentWidth(state_), std::move(reload_base));
 }
@@ -818,9 +790,6 @@ void App::RunReloadCommand(const ReloadCommand& cmd)
     }
     if (cmd.set_timer_ms != 0) {
         SetTimer(app_timer::Id::FILE_RELOAD, cmd.set_timer_ms);
-    }
-    if (cmd.notify_locked) {
-        ShowToast(FileLoadErrorMessage(FileLoadError::Locked, i18n::S()));
     }
     if (cmd.resume_resources) {
         // 読み込み中は頼まない (IsLoadingOtherDocument) が、reload_ はもう読み込み中を抜けている。
@@ -899,9 +868,7 @@ void App::OnParseComplete()
 
     StopLoadingAnimation();
 
-    // 間隔の掛け算があふれないよう、1 分で頭打ちにする (それより長くても間隔は十分に空く)。
-    const auto read_ms = std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now() - load_started_).count();
-    const ReloadCommand reload = reload_.OnLoadFinished(step, state_.view.IsSelectingText(), static_cast<UINT>(std::min<int64_t>(read_ms, 60'000)));
+    const ReloadCommand reload = reload_.OnLoadFinished(step, state_.view.IsSelectingText());
     RunReloadCommand(reload);
 
     // Fail のときだけ結果が無い。
@@ -914,7 +881,6 @@ void App::OnParseComplete()
     case ParseCompleteStep::IgnoreStale:
     case ParseCompleteStep::RetryLocked:
     case ParseCompleteStep::ReloadUnchanged:
-    case ParseCompleteStep::DeferPrefixShrink:
         break;
     case ParseCompleteStep::Fail:
         MENDO_TRACE("OnParseComplete: load failed");
@@ -1745,7 +1711,6 @@ void App::OnContextMenu(int screen_x, int screen_y)
 PopupEnv App::MakePopupEnv() const noexcept
 {
     return {
-        .d2d_factory = renderer_.GetD2DFactory(),
         .d3d = renderer_.GetD3DDevice(),
         .device = renderer_.GetD2DDevice(),
         .dwrite_factory = renderer_.GetDWriteFactory(),
@@ -1814,9 +1779,7 @@ void App::FinishLayout(LayoutChange change, LayoutCaller caller)
         layout_service_.ViewportLayout(state_.document.doc, state_.document.layout_cache, md.width, md.height);
     }
     // 計測や図の確定で内容が縮んだら、scroll_y を上限に収める。
-    const double scroll_y = viewport.GetScrollY();
     viewport.ClampScroll(MdMaxScroll(state_));
-    const bool clamped = viewport.GetScrollY() != scroll_y;
     switch (caller) {
     case LayoutCaller::Message:
         resource_manager_.FlushPendingResources();
@@ -1835,7 +1798,7 @@ void App::FinishLayout(LayoutChange change, LayoutCaller caller)
         }
         break;
     }
-    if (caller != LayoutCaller::Paint && (change != LayoutChange::Offscreen || clamped)) {
+    if (caller != LayoutCaller::Paint) {
         Invalidate();
     }
 }
@@ -1849,32 +1812,9 @@ void App::OnDeferredLayout()
     constexpr auto kDeferredLayoutBudget = std::chrono::milliseconds(4);
 
     const PaneRect md = ComputePaneLayout(state_).md_rect;
-    auto& cache = state_.document.layout_cache;
     auto& run = deferred_layout_;
-    // 先読みが組むのは画面の外なので、見た目が変わるのは見えているノードが未計測だったか、スクロールバーが動いた
-    // ときだけ。スクロールバーは一連の先読みの最初と比べる。
-    const auto scrollbar = [&] {
-        const auto bar = MdPaneScrollbar(cache, md, state_.theme->margin_bottom);
-        return DeferredLayoutRun::Scrollbar{
-            .thumb_y = ComputeThumbY(bar.info, state_.view.viewport.GetScrollY()), .thumb_height = bar.info.thumb_height, .shown = ShowsVScrollbar(bar.info, bar.may_grow)
-        };
-    };
-    if (!run.scrollbar) {
-        run.scrollbar = scrollbar();
-    }
-    const double scroll_y = state_.view.viewport.GetScrollY();
-    const auto visible = ComputeVisibleNodeRange(cache, scroll_y, scroll_y + md.height);
-    run.visible_dirty |= std::ranges::any_of(std::views::iota(visible.begin, visible.end), [&](size_t i) {
-        if (cache[i].layout_dirty) {
-            return true;
-        }
-        // 大きな表は画面の外の行をいつも退避しているので、見えている行だけを見る。
-        const auto* table = cache[i].table_layout();
-        const YRange local = YRange{ scroll_y, scroll_y + md.height }.ToLocal(cache.Top(i));
-        return table && table->HasEvictedRowsIn(local.top, local.bottom);
-    });
     const auto batch = layout_service_.ProcessDirtyBatch(
-        state_.document.doc, cache, md.width, std::chrono::steady_clock::now() + kDeferredLayoutBudget,
+        state_.document.doc, state_.document.layout_cache, md.width, std::chrono::steady_clock::now() + kDeferredLayoutBudget,
         md.height, ResourceManager::DEFERRED_LAYOUT_BUFFER_SCREENS);
     run.measured |= batch.updated;
 
@@ -1887,13 +1827,9 @@ void App::OnDeferredLayout()
     if (!done.measured && !done.settle) {
         return;
     }
-    // 画面の外だけを組んだなら描き直さない (PageDown のたびに次の画面を先読みするので、描き直すと同じ絵を描く)。
-    // 0.5 DIP 未満のつまみの変化は見分けられない。位置が変われば後始末が描き直させる。
-    const auto before = *done.scrollbar;
-    const auto after = scrollbar();
-    const bool bar_changed = before.shown != after.shown || std::abs(before.thumb_y - after.thumb_y) >= 0.5f ||
-                             std::abs(before.thumb_height - after.thumb_height) >= 0.5f;
-    FinishLayout(done.visible_dirty || bar_changed ? LayoutChange::Reflowed : LayoutChange::Offscreen, LayoutCaller::Message);
+    // 画面の外だけを組んだときも描き直す。見えている範囲とスクロールバーが変わったかを比べて省く仕組みは、PageDown の
+    // 連打で同じ絵を描くフレームが減るだけなのでやめた。
+    FinishLayout(LayoutChange::Reflowed, LayoutCaller::Message);
 }
 
 void App::EnsureNodeLayout(int node_index)

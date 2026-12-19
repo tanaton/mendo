@@ -27,20 +27,16 @@ size_t FindFirstDifference(std::string_view old_text, std::string_view new_text)
 
 // 同一ファイルのリロード時に取るべき操作を示す。
 enum class ReloadOp : uint8_t {
-    NoChange,          // 差分なし。リロード不要。
-    DeferPrefixShrink, // prefix-only shrink。truncate→rewrite の前半として defer。
-    Replace,           // 再パースした文書に差し替え、差分位置へスクロールする。
-    StillGrowing,      // 読み終えた後もファイルが伸びている (エディタの書き込み途中)。読み直す。
-    Locked,            // 共有を許さずに書き込んでいる間で開けなかった (FileLoadError::Locked)。読み直す。
+    NoChange,     // 差分なし。リロード不要。
+    Replace,      // 再パースした文書に差し替え、差分位置へスクロールする。
+    StillGrowing, // 読み終えた後もファイルが伸びている (エディタの書き込み途中)。読み直す。
+    Locked,       // 共有を許さずに書き込んでいる間で開けなかった (FileLoadError::Locked)。読み直す。
 };
 
 struct ReloadDecision {
     ReloadOp op;
     size_t diff_pos; // NoChange のとき std::string_view::npos、それ以外は差分開始位置。
 };
-
-// リロード方針を決める純粋関数。accept_prefix_shrink なら prefix shrink も defer せず Replace にする (defer の上限後)。
-ReloadDecision AnalyzeReloadDiff(std::string_view old_text, std::string_view new_text, bool accept_prefix_shrink) noexcept;
 
 struct Theme;
 class TaskScheduler;
@@ -61,14 +57,12 @@ std::expected<LoadedFileDoc, FileLoadError> LoadFile(const std::wstring& path, c
 // ノードはパース後に変わらなかったノードを数えるのに使う。空ならリロードとして扱わない。
 struct ReloadBase {
     std::shared_ptr<const DocumentData> data;
-    // prefix shrink も defer せずにパースする (defer の上限後)。
-    bool accept_prefix_shrink = false;
     // 読み終えた後に伸びていても StillGrowing にせず、読めたところまでで差し替える (書き続けられているファイル)。
     bool accept_growing = false;
 };
 
-// 同一ファイルのリロードで、worker がパース前に差分判定まで済ませた結果。NoChange / DeferPrefixShrink /
-// StillGrowing / Locked はパースせずに返す (doc は空)。ただし StillGrowing はパースの間に伸びたときも付ける。
+// 同一ファイルのリロードで、worker がパース前に差分判定まで済ませた結果。NoChange / StillGrowing / Locked は
+// パースせずに返す (doc は空)。ただし StillGrowing はパースの間に伸びたときも付ける。
 struct ReloadCheck {
     // UI スレッドはファイルに触れない (ネットワーク上のファイルで止まる) ので、書き込み途中かは結果を出す直前に worker で確かめる。
     ReloadDecision decision{ ReloadOp::NoChange, std::string_view::npos };
@@ -163,12 +157,12 @@ private:
 
 // path を読むときに worker に渡す旧文書。表示中のファイルなら開き直しも含めてリロードとして扱い、
 // 差分判定を worker に任せる (UI スレッドで取ると止まる)。
-[[nodiscard]] inline ReloadBase ReloadBaseFor(const Document& current, std::wstring_view path, bool accept_prefix_shrink, bool accept_growing)
+[[nodiscard]] inline ReloadBase ReloadBaseFor(const Document& current, std::wstring_view path, bool accept_growing)
 {
     if (!path_util::iequal(path, current.GetFilePath())) {
         return {};
     }
-    return { current.ShareData(), accept_prefix_shrink, accept_growing };
+    return { current.ShareData(), accept_growing };
 }
 
 enum class ParseCompleteStep : uint8_t {
@@ -179,14 +173,13 @@ enum class ParseCompleteStep : uint8_t {
     // 読み直す。worker の差分判定の後に表示文書が差し替わって判定の前提が崩れた。
     Retry,
     // 書き込みの途中を読んだ (読み込み後にファイルが伸びている)。読み直し、伸び続けるなら読めたところまでで差し替える
-    // (ReloadScheduler::kGrowingRetriesBeforeFollow)。
+    // (ReloadScheduler::kGrowingRetriesBeforeAccept)。
     RetryGrowing,
-    // 共有を許さずに書き込んでいる間で開けなかった。開けるまで読み直し、長引けば知らせる (ReloadScheduler::kLockedRetriesBeforeNotice)。
+    // 共有を許さずに書き込んでいる間で開けなかった。開けるまで数えずに読み直す。諦めると、最後の変更通知を読み直しの前に
+    // 捨てているので次の保存まで古い内容のままになる。
     RetryLocked,
     // 同一ファイルを読み直したが中身が変わっていなかった。
     ReloadUnchanged,
-    // エディタの保存途中 (truncate→rewrite の前半) を読んだ。文書はそのままにして読み直す。
-    DeferPrefixShrink,
     // 同一ファイルの新しい版に差し替える。判定は AsyncLoadResult::reload に入る。
     ApplyReload,
     // 別ファイルとして結果の文書を開く。
@@ -215,8 +208,6 @@ enum class ParseCompleteStep : uint8_t {
         switch (rc.decision.op) {
         case ReloadOp::NoChange:
             return ParseCompleteStep::ReloadUnchanged;
-        case ReloadOp::DeferPrefixShrink:
-            return ParseCompleteStep::DeferPrefixShrink;
         case ReloadOp::Replace:
             return ParseCompleteStep::ApplyReload;
         case ReloadOp::StillGrowing:
@@ -236,7 +227,6 @@ struct ReloadCommand {
     bool kill_timer = false;
     bool start_reload = false;
     bool apply_result = false;
-    bool notify_locked = false;
     // 別の文書の読み込みを、文書を差し替えずに抜けた。読み始めに捨てて止めていた、表示を続ける文書の画像と図を頼み直す。
     bool resume_resources = false;
 };
@@ -245,59 +235,27 @@ struct ReloadCommand {
 // Waiting の間だけ掛かる。読み込み中 (Reloading / LoadingOther) は AsyncLoadCoordinator が読み込み中なのと一致する。
 class ReloadScheduler {
 public:
-    // 末尾を削っただけの保存は何度読み直しても prefix shrink になるので、defer がこの回数に達したら縮んだ内容を受け入れる。
-    static constexpr int kMaxPrefixShrinkDefers = 10;
-    // 共有を許さずに開かれている間は開けるまで読み直す。諦めると、最後の変更通知を読み直しの前に捨てているので
-    // 次の保存まで古い内容のままになる。短い間隔で 50 回 (約 3 秒) 開けなければ一度知らせ、以後は間隔を空ける。
-    static constexpr int kLockedRetriesBeforeNotice = 50;
     // 保存の書き込みの途中を読んだのなら、短い間隔の読み直しで揃う。この回数続けて伸びていたら書き続けられている
-    // (ログの追記など) とみなし、揃うのを待たずに読めたところまでで差し替える。待ち続けると表示が更新されないまま
-    // 読み直しを続けるので、差し替えの後も書き込みが続く間は間隔を空けて (kGrowingIntervalPerReadTime) 読み直して追う。
-    // 読んでいる間に書き込みが来なければ、窓 (Wait::WriteGap) の間だけ次を待ってから普段の読み直しに戻す。
-    static constexpr int kGrowingRetriesBeforeFollow = 3;
-    // 追っている間は、前の読み直しにかかった時間のこの倍だけ間を空けて次を読む (下限 FILE_RELOAD_GROWING_MS)。
-    // 読み直すたびに全体を読んでパースし直すので、大きなログを追い続けても読み直しを全体の 1 割ほどに抑える。
-    static constexpr UINT kGrowingIntervalPerReadTime = 9;
+    // (ログの追記など) とみなし、次の読み直しは揃うのを待たずに読めたところまでで差し替える。待ち続けると表示が更新されない
+    // まま読み直しを続ける。差し替えた後は普段の通知の待ちに戻し、追い続けない (読み直しの間隔を読む時間に合わせる調整は、
+    // 伸び続ける大きなファイルにしか効かないので持たない)。
+    static constexpr int kGrowingRetriesBeforeAccept = 3;
 
     enum class Wait : uint8_t {
-        // 変更の通知を受けた。続けて保存されても最初の通知から数える。
+        // 変更の通知を受けたか、共有を許さずに開かれていて開けなかった。続けて保存されても最初の通知から数える。
         Debounce,
         // 書き込みの途中を読んだか、テキスト選択のドラッグの途中。差し替えると選択の途中でドラッグが終わる。
         Retry,
-        // 共有を許さずに開かれたまま長引いている。
-        Locked,
-        // 書き続けられているファイルを、間隔を空けて追う。
-        Growing,
-        // 追っているファイルの書き込みが、読んでいる間に来なかった。窓の間に来れば追い続け、来なければ書き終えたとみなす。
-        // 書き込みが続くのを確かめるまでは短い窓にして、書き終えたファイルを早く普段に戻す。
-        WriteGap,
     };
-    // 読み直しを続ける間 (Waiting と Reloading) だけ持ち越す回数。
-    struct Attempts {
-        int prefix_shrink_defers = 0;
-        // 続けて開けなかった回数。
-        int locked_retries = 0;
-        // 読み終えた後に伸びていた回数。kGrowingRetriesBeforeFollow に達したら、書き込みが止まるまで数え直さない。
-        int growing_retries = 0;
-        // 追い始めた後に、書き込みが続くのを確かめた。Wait::WriteGap の窓を長くする。
-        bool writes_confirmed = false;
-        // 前の読み直しにかかった時間 (読み始めてから結果を受け取るまで)。Wait::Growing の間隔を決める。
-        UINT read_ms = 0;
-
-        // 書き続けられているとみなし、読めたところまでで差し替えて追っている。
-        constexpr bool FollowingGrowth() const noexcept
-        {
-            return growing_retries >= kGrowingRetriesBeforeFollow;
-        }
-    };
+    // growing_retries: 続けて読み終えた後に伸びていた回数。読み直しを続ける間 (Waiting と Reloading) だけ持ち越す。
     struct Idle {};
     struct Waiting {
         Wait wait = Wait::Debounce;
-        Attempts attempts;
+        int growing_retries = 0;
     };
     // changed: 読み始めた後に変更が届いた。読み終えたら読み直す。
     struct Reloading {
-        Attempts attempts;
+        int growing_retries = 0;
         bool changed = false;
     };
     // 文書を差し替えずに終わったら (失敗・取り消し)、changed (表示中のファイルの変更か、取りやめた読み直し) を読み直す。
@@ -313,8 +271,8 @@ public:
     [[nodiscard]] ReloadCommand OnReloadRequested(bool selecting);
     // ファイルを開き始めた (起動時の読み込みを含む)。表示中のファイルの開き直し (same_file) は読み直しとして進む。
     [[nodiscard]] ReloadCommand OnLoadStarted(bool same_file);
-    // 読み込みの結果を取り出した。IgnoreStale では呼ばない。read_ms は読み始めてから結果を受け取るまでの時間。
-    [[nodiscard]] ReloadCommand OnLoadFinished(ParseCompleteStep step, bool selecting, UINT read_ms = 0);
+    // 読み込みの結果を取り出した。IgnoreStale では呼ばない。
+    [[nodiscard]] ReloadCommand OnLoadFinished(ParseCompleteStep step, bool selecting);
     [[nodiscard]] ReloadCommand OnOtherLoadCancelled();
     // 別の文書 (ヘルプを含む) を開いた。監視は新しい文書で始め直すので、前の文書の読み直しはやめる。
     [[nodiscard]] ReloadCommand OnDocumentReplaced()
@@ -330,17 +288,11 @@ public:
     {
         return std::holds_alternative<LoadingOther>(state_);
     }
-    // 次の読み直しで、縮んだ内容を defer せずに受け入れる。
-    bool AcceptPrefixShrink() const noexcept
-    {
-        const auto* r = std::get_if<Reloading>(&state_);
-        return r && r->attempts.prefix_shrink_defers >= kMaxPrefixShrinkDefers;
-    }
     // 次の読み直しで、読み終えた後に伸びていても読めたところまでで差し替える。
     bool AcceptGrowing() const noexcept
     {
         const auto* r = std::get_if<Reloading>(&state_);
-        return r && r->attempts.FollowingGrowth();
+        return r && r->growing_retries >= kGrowingRetriesBeforeAccept;
     }
 
 private:
@@ -355,16 +307,7 @@ private:
     {
         return Enter(SettledState(changed));
     }
-    ReloadCommand StartReload(Attempts attempts);
-    // 読み直しを終えた (差し替えたか、変わっていなかった)。書き続けられているファイルは、変更の通知から数え直すと
-    // また短い間隔の読み直しから始まるので追い続ける。読んでいる間に書き込みが来ていれば (changed) 間隔を空けて次を
-    // 読み、来ていなければ窓の間だけ次を待つ。
-    ReloadCommand FinishRead(const Attempts& attempts, bool changed);
-    bool InWriteGap() const noexcept
-    {
-        const auto* w = std::get_if<Waiting>(&state_);
-        return w && w->wait == Wait::WriteGap;
-    }
+    ReloadCommand StartReload(int growing_retries);
     // 別の文書の読み込みを、文書を差し替えずに抜ける。
     ReloadCommand LeaveOtherLoad(State next)
     {

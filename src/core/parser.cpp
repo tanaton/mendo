@@ -96,11 +96,9 @@ struct ParseContext : NodeStorage {
     // 指すか arena へコピーされる。runs は伸長のたびに確保し直さないよう、ここに貯めて 1 回だけコピーする。
     ReservedArray<char> current_text;
     std::vector<TextRun> current_runs;
-    // 表の全セルの本文 (NodeTableData::concat_text) を組む置き場。表を閉じたら、小さな表は arena へ写し、大きな表は
-    // 写さずに arena へ引き取らせて取り直す。
+    // 表の全セルの本文 (NodeTableData::concat_text) を組む置き場。表を閉じたら arena へ写し、空にして次の表で使い回す。
     ReservedArray<char> table_text;
-    // 表の全セルの run (NodeTableData::all_runs) を組む置き場。表を閉じたら table_text と同じく arena へ写すか引き取らせる
-    // (KeepTableBuffer)。
+    // 表の全セルの run (NodeTableData::all_runs) を組む置き場。表を閉じたら table_text と同じく arena へ写す。
     ReservedArray<TextRun> table_runs;
     // 文字参照を解いた href / src (AttributeText)。
     std::string attr_scratch;
@@ -183,8 +181,6 @@ struct ParseContext : NodeStorage {
     // 区切らずにブロックが終わったら前のノードに戻す。SOFTBR は代わりの空白を前のノードに足してから待つ。
     uint32_t pending_newlines = 0;
     bool pending_joined = false;
-    // 区切った (色分けする) コードブロックの並びの先頭。パースを終えてから AnnotateCodeChunkLeads に渡す。
-    std::vector<size_t> split_code_runs;
 
     // 現在ノードのテキストと runs のスクラッチを Node に確定してクリアする。BeginNode と EndNode から呼ぶ。
     // スクラッチの capacity は保持して次ノードで再利用する (確保回数削減のため)。
@@ -279,9 +275,6 @@ struct ParseContext : NodeStorage {
         const std::string_view link_url = OpenLinkUrl();
         const NodeType type = current_node->type;
         const SyntaxLanguage language = current_node->code_language;
-        if (type == NodeType::CodeBlock && language != SyntaxLanguage::None && !current_node->continues_prev()) {
-            split_code_runs.push_back(CurrentNodeIndex());
-        }
         current_node->set_continues_next();
         BeginNode(IsListItem(*current_node) ? NodeType::Paragraph : type);
         current_node->code_language = language;
@@ -316,41 +309,15 @@ struct ParseContext : NodeStorage {
         pending_joined = false;
     }
 
-    // window の中で最後の和文の句読点 (、。，．！？) の直後。無ければ npos。
-    // 1 バイトずつ調べると、句読点の無い長い 1 行で毎回窓を調べ切って遅い。
-    // 2 バイト目 (0x80 / 0xBC) は和文でもまれなので、ベクトル化される find_last_of でまとめて探してから前後を確かめる。
-    static size_t FindLastCjkPunctuationEnd(std::string_view window) noexcept
-    {
-        constexpr std::string_view kSecondBytes = "\x80\xBC";
-        for (size_t mid = window.find_last_of(kSecondBytes); mid != std::string_view::npos && mid > 0;
-             mid = window.find_last_of(kSecondBytes, mid - 1)) {
-            if (mid + 1 >= window.size()) {
-                continue;
-            }
-            const auto b0 = static_cast<uint8_t>(window[mid - 1]);
-            const auto b1 = static_cast<uint8_t>(window[mid]);
-            const auto b2 = static_cast<uint8_t>(window[mid + 1]);
-            if ((b0 == 0xE3 && b1 == 0x80 && (b2 == 0x81 || b2 == 0x82)) ||
-                (b0 == 0xEF && b1 == 0xBC && (b2 == 0x81 || b2 == 0x8C || b2 == 0x8E || b2 == 0x9F))) {
-                return mid + 2;
-            }
-        }
-        return std::string_view::npos;
-    }
-
     // chunk を先頭から target バイト付近で区切る位置 (target < chunk.size())。前後 kTextChunkWindow にある最後の空白の
-    // 直後で区切り、空白が無ければ和文の句読点の直後、それも無ければ target の手前の文字の境目で区切る。
+    // 直後で区切り、空白が無ければ target の手前の文字の境目で区切る。
     // 語の途中で区切ると、見た目も語の途中で改行し、検索や語の選択も継ぎ目をつながないと切れる。後ろに必ず 1 バイト以上残す。
     static size_t FindChunkCut(std::string_view chunk, size_t target) noexcept
     {
         const size_t lo = target > kTextChunkWindow ? target - kTextChunkWindow : 0;
         const size_t hi = std::min(chunk.size() - 1, target + kTextChunkWindow);
-        const std::string_view window = chunk.substr(lo, hi - lo);
-        if (const size_t space = window.find_last_of(" \t"); space != std::string_view::npos) {
+        if (const size_t space = chunk.substr(lo, hi - lo).find_last_of(" \t"); space != std::string_view::npos) {
             return lo + space + 1;
-        }
-        if (const size_t punct = FindLastCjkPunctuationEnd(window); punct != std::string_view::npos) {
-            return lo + punct;
         }
         // 文字の境目まで戻れないほど壊れた UTF-8 でも、区切りが進むよう target で切る。
         const size_t cut = utf8_codec::SnapToCpStart(chunk, static_cast<uint32_t>(target));
@@ -623,21 +590,9 @@ struct ParseContext : NodeStorage {
         }
         // セル内: cell_text_starts / cell_run_starts の back() は TD/TH 進入時に積んだ現在セルの開始位置。
         auto* const tbl = current_node->table_data();
-        if (tbl->cell_run_starts.empty()) {
-            StartCellRunStarts(*tbl);
-        }
         if (table_runs.size() - tbl->cell_run_starts.back() < kMaxRunsPerText) {
             table_runs.push_back(MakeRun(pending_run_start - tbl->cell_text_starts.back(), length));
         }
-    }
-
-    // 装飾もリンクも無い表は cell_run_starts を持たない。セルごとに 4 byte なので、短いセルの多い大きな表で効く。
-    // 最初の run を積むときに、ここまでのセル (run は無い) の開始位置を埋める。
-    // 以後はセルに入るたびに積むので、表のセル数分を cell_text_starts と同じだけ確保しておく。
-    static void StartCellRunStarts(NodeTableData& tbl)
-    {
-        tbl.cell_run_starts.reserve(tbl.cell_text_starts.capacity());
-        tbl.cell_run_starts.resize(tbl.cell_text_starts.size(), 0);
     }
 };
 
@@ -655,23 +610,6 @@ void BeginListItem(ParseContext* ctx, const MD_BLOCK_LI_DETAIL* li)
     }
 }
 
-// 表を閉じたときに、組んだ本文か run の置き場 buf を arena に残す。小さな表は arena に詰めて写して置き場を空にする (表ごとに
-// ページ単位でコミットすると、小さな表の多い文書で commit が増える)。大きな表は写さずに引き取らせ、使わない末尾のコミットを外す
-// (伸びるたびに写すと最後の倍の余りを持ち続け、終わりに写すと表の終わりで倍を持つ)。置き場は reserve 個で取り直す。
-template <class T>
-std::span<const T> KeepTableBuffer(TextArena& arena, ReservedArray<T>& buf, size_t reserve)
-{
-    constexpr size_t kOwnTableBytes = 1024 * 1024;
-    if (buf.size() * sizeof(T) <= kOwnTableBytes) {
-        const std::span<const T> copied = arena.Copy(buf);
-        buf.clear();
-        return copied;
-    }
-    buf.shrink_to_fit();
-    const auto kept = arena.Adopt(std::exchange(buf, ReservedArray<T>(reserve)));
-    return { kept.data(), kept.size() };
-}
-
 void BeginTable(ParseContext* ctx, const MD_BLOCK_TABLE_DETAIL* detail)
 {
     ctx->BeginNode(NodeType::Table);
@@ -686,6 +624,7 @@ void BeginTable(ParseContext* ctx, const MD_BLOCK_TABLE_DETAIL* detail)
     tbl->col_count = static_cast<uint16_t>(detail->col_count);
     const size_t total_cells = total_rows * tbl->col_count;
     tbl->cell_text_starts.reserve(total_cells + 1);
+    tbl->cell_run_starts.reserve(total_cells + 1);
     tbl->aligns.reserve(tbl->col_count);
 }
 
@@ -706,9 +645,7 @@ void BeginTableCell(ParseContext* ctx, const MD_BLOCK_TD_DETAIL* detail)
         ctx->table_text.push_back('\n');
     }
     tbl->cell_text_starts.push_back(static_cast<uint32_t>(ctx->table_text.size()));
-    if (!tbl->cell_run_starts.empty()) {
-        tbl->cell_run_starts.push_back(static_cast<uint32_t>(ctx->table_runs.size()));
-    }
+    tbl->cell_run_starts.push_back(static_cast<uint32_t>(ctx->table_runs.size()));
     ctx->active_text_buffer = &ctx->table_text;
 
     // 列単位の align は header 行 (1 行目) で決まる。col_count は BeginTable で確定済み。
@@ -722,9 +659,7 @@ void FinalizeTableOffsets(NodeTableData& tbl, size_t text_size, size_t run_count
 {
     assert(tbl.cell_text_starts.size() == tbl.CellCount());
     tbl.cell_text_starts.push_back(static_cast<uint32_t>(text_size));
-    if (!tbl.cell_run_starts.empty()) {
-        tbl.cell_run_starts.push_back(static_cast<uint32_t>(run_count));
-    }
+    tbl.cell_run_starts.push_back(static_cast<uint32_t>(run_count));
 }
 
 // md4c は参照の中身をテキストで渡さないので、GitHub と同じく脚注番号を定義へのリンクとして補う。
@@ -1059,11 +994,12 @@ int OnLeaveBlock(ParseContext* ctx, MD_BLOCKTYPE type, void* /*detail*/)
         assert(cn && cn->has_table());
         auto* const tbl = cn->table_data();
         FinalizeTableOffsets(*tbl, ctx->table_text.size(), ctx->table_runs.size());
-        // 引き取らせた置き場は、残りの入力の長さで取り直す。
-        const size_t rest = ctx->markdown.size() - std::min(ctx->last_source_offset, ctx->markdown.size());
-        const auto text = KeepTableBuffer(ctx->arena, ctx->table_text, rest + 64);
-        tbl->concat_text = { text.data(), text.size() };
-        tbl->all_runs = KeepTableBuffer(ctx->arena, ctx->table_runs, rest / 4 + 64);
+        // 組んだ本文と run を arena に詰めて写し、置き場は空にして使い回す (表ごとにページ単位でコミットすると、小さな表の多い文書で
+        // commit が増える)。大きな表も写す。置き場ごと引き取らせればパース中に表を 2 つ持たずに済むが、1MB を超える表でしか効かない。
+        tbl->concat_text = ctx->arena.CopyText(ctx->table_text.view());
+        tbl->all_runs = ctx->arena.Copy(ctx->table_runs);
+        ctx->table_text.clear();
+        ctx->table_runs.clear();
         if (std::ranges::any_of(tbl->all_runs, &TextRun::math)) {
             ctx->indices.math_indices.push_back(ctx->CurrentNodeIndex());
         }
@@ -1330,11 +1266,6 @@ NodeStorage ParseMarkdown(std::string_view markdown_text, std::stop_token stop_t
     }
 
     AppendFootnoteBackrefs(ctx.nodes, ctx.arena, ctx.indices.footnote_def_indices, ctx.footnote_ref_counts);
-
-    for (const size_t first : ctx.split_code_runs) {
-        const size_t last = ChunkRunLast(ctx.nodes, first);
-        AnnotateCodeChunkLeads(std::span{ ctx.nodes }.subspan(first, last - first + 1));
-    }
 
     // コミットを足したときの余り (最大 1/4) を写さずに外す。表・構文トークンなどの配列は効きが小さいので詰めない。
     ctx.nodes.shrink_to_fit();

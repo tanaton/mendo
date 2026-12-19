@@ -22,19 +22,6 @@ size_t FindFirstDifference(std::string_view old_text, std::string_view new_text)
     return pos;
 }
 
-ReloadDecision AnalyzeReloadDiff(std::string_view old_text, std::string_view new_text, bool accept_prefix_shrink) noexcept
-{
-    const size_t diff_pos = FindFirstDifference(old_text, new_text);
-    if (diff_pos == std::string_view::npos) {
-        return { ReloadOp::NoChange, std::string_view::npos };
-    }
-    // 新しい方が古い方の prefix (エディタの truncate→rewrite の途中)。
-    if (diff_pos == new_text.size() && !accept_prefix_shrink) {
-        return { ReloadOp::DeferPrefixShrink, diff_pos };
-    }
-    return { ReloadOp::Replace, diff_pos };
-}
-
 namespace {
 // md_parse の長さ (MD_SIZE) と Node の位置 (source_offset_ など) が 32 bit なので 4GB 未満にする
 constexpr LONGLONG MAX_FILE_SIZE = static_cast<LONGLONG>(std::numeric_limits<int>::max());
@@ -166,7 +153,11 @@ void AsyncLoadCoordinator::RunWorker(const std::wstring& path, const Theme& them
             publish_retry(ReloadOp::StillGrowing);
             return;
         }
-        reload.emplace(ReloadCheck{ AnalyzeReloadDiff(reload_base.data->raw, file->text, reload_base.accept_prefix_shrink), reload_base.data });
+        // 新しい方が古い方の先頭部分 (末尾を削った保存) でも、縮んだ内容に差し替える。truncate→rewrite の途中を読んでも、
+        // 読み終えた後に伸びていれば上の StillGrowing で読み直す。
+        const size_t diff_pos = FindFirstDifference(reload_base.data->raw, file->text);
+        const ReloadDecision decision{ diff_pos == std::string_view::npos ? ReloadOp::NoChange : ReloadOp::Replace, diff_pos };
+        reload.emplace(ReloadCheck{ decision, reload_base.data });
         // 以降のパース中に UI が文書を差し替えても旧文書を延命しない。
         reload_base.data.reset();
         if (reload->decision.op != ReloadOp::Replace) {
@@ -243,12 +234,6 @@ UINT WaitInterval(const ReloadScheduler::State& state) noexcept
         return app_timer::FILE_RELOAD_DEBOUNCE_MS;
     case ReloadScheduler::Wait::Retry:
         return app_timer::FILE_RELOAD_RETRY_MS;
-    case ReloadScheduler::Wait::Locked:
-        return app_timer::FILE_RELOAD_LOCKED_RETRY_MS;
-    case ReloadScheduler::Wait::Growing:
-        return std::max(app_timer::FILE_RELOAD_GROWING_MS, ReloadScheduler::kGrowingIntervalPerReadTime * w->attempts.read_ms);
-    case ReloadScheduler::Wait::WriteGap:
-        return w->attempts.writes_confirmed ? app_timer::FILE_RELOAD_GAP_MS : app_timer::FILE_RELOAD_GAP_FIRST_MS;
     }
     std::unreachable();
 }
@@ -269,30 +254,17 @@ ReloadCommand ReloadScheduler::Enter(State next)
     return { .set_timer_ms = after };
 }
 
-ReloadCommand ReloadScheduler::StartReload(Attempts attempts)
+ReloadCommand ReloadScheduler::StartReload(int growing_retries)
 {
-    ReloadCommand cmd = Enter(Reloading{ attempts });
+    ReloadCommand cmd = Enter(Reloading{ growing_retries });
     cmd.start_reload = true;
     return cmd;
-}
-
-ReloadCommand ReloadScheduler::FinishRead(const Attempts& attempts, bool changed)
-{
-    if (!attempts.FollowingGrowth()) {
-        return Settle(changed);
-    }
-    const Attempts kept{ .growing_retries = attempts.growing_retries, .writes_confirmed = attempts.writes_confirmed || changed, .read_ms = attempts.read_ms };
-    return Enter(Waiting{ changed ? Wait::Growing : Wait::WriteGap, kept });
 }
 
 ReloadCommand ReloadScheduler::OnFileChanged()
 {
     if (std::holds_alternative<Idle>(state_)) {
         return Enter(Waiting{});
-    }
-    // 窓の間に次の書き込みが来た。読んでいる間に来たのと同じく、間隔を空けて追い続ける。
-    if (const auto* w = std::get_if<Waiting>(&state_); w && w->wait == Wait::WriteGap) {
-        return FinishRead(w->attempts, true);
     }
     // 待っている間の変更は、待ち終えて読む内容に含まれる。
     if (auto* r = std::get_if<Reloading>(&state_)) {
@@ -310,14 +282,10 @@ ReloadCommand ReloadScheduler::OnTimer(bool selecting)
     if (!w) {
         return { .kill_timer = true };
     }
-    // 窓の間に書き込みが来なかった。書き終えたとみなし、次の変更は通知から待つ普段の読み直しに戻す。
-    if (w->wait == Wait::WriteGap) {
-        return Enter(Idle{});
-    }
     if (selecting) {
-        return Enter(Waiting{ Wait::Retry, w->attempts });
+        return Enter(Waiting{ Wait::Retry, w->growing_retries });
     }
-    return StartReload(w->attempts);
+    return StartReload(w->growing_retries);
 }
 
 ReloadCommand ReloadScheduler::OnReloadRequested(bool selecting)
@@ -337,10 +305,9 @@ ReloadCommand ReloadScheduler::OnLoadStarted(bool same_file)
     if (same_file) {
         return IsLoadingOther() ? LeaveOtherLoad(Reloading{}) : Enter(Reloading{});
     }
-    // 待っていた読み直しと、取り消される読み直しは、差し替えずに終わったときに読み直す。書き込みを待つ窓は、読んだ後に
-    // 変わっていないので読み直さない。
+    // 待っていた読み直しと、取り消される読み直しは、差し替えずに終わったときに読み直す。
     bool changed = true;
-    if (std::holds_alternative<Idle>(state_) || InWriteGap()) {
+    if (std::holds_alternative<Idle>(state_)) {
         changed = false;
     }
     else if (const auto* o = std::get_if<LoadingOther>(&state_)) {
@@ -349,7 +316,7 @@ ReloadCommand ReloadScheduler::OnLoadStarted(bool same_file)
     return Enter(LoadingOther{ changed });
 }
 
-ReloadCommand ReloadScheduler::OnLoadFinished(ParseCompleteStep step, bool selecting, UINT read_ms)
+ReloadCommand ReloadScheduler::OnLoadFinished(ParseCompleteStep step, bool selecting)
 {
     if (const auto* o = std::get_if<LoadingOther>(&state_)) {
         return step == ParseCompleteStep::ReplaceWithResult ? Enter(Idle{}) : LeaveOtherLoad(SettledState(o->changed));
@@ -360,44 +327,31 @@ ReloadCommand ReloadScheduler::OnLoadFinished(ParseCompleteStep step, bool selec
     if (!r) {
         return {};
     }
-    Attempts attempts = r->attempts;
-    attempts.read_ms = read_ms;
+    int growing_retries = r->growing_retries;
     switch (step) {
     case ParseCompleteStep::IgnoreStale:
         return {};
     case ParseCompleteStep::Fail:
-        return Settle(r->changed);
     case ParseCompleteStep::ReloadUnchanged:
-        return FinishRead(attempts, r->changed);
+        return Settle(r->changed);
     case ParseCompleteStep::ReplaceWithResult:
         return Enter(Idle{});
     case ParseCompleteStep::Retry:
-        attempts.locked_retries = 0;
-        return Enter(Waiting{ Wait::Retry, attempts });
+        return Enter(Waiting{ Wait::Retry, growing_retries });
     case ParseCompleteStep::RetryGrowing:
-        // 上限に達したら、次の読み直しで worker が伸びていても受け入れる (AcceptGrowing)。それまでは短い間隔で読み直す。
-        ++attempts.growing_retries;
-        attempts.locked_retries = 0;
-        return Enter(Waiting{ attempts.FollowingGrowth() ? Wait::Growing : Wait::Retry, attempts });
-    case ParseCompleteStep::RetryLocked: {
-        ++attempts.locked_retries;
-        ReloadCommand cmd = Enter(Waiting{ attempts.locked_retries < kLockedRetriesBeforeNotice ? Wait::Retry : Wait::Locked, attempts });
-        cmd.notify_locked = attempts.locked_retries == kLockedRetriesBeforeNotice;
-        return cmd;
-    }
-    case ParseCompleteStep::DeferPrefixShrink:
-        // 正確な差分を取り直す。上限に達したら、次の読み直しで worker が縮んだ内容を受け入れる (AcceptPrefixShrink)。
-        ++attempts.prefix_shrink_defers;
-        attempts.locked_retries = 0;
-        return Enter(Waiting{ Wait::Retry, attempts });
+        // 上限に達したら、次の読み直しで worker が伸びていても受け入れる (AcceptGrowing)。
+        ++growing_retries;
+        return Enter(Waiting{ Wait::Retry, growing_retries });
+    case ParseCompleteStep::RetryLocked:
+        // 開けるまで、変更の通知と同じ間隔で読み直す。
+        return Enter(Waiting{ Wait::Debounce, growing_retries });
     case ParseCompleteStep::ApplyReload: {
         // 読み始めた後にテキスト選択のドラッグが始まった。読み直しはドラッグの後に回す。待つ間 (OnTimer) と同じく回数は
-        // 持ち越すので、書き続けられているファイルは追ったまま読み直す。
+        // 持ち越すので、書き続けられているファイルはドラッグの後も読めたところまでで差し替える。
         if (selecting) {
-            attempts.locked_retries = 0;
-            return Enter(Waiting{ Wait::Retry, attempts });
+            return Enter(Waiting{ Wait::Retry, growing_retries });
         }
-        ReloadCommand cmd = FinishRead(attempts, r->changed);
+        ReloadCommand cmd = Settle(r->changed);
         cmd.apply_result = true;
         return cmd;
     }

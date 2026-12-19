@@ -11,12 +11,11 @@ constexpr std::wstring_view kReadme = L"E:\\proj\\README.md";
 constexpr std::wstring_view kSystem = L"C:\\Windows\\System32";
 constexpr std::array<std::wstring_view, 2> kIgnored = { kSystem, L"C:\\Tools\\mendo" };
 const StartupScroll kRestore = startup_scroll::Restore{};
-const StartupScroll kRestoreIfSame = startup_scroll::RestoreIfSameFile{};
 
 } // namespace
 
 // 引数なしとフォルダ指定は前回のファイルを復元し (無ければヘルプ)、ファイル指定はそのファイルを開く。無効な引数はヘルプ。
-// 前回のファイルと同じならスクロール位置も戻す。表記違いの同一ファイルかもしれないときだけ、呼び出し側が開いて確かめる。
+// 前回のファイルと同じ (大小は区別しない) ならスクロール位置も戻す。表記の違う同じファイルは確かめずに別のファイルとみなす。
 // ファイルペインは指定のフォルダ、ファイルのフォルダ、cwd の順に出す。システムフォルダ・exe のフォルダ・空の cwd は
 // 作業場所とみなさず前回のファイルのフォルダを出すが、それらの下のフォルダは作業場所として使う。
 TEST(StartupPlanTest, DecidesDocumentScrollAndPane)
@@ -42,13 +41,10 @@ TEST(StartupPlanTest, DecidesDocumentScrollAndPane)
         { .name = "EmptyCwd", .kind = None, .cwd = L"", .document = kLastFile, .scroll = kRestore, .pane = L"D:\\notes" },
         { .name = "SubdirectoryOfIgnoredCwd", .kind = None, .cwd = L"C:\\Windows\\System32\\drivers", .document = kLastFile, .scroll = kRestore, .pane = L"C:\\Windows\\System32\\drivers" },
         { .name = "IgnoredCwdWithoutLastFile", .kind = None, .cwd = kSystem, .last_file = L"", .pane = kSystem },
-        // ファイル名が前回と違えば、開いて確かめるまでもなく別のファイル。
         { .name = "File", .kind = File, .arg = kReadme, .document = kReadme, .pane = L"E:\\proj" },
         { .name = "FileSameAsLastFile", .kind = File, .arg = kLastFile, .document = kLastFile, .scroll = kRestore, .pane = L"D:\\notes" },
-        { .name = "FileSlashAndCase", .kind = File, .arg = L"d:/notes/MEMO.md", .document = L"d:/notes/MEMO.md", .scroll = kRestoreIfSame, .pane = L"d:/notes" },
-        { .name = "FileShortDirName", .kind = File, .arg = L"D:\\NOTES~1\\memo.md", .document = L"D:\\NOTES~1\\memo.md", .scroll = kRestoreIfSame, .pane = L"D:\\NOTES~1" },
-        { .name = "FileShortFileName", .kind = File, .arg = L"D:\\notes\\MEMO~1.MD", .document = L"D:\\notes\\MEMO~1.MD", .scroll = kRestoreIfSame, .pane = L"D:\\notes" },
-        // 比べる相手が無いので、ファイルを開いて確かめる必要も無い。
+        { .name = "FileCaseDiffers", .kind = File, .arg = L"d:\\notes\\MEMO.md", .document = L"d:\\notes\\MEMO.md", .scroll = kRestore, .pane = L"d:\\notes" },
+        { .name = "FileShortDirName", .kind = File, .arg = L"D:\\NOTES~1\\memo.md", .document = L"D:\\NOTES~1\\memo.md", .pane = L"D:\\NOTES~1" },
         { .name = "FileNoLastFile", .kind = File, .arg = kReadme, .last_file = L"", .document = kReadme, .pane = L"E:\\proj" },
         { .name = "FileNonMarkdown", .kind = File, .arg = L"E:\\proj\\notes.txt", .document = L"E:\\proj\\notes.txt", .pane = L"E:\\proj" },
         { .name = "FileInRoot", .kind = File, .arg = L"E:\\README.md", .document = L"E:\\README.md", .pane = L"E:\\" },

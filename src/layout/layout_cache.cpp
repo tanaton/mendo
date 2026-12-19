@@ -18,15 +18,6 @@ std::pair<size_t, size_t> TableLayoutData::VisibleRowRange(double local_top, dou
     return { r_begin, std::min(row_count, static_cast<size_t>(std::ranges::distance(row_cum_y.begin(), lower))) };
 }
 
-bool TableLayoutData::HasEvictedRowsIn(double local_top, double local_bottom) const noexcept
-{
-    if (!HasEvictedRows()) {
-        return false;
-    }
-    const auto [r_begin, r_end] = VisibleRowRange(local_top, local_bottom);
-    return std::ranges::any_of(std::views::iota(r_begin, r_end), [this](size_t r) { return IsRowEvicted(r); });
-}
-
 std::pair<size_t, size_t> TableLayoutData::VisibleColRange(float local_left, float local_right) const noexcept
 {
     // 列 c の右端は col_cum_x[c + 1]、左端は col_cum_x[c]。
@@ -197,41 +188,28 @@ void LayoutCache::InvalidateAllLayouts(std::span<const Node> nodes) noexcept
             e.height = 0.0f;
         }
     }
-    live_nodes_ = {};
     has_dirty_nodes_ = true;
     // 高さを 0 にした分の Y は、次の Reestimate に推定から組み直させる。
     estimate_basis_ = {};
 }
 
-bool LayoutCache::InvalidatePendingInlineLayouts(std::span<const size_t> table_indices, bool tables, const std::function<bool(size_t)>& affected) noexcept
+bool LayoutCache::InvalidatePendingInlineLayouts(bool tables, const std::function<bool(size_t)>& affected) noexcept
 {
     bool any = false;
-    const auto invalidate = [&](size_t i) {
+    // 全ノードを見る。layout を作ったノードの範囲を覚えて絞るのは、数十万ノードの文書でしか効かない。
+    for (size_t i = 0; i < entries_.size(); ++i) {
         auto& e = entries_[i];
         if (!e.pending_inline || (!tables && e.table_layout())) {
-            return;
+            continue;
         }
         // 届いた組の数式を待たないノードは、組み直しても仮のままになる。
         if (affected && !e.table_layout() && !affected(i)) {
-            return;
+            continue;
         }
         // 数式や画像の寸法で折り返しと行の高さが変わるので、表なら列幅と行の高さも含めて組み直す。
         ReleaseEntryLayouts(e, released_layouts_);
         e.layout_dirty = true;
         any = true;
-    };
-    // 印が立つのは組んだノードで、組んだ範囲 (live_nodes_) の外へ出たノードは evict で印を下ろす。表だけは evict が行を
-    // 捨てるだけで印を残すので、範囲の外も見る。全エントリを見ると大きな文書で重いうえ、数式の組の結果や
-    // 画像が届くたびに呼ばれる。
-    for (size_t i = live_nodes_.begin; i < live_nodes_.end; ++i) {
-        invalidate(i);
-    }
-    if (tables) {
-        for (const size_t i : table_indices) {
-            if (i < live_nodes_.begin || i >= live_nodes_.end) {
-                invalidate(i);
-            }
-        }
     }
     has_dirty_nodes_ |= any;
     return any;
@@ -257,10 +235,9 @@ void LayoutCache::InvalidateAllDiagramCommands() noexcept
 
 void LayoutCache::EvictTextLayouts(size_t first_keep_inclusive, size_t last_keep_exclusive) noexcept
 {
-    const size_t n = entries_.size();
-    // layout を作る経路 (MeasureIndicesParallel・表の行の復元・TakeEntries) はどれも NoteMaterialized を通るので、
-    // 記録した範囲の keep 外だけ走査すればよい (BM_FirstEvictAfterOpen の 30 万ノードで 1.2ms → 0)。
-    live_nodes_.ShrinkTo(std::min(first_keep_inclusive, n), std::min(last_keep_exclusive, n), [&](size_t i) noexcept {
+    // keep の外の全ノードを見る。layout を作ったノードの範囲を覚えて絞るのは数十万ノードの文書でしか効かず、layout を作る経路が
+    // どれも範囲を記録する約束が要る (記録し忘れた layout は捨てられなくなる)。
+    IndexRange{ 0, entries_.size() }.ShrinkTo(first_keep_inclusive, last_keep_exclusive, [&](size_t i) noexcept {
         EvictEntryLayout(entries_[i], released_layouts_);
     });
 }
@@ -287,14 +264,6 @@ void LayoutCache::TakeEntries(LayoutCache& src, size_t from, size_t to, size_t c
         if (index >= from && index - from < count) {
             diagrams_.insert_or_assign(index - from + to, std::move(diagram));
         }
-    }
-    // 次の evict で keep 範囲外に移った分も拾わせる。layout を持ちうるのは src の生存範囲だけなので、移した範囲と
-    // 重なる分だけ記録する。丸ごと記録すると保存のたびに次の evict が全エントリをなめる
-    // (Reload/FirstEvictAfterCarryOver で 1.2ms)。
-    const size_t lo = std::max(src.live_nodes_.begin, from);
-    const size_t hi = std::min(src.live_nodes_.end, from + count);
-    if (lo < hi) {
-        NoteMaterialized(lo - from + to, hi - from + to);
     }
 }
 

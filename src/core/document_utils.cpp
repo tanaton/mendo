@@ -252,12 +252,10 @@ namespace {
 // text_equal は、テキスト (表なら NodeTableData を除く) が一致すると分かっているとき true。
 bool NodeContentEquals(const Node& a, const Node& b, bool text_equal = false) noexcept
 {
-    // 続きのコードの色分けは、前のノードから続くトークン (code_lead_*) と字句解析を始める状態 (code_lex_state) でも決まる。
     if (a.type != b.type || a.alert_type != b.alert_type || a.quote_depth != b.quote_depth ||
         a.quote_outer_indent != b.quote_outer_indent || a.indent_level != b.indent_level || a.line_count != b.line_count ||
         a.heading_level != b.heading_level || a.code_language != b.code_language || a.flags_ != b.flags_ ||
-        a.list_number() != b.list_number() ||
-        a.code_lead_length() != b.code_lead_length() || a.code_lead_type() != b.code_lead_type() || a.code_lex_state() != b.code_lex_state()) {
+        a.list_number() != b.list_number()) {
         return false;
     }
     const auto* at = a.table_data();
@@ -327,154 +325,6 @@ int FindNodeBySourceOffset(std::span<const Node> nodes, size_t diff_offset) noex
         return -1;
     }
     return static_cast<int>(std::ranges::lower_bound(nodes, std::prev(it)->SourceOffset(), {}, &Node::SourceOffset) - nodes.begin());
-}
-
-std::vector<SyntaxToken> TokenizeCodeNode(const Node& node)
-{
-    const std::string_view text = node.GetText();
-    const uint32_t lead = node.code_lead_length();
-    const SyntaxLexState state = node.code_lex_state();
-    if (lead == 0 && state == 0) {
-        return Tokenize(text, node.code_language);
-    }
-    // 前のノードをつないで字句解析し直す形は、1 ノードしか遡れず 16KB を超えるコメントや文字列で崩れる。続くトークンの後ろは、
-    // トークンの外からその状態で解析を始めたのと同じになる。
-    std::vector<SyntaxToken> tokens;
-    tokens.reserve((text.size() - lead) / 32 + 1);
-    if (lead > 0) {
-        tokens.push_back({ 0, lead, node.code_lead_type() });
-    }
-    AppendTokens(text, node.code_language, tokens, lead, state);
-    return tokens;
-}
-
-void AnnotateCodeChunkLeads(std::span<Node> run)
-{
-    MENDO_PROFILE("AnnotateCodeChunkLeads");
-    const size_t n = run.size();
-    if (n < 2) {
-        return;
-    }
-    // 行の頭でだけ区切った並びで、行をまたぐトークンを始める並びがどのノードにも無ければ、継ぎ目をまたぐトークンも持ち越す
-    // 状態も無い (BM_ParseGiantCode が 46 → 24ms、BM_ParseCodeBlock/ini が 79 → 56ms)。言語ごとの経路ではなく字句解析の設定から導く
-    // 1 つの判定で、ブロックコメントなどの無い巨大なコードでも解析を省くほうを選んだ。長い 1 行を途中で区切った並びは解析する。
-    const SyntaxLanguage language = run.front().code_language;
-    if (std::ranges::all_of(run.subspan(1), &Node::newline_before_chunk) &&
-        std::ranges::none_of(run, [language](const Node& node) { return MayHaveMultilineToken(language, node.GetText()); })) {
-        return;
-    }
-    std::vector<size_t> begins(n);
-    size_t pos = 0;
-    for (size_t j = 0; j < n; ++j) {
-        pos += j > 0 ? ChunkSeparator(run[j]).size() : 0;
-        begins[j] = pos;
-        pos += run[j].GetText().size();
-    }
-    const auto run_end = [&](size_t k) noexcept { return begins[k] + run[k].GetText().size(); };
-    const auto at_line_head = [&](size_t pos) {
-        size_t k = static_cast<size_t>(std::ranges::upper_bound(begins, pos) - begins.begin()) - 1;
-        std::string_view before = run[k].GetText().substr(0, pos - begins[k]);
-        for (;;) {
-            if (const auto head = EndsAtLineHead(language, before)) {
-                return *head;
-            }
-            // ノードの頭まで行の頭を崩す文字が無かった。前のノードとの間で改行していたか、並びの先頭なら行の頭。
-            if (k == 0 || run[k].newline_before_chunk()) {
-                return true;
-            }
-            before = run[--k].GetText();
-        }
-    };
-
-    // 窓ごとに、つないだテキストの全トークンを作って継ぎ目をまたぐトークンを探す。巨大なコードを開くときだけなので worker に
-    // 配らず、言語ごとの専用の経路も持たない (遅くなるが巨大なコードは稀なので)。
-    constexpr size_t kWindowNodes = 8;
-    // 改行の無いまま窓の端に届いた行は、頭からこれだけ読めば行の頭の読み方が決まったものとして、行の途中から次の窓を読む
-    // (頭から読み直すと、窓より長い 1 行を何度も読む)。これより後ろにだけ区切りのある行は、頭の色付けが変わりうる。
-    constexpr size_t kLineHeadBytes = 64 * 1024;
-    std::string seg;
-    // 状態を知りたい位置 (seg の中の継ぎ目と最後の行の頭)
-    std::vector<size_t> wanted;
-    std::vector<SyntaxToken> tokens;
-    SyntaxStateTrace trace;
-    size_t next = 1;
-    size_t restart = 0;
-    SyntaxLexState restart_state = 0;
-    size_t window = kWindowNodes;
-    while (next < n) {
-        const size_t last = std::min(n, next + window);
-        const size_t end = run_end(last - 1);
-        const std::string_view head = run[next - 1].GetText();
-        seg.reserve(end - restart);
-        seg.assign(head.substr(std::min(restart - begins[next - 1], head.size())));
-        wanted.clear();
-        for (size_t j = next; j < last; ++j) {
-            seg.append(ChunkSeparator(run[j])).append(run[j].GetText());
-            wanted.push_back(begins[j] - restart);
-        }
-        // 末尾に届いたトークンは最後の行にあることが多いので、そこから解析し直せるように最後の行の頭での状態も残す。
-        if (const size_t newline = seg.rfind('\n'); newline != std::string::npos) {
-            wanted.insert(std::ranges::lower_bound(wanted, newline + 1), newline + 1);
-        }
-        const auto [dup_begin, dup_end] = std::ranges::unique(wanted);
-        wanted.erase(dup_begin, dup_end);
-        trace.Reset(restart_state, seg.size(), wanted);
-        tokens.clear();
-        AppendTokens(seg, language, tokens, 0, restart_state, &trace);
-        const auto resume_state = [&](size_t pos, SyntaxLexState traced) {
-            return trace.NeedsLineHeadState() && !at_line_head(pos) ? kSyntaxMidLine : traced;
-        };
-
-        SyntaxStateTrace::Point stop = trace.SettledEnd();
-        if (last == n) {
-            stop.pos = end - restart;
-        }
-        else if (!tokens.empty() && restart + tokens.back().start + tokens.back().length == end) {
-            if (const auto again = trace.RestartFor(tokens.back().start); again.pos < stop.pos) {
-                stop = again;
-            }
-        }
-        if (last != n && trace.UnsettledAtLineHead() && stop.pos == trace.SettledEnd().pos && seg.size() - stop.pos >= kLineHeadBytes) {
-            // 末尾のトークンは窓の先まで続くかもしれないので、その頭より手前の継ぎ目から。継ぎ目をまたぐトークンがあればその後ろから。
-            const size_t latest = tokens.empty() ? seg.size() : tokens.back().start;
-            for (size_t k = last; k-- > next;) {
-                const size_t b = begins[k] - restart;
-                if (b <= stop.pos) {
-                    break;
-                }
-                // 状態を残した位置は継ぎ目かその後ろ。
-                const auto point = trace.For(b);
-                size_t candidate = point.pos;
-                if (const auto after = std::ranges::upper_bound(tokens, b, {}, &SyntaxToken::start); after != tokens.begin()) {
-                    candidate = std::max(candidate, size_t{ std::prev(after)->start } + std::prev(after)->length);
-                }
-                if (candidate <= latest) {
-                    stop = { candidate, point.state };
-                    break;
-                }
-            }
-        }
-        const size_t limit = restart + stop.pos;
-        size_t t = 0;
-        for (; next < last && begins[next] <= limit; ++next) {
-            const size_t b = begins[next];
-            while (t < tokens.size() && restart + tokens[t].start + tokens[t].length <= b) {
-                ++t;
-            }
-            // 続くトークンがあれば、その後ろから解析を始める。
-            size_t resume = b;
-            SyntaxTokenType lead_type = SyntaxTokenType::Plain;
-            if (t < tokens.size() && restart + tokens[t].start < b) {
-                resume = std::min(restart + tokens[t].start + tokens[t].length, run_end(next));
-                lead_type = tokens[t].type;
-            }
-            run[next].set_code_lead(static_cast<uint32_t>(resume - b), lead_type, resume_state(resume, trace.For(b - restart).state));
-        }
-        // 1 つのトークンが窓を越えて解析を始める位置が進まないときは、終わりが見つかるまで窓を広げる。
-        window = limit == restart ? window * 2 : kWindowNodes;
-        restart_state = resume_state(limit, stop.state);
-        restart = limit;
-    }
 }
 
 namespace {

@@ -10,12 +10,9 @@
 #include "document_utils.h"
 #include "file_io.h"
 #include "layout_computer.h"
-#include <array>
-#include <cstddef>
 #include <filesystem>
 #include <format>
 #include <iterator>
-#include <memory_resource>
 #include <optional>
 #include <utility>
 
@@ -95,18 +92,6 @@ TEST_F(ReducerTest, KeyScrollEnd)
 
     EXPECT_DOUBLE_EQ(state.view.viewport.GetScrollY(), MdMaxScroll(state));
     EXPECT_TRUE(HasEffect<effect::InvalidateWindow>(effects));
-}
-
-// App::Dispatch はスタックの領域を渡し、副作用の一覧をそこから取らせる (上流は使わない大きさに収まる)。
-TEST_F(ReducerTest, Reduce_TakesListFromGivenResource)
-{
-    alignas(std::max_align_t) std::array<std::byte, 1024> buffer;
-    std::pmr::monotonic_buffer_resource arena(buffer.data(), buffer.size(), std::pmr::null_memory_resource());
-
-    const auto effects = Reduce(state, KeyScrollAction{ ScrollType::LineDown }, &arena);
-
-    ASSERT_FALSE(effects.empty());
-    EXPECT_EQ(effects.get_allocator().resource(), &arena);
 }
 
 constexpr float kWheelNotchScroll = WHEEL_DELTA * MOUSE_WHEEL_SCROLL_MULTIPLIER;

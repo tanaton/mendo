@@ -4,7 +4,6 @@
 #include "test_helpers.h"
 #include <algorithm>
 #include <filesystem>
-#include <format>
 #include <numeric>
 #include <string>
 #include <string_view>
@@ -178,7 +177,7 @@ TEST_F(FileIoTest, IsFileLargerThanBeyondTolerance)
         { 1017, true },
         // partial-read race の中核ケース: 読んだ後にファイルが倍に伸びている
         { 2000, true },
-        // 削除直後の truncate 状態は partial-write race ではない (別パスの DeferPrefixShrink が処理する)
+        // 縮んだファイルは partial-write race ではない (末尾を削った保存は、差分の判定がそのまま差し替える)
         { 500, false },
     };
     for (const auto& c : kCases) {
@@ -211,29 +210,22 @@ TEST_F(FileIoTest, OpenFileForReadShared_ReportsLockedWhileOpenedExclusively)
     EXPECT_EQ(missing.error(), FileLoadError::NotFound);
 }
 
-// 利用者が選んだ保存先では、同じフォルダにある `<path>.tmp` や一時ファイルと同じ名前のファイルに触れない。
-TEST_F(FileIoTest, AtomicWriteUserFile_LeavesUnrelatedFilesAlone)
+// 既存のファイルは切り詰めて上書きし (短い内容に前の内容が残らない)、ほかのファイルを作らない。
+TEST_F(FileIoTest, WriteFileBytes_OverwritesExistingFile)
 {
     const auto path = temp_dir_ / L"diagram.png";
-    // 一時ファイルによくある名前と、自分が最初に作る一時ファイルの名前。
-    const auto user_tmp = WriteTempFile(L"diagram.png.tmp", "user-file");
-    const auto first_tmp = WriteTempFile(std::format(L"diagram.png.{}-0.tmp", GetCurrentProcessId()), "user-file-2");
-
     for (const std::string_view payload : { "first-content", "second", "" }) {
         SCOPED_TRACE(payload);
-        ASSERT_TRUE(AtomicWriteUserFile(path, payload.data(), payload.size()));
+        ASSERT_TRUE(WriteFileBytes(path, payload.data(), payload.size()));
         EXPECT_EQ(ReadAsString(path), payload);
     }
-    EXPECT_EQ(ReadAsString(user_tmp), "user-file");
-    EXPECT_EQ(ReadAsString(first_tmp), "user-file-2");
-    // 消費された一時ファイル以外は残らない。
-    EXPECT_EQ(std::distance(fs::directory_iterator(temp_dir_), fs::directory_iterator{}), 3);
+    EXPECT_EQ(std::distance(fs::directory_iterator(temp_dir_), fs::directory_iterator{}), 1);
 }
 
-TEST_F(FileIoTest, AtomicWriteUserFile_ToInvalidPath_Fails)
+TEST_F(FileIoTest, WriteFileBytes_ToInvalidPath_Fails)
 {
     const auto path = temp_dir_ / L"no_such_dir" / L"diagram.png";
-    EXPECT_FALSE(AtomicWriteUserFile(path, "data", 4));
+    EXPECT_FALSE(WriteFileBytes(path, "data", 4));
     EXPECT_FALSE(fs::exists(path));
 }
 

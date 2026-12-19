@@ -828,7 +828,8 @@ std::optional<std::string_view> DecodeXmlText(std::string_view in, XmlDoc& doc)
     }
 }
 
-// 要素・属性・文字だけの XML。
+// 要素・属性・文字だけの XML。mermaid の書き出しは要素・属性・文字だけで (許可リストも < の後ろが英字でない記述を通さない)、
+// KaTeX も同じなので、コメント・CDATA・処理命令・DOCTYPE は読まない (どれも描けない SVG になる)。
 bool ParseXml(std::string_view s, XmlDoc& doc)
 {
     constexpr auto npos = std::string_view::npos;
@@ -842,11 +843,6 @@ bool ParseXml(std::string_view s, XmlDoc& doc)
         attr_ends.push_back(static_cast<uint32_t>(doc.attrs.size()));
         return index;
     };
-    const auto add_text = [&](std::string_view text) {
-        if (!open.empty() && !text.empty()) {
-            add(XmlNode{ .text = text });
-        }
-    };
     size_t i = 0;
     while (i < s.size()) {
         if (s[i] != '<') {
@@ -855,38 +851,13 @@ bool ParseXml(std::string_view s, XmlDoc& doc)
             if (!text) {
                 return false;
             }
-            add_text(*text);
+            if (!open.empty() && !text->empty()) {
+                add(XmlNode{ .text = *text });
+            }
             i = end;
             continue;
         }
-        const auto rest = s.substr(i);
-        const auto skip_past = [&](std::string_view terminator) {
-            const size_t e = s.find(terminator, i);
-            i = e == npos ? npos : e + terminator.size();
-            return e != npos;
-        };
-        if (rest.starts_with("<!--")) {
-            if (!skip_past("-->")) {
-                return false;
-            }
-            continue;
-        }
-        if (rest.starts_with("<![CDATA[")) {
-            const size_t e = s.find("]]>", i);
-            if (e == npos) {
-                return false;
-            }
-            add_text(s.substr(i + 9, e - i - 9));
-            i = e + 3;
-            continue;
-        }
-        if (rest.starts_with("<?") || rest.starts_with("<!")) {
-            if (!skip_past(rest[1] == '?' ? "?>"sv : ">"sv)) {
-                return false;
-            }
-            continue;
-        }
-        if (rest.starts_with("</")) {
+        if (s.substr(i).starts_with("</")) {
             const size_t e = s.find('>', i);
             if (e == npos || open.empty() || nodes[open.back()].name != Trim(s.substr(i + 2, e - i - 2))) {
                 return false;
@@ -1197,672 +1168,20 @@ std::vector<std::string_view> FunctionTokens(std::string_view s)
     return out;
 }
 
-// CSS Color 4 の色空間。成分は仕様の基準の範囲で持つ (RGB と XYZ は 0〜1、hsl・hwb の S・L・W・B と lab・lch の L は
-// 0〜100、oklab・oklch の L は 0〜1、色相は度)。
-enum class ColorSpace : uint8_t {
-    Srgb,
-    SrgbLinear,
-    DisplayP3,
-    DisplayP3Linear,
-    A98Rgb,
-    ProPhotoRgb,
-    Rec2020,
-    XyzD50,
-    XyzD65,
-    Hsl,
-    Hwb,
-    Lab,
-    Lch,
-    Oklab,
-    Oklch,
-};
+// 成分の 100% にあたる値で、読んだ値は 0〜この値に収める (CSS Color 4)。rgb() の成分は 0〜255 で、整数に丸めて持つ。
+// 0 は色相で、数か角度を読み、収めない。
+constexpr std::array kRgbPercents{ 255.0, 255.0, 255.0 };
+constexpr std::array kHslPercents{ 0.0, 100.0, 100.0 };
+constexpr double kAlphaPercent = 1.0;
 
-// 別の空間で補間するときに、欠けた成分 (none) を引き継ぐ相手 (CSS Color 4 の analogous components)。
-enum class Analog : uint8_t {
-    None,
-    Red,
-    Green,
-    Blue,
-    Lightness,
-    Colorfulness,
-    Hue,
-    OpponentA,
-    OpponentB,
-};
-
-struct ColorSpaceInfo {
-    std::string_view name; // color() と color-mix() の in に書く名前
-    std::array<Analog, 3> analogs;
-};
-
-constexpr std::array kRgbAnalogs{ Analog::Red, Analog::Green, Analog::Blue };
-constexpr std::array kLabAnalogs{ Analog::Lightness, Analog::OpponentA, Analog::OpponentB };
-constexpr std::array kLchAnalogs{ Analog::Lightness, Analog::Colorfulness, Analog::Hue };
-
-// ColorSpace の順。
-constexpr ColorSpaceInfo kColorSpaces[]{
-    { "srgb",              kRgbAnalogs                                              },
-    { "srgb-linear",       kRgbAnalogs                                              },
-    { "display-p3",        kRgbAnalogs                                              },
-    { "display-p3-linear", kRgbAnalogs                                              },
-    { "a98-rgb",           kRgbAnalogs                                              },
-    { "prophoto-rgb",      kRgbAnalogs                                              },
-    { "rec2020",           kRgbAnalogs                                              },
-    { "xyz-d50",           kRgbAnalogs                                              },
-    { "xyz-d65",           kRgbAnalogs                                              },
-    { "hsl",               { Analog::Hue, Analog::Colorfulness, Analog::Lightness } },
-    { "hwb",               { Analog::Hue, Analog::None, Analog::None }              },
-    { "lab",               kLabAnalogs                                              },
-    { "lch",               kLchAnalogs                                              },
-    { "oklab",             kLabAnalogs                                              },
-    { "oklch",             kLchAnalogs                                              },
-};
-static_assert(std::size(kColorSpaces) == std::to_underlying(ColorSpace::Oklch) + 1);
-
-constexpr const ColorSpaceInfo& Info(ColorSpace space) noexcept
-{
-    return kColorSpaces[std::to_underlying(space)];
-}
-
-// 色相の成分の位置。極座標でない空間は -1。
-constexpr int HueIndex(ColorSpace space) noexcept
-{
-    const auto& analogs = Info(space).analogs;
-    const auto it = std::ranges::find(analogs, Analog::Hue);
-    return it == analogs.end() ? -1 : static_cast<int>(it - analogs.begin());
-}
-
-// name の色空間を last までから探す (color() に書けるのは XYZ まで)。xyz は xyz-d65。
-std::optional<ColorSpace> FindColorSpace(std::string_view name, ColorSpace last) noexcept
-{
-    if (ascii_util::iequal(name, "xyz")) {
-        return ColorSpace::XyzD65;
-    }
-    for (uint8_t i = 0; i <= std::to_underlying(last); ++i) {
-        if (IEquals(name, kColorSpaces[i].name)) {
-            return static_cast<ColorSpace>(i);
-        }
-    }
-    return std::nullopt;
-}
-
-using Vec3 = std::array<double, 3>;
-using Matrix3 = std::array<Vec3, 3>;
-
-// 色。欠けた成分 (none) は値を 0 にして missing に印を付ける (補間の外では 0 として働く)。
-struct CssColor {
-    ColorSpace space = ColorSpace::Srgb;
-    Vec3 c{};
-    double alpha = 1.0;
-    uint8_t missing = 0; // bit 0〜2 が c、kMissingAlpha が alpha
-};
-constexpr uint8_t kMissingAlpha = 1 << 3;
-
-CssColor FromRgba(const Rgba& c) noexcept
-{
-    return {
-        .c = { c.r, c.g, c.b },
-        .alpha = c.a
-    };
-}
-
-Vec3 Multiply(const Matrix3& m, const Vec3& v) noexcept
-{
-    Vec3 out{};
-    for (size_t i = 0; i < out.size(); ++i) {
-        out[i] = m[i][0] * v[0] + m[i][1] * v[1] + m[i][2] * v[2];
-    }
-    return out;
-}
-
-// 以下の変換の行列と式は CSS Color 4 の見本のコード (conversions.js) のもの。XYZ は prophoto-rgb と lab が D50、ほかは D65。
-constexpr Matrix3 kLinearSrgbToXyz{
-    {
-     { 506752.0 / 1228815.0, 87881.0 / 245763.0, 12673.0 / 70218.0 },
-     { 87098.0 / 409605.0, 175762.0 / 245763.0, 12673.0 / 175545.0 },
-     { 7918.0 / 409605.0, 87881.0 / 737289.0, 1001167.0 / 1053270.0 },
-     }
-};
-constexpr Matrix3 kXyzToLinearSrgb{
-    {
-     { 12831.0 / 3959.0, -329.0 / 214.0, -1974.0 / 3959.0 },
-     { -851781.0 / 878810.0, 1648619.0 / 878810.0, 36519.0 / 878810.0 },
-     { 705.0 / 12673.0, -2585.0 / 12673.0, 705.0 / 667.0 },
-     }
-};
-constexpr Matrix3 kLinearP3ToXyz{
-    {
-     { 608311.0 / 1250200.0, 189793.0 / 714400.0, 198249.0 / 1000160.0 },
-     { 35783.0 / 156275.0, 247089.0 / 357200.0, 198249.0 / 2500400.0 },
-     { 0.0, 32229.0 / 714400.0, 5220557.0 / 5000800.0 },
-     }
-};
-constexpr Matrix3 kXyzToLinearP3{
-    {
-     { 446124.0 / 178915.0, -333277.0 / 357830.0, -72051.0 / 178915.0 },
-     { -14852.0 / 17905.0, 63121.0 / 35810.0, 423.0 / 17905.0 },
-     { 11844.0 / 330415.0, -50337.0 / 660830.0, 316169.0 / 330415.0 },
-     }
-};
-constexpr Matrix3 kLinearA98ToXyz{
-    {
-     { 573536.0 / 994567.0, 263643.0 / 1420810.0, 187206.0 / 994567.0 },
-     { 591459.0 / 1989134.0, 6239551.0 / 9945670.0, 374412.0 / 4972835.0 },
-     { 53769.0 / 1989134.0, 351524.0 / 4972835.0, 4929758.0 / 4972835.0 },
-     }
-};
-constexpr Matrix3 kXyzToLinearA98{
-    {
-     { 1829569.0 / 896150.0, -506331.0 / 896150.0, -308931.0 / 896150.0 },
-     { -851781.0 / 878810.0, 1648619.0 / 878810.0, 36519.0 / 878810.0 },
-     { 16779.0 / 1248040.0, -147721.0 / 1248040.0, 1266979.0 / 1248040.0 },
-     }
-};
-constexpr Matrix3 kLinearProPhotoToXyzD50{
-    {
-     { 0.79776664490064230, 0.13518129740053308, 0.03134773412839220 },
-     { 0.28807482881940130, 0.71183523424187300, 0.00008993693872564 },
-     { 0.0, 0.0, 0.82510460251046020 },
-     }
-};
-constexpr Matrix3 kXyzD50ToLinearProPhoto{
-    {
-     { 1.34578688164715830, -0.25557208737979464, -0.05110186497554526 },
-     { -0.54463070512490190, 1.50824774284514680, 0.02052744743642139 },
-     { 0.0, 0.0, 1.21196754563894520 },
-     }
-};
-constexpr Matrix3 kLinearRec2020ToXyz{
-    {
-     { 63426534.0 / 99577255.0, 20160776.0 / 139408157.0, 47086771.0 / 278816314.0 },
-     { 26158966.0 / 99577255.0, 472592308.0 / 697040785.0, 8267143.0 / 139408157.0 },
-     { 0.0, 19567812.0 / 697040785.0, 295819943.0 / 278816314.0 },
-     }
-};
-constexpr Matrix3 kXyzToLinearRec2020{
-    {
-     { 30757411.0 / 17917100.0, -6372589.0 / 17917100.0, -4539589.0 / 17917100.0 },
-     { -19765991.0 / 29648200.0, 47925759.0 / 29648200.0, 467509.0 / 29648200.0 },
-     { 792561.0 / 44930125.0, -1921689.0 / 44930125.0, 42328811.0 / 44930125.0 },
-     }
-};
-// 白色点を移す (Bradford)。
-constexpr Matrix3 kD65ToD50{
-    {
-     { 1.0479297925449969, 0.022946870601609652, -0.05019226628920524 },
-     { 0.02962780877005599, 0.9904344267538799, -0.017073799063418826 },
-     { -0.009243040646204504, 0.015055191490298152, 0.7518742814281371 },
-     }
-};
-constexpr Matrix3 kD50ToD65{
-    {
-     { 0.955473421488075, -0.02309845494876471, 0.06325924320057072 },
-     { -0.0283697093338637, 1.0099953980813041, 0.021041441191917323 },
-     { 0.012314014864481998, -0.020507649298898964, 1.330365926242124 },
-     }
-};
-constexpr Matrix3 kXyzToLms{
-    {
-     { 0.8190224379967030, 0.3619062600528904, -0.1288737815209879 },
-     { 0.0329836539323885, 0.9292868615863434, 0.0361446663506424 },
-     { 0.0481771893596242, 0.2642395317527308, 0.6335478284694309 },
-     }
-};
-constexpr Matrix3 kLmsToOklab{
-    {
-     { 0.2104542683093140, 0.7936177747023054, -0.0040720430116193 },
-     { 1.9779985324311684, -2.4285922420485799, 0.4505937096174110 },
-     { 0.0259040424655478, 0.7827717124575296, -0.8086757549230774 },
-     }
-};
-constexpr Matrix3 kOklabToLms{
-    {
-     { 1.0, 0.3963377773761749, 0.2158037573099136 },
-     { 1.0, -0.1055613458156586, -0.0638541728258133 },
-     { 1.0, -0.0894841775298119, -1.2914855480194092 },
-     }
-};
-constexpr Matrix3 kLmsToXyz{
-    {
-     { 1.2268798758459243, -0.5578149944602171, 0.2813910456659647 },
-     { -0.0405757452148008, 1.1122868032803170, -0.0717110580655164 },
-     { -0.0763729366746601, -0.4214933324022432, 1.5869240198367816 },
-     }
-};
-constexpr Vec3 kD50White{ 0.3457 / 0.3585, 1.0, (1.0 - 0.3457 - 0.3585) / 0.3585 };
-constexpr double kLabEpsilon = 216.0 / 24389.0;
-constexpr double kLabKappa = 24389.0 / 27.0;
-
-double SignedPow(double v, double e) noexcept
-{
-    return std::copysign(std::pow(std::abs(v), e), v);
-}
-
-double SrgbToLinear(double v) noexcept
-{
-    const double a = std::abs(v);
-    return a <= 0.04045 ? v / 12.92 : std::copysign(std::pow((a + 0.055) / 1.055, 2.4), v);
-}
-
-double LinearToSrgb(double v) noexcept
-{
-    const double a = std::abs(v);
-    return a > 0.0031308 ? std::copysign(1.055 * std::pow(a, 1.0 / 2.4) - 0.055, v) : 12.92 * v;
-}
-
-double ProPhotoToLinear(double v) noexcept
-{
-    return std::abs(v) <= 16.0 / 512.0 ? v / 16.0 : SignedPow(v, 1.8);
-}
-
-double LinearToProPhoto(double v) noexcept
-{
-    return std::abs(v) >= 1.0 / 512.0 ? SignedPow(v, 1.0 / 1.8) : 16.0 * v;
-}
-
-double Linear(double v) noexcept
-{
-    return v;
-}
-
-constexpr Matrix3 kIdentity{
-    {
-     { 1.0, 0.0, 0.0 },
-     { 0.0, 1.0, 0.0 },
-     { 0.0, 0.0, 1.0 },
-     }
-};
-
-// 線形の値にして行列を掛けると XYZ になる空間 (RGB と XYZ)。
-struct MatrixSpace {
-    Matrix3 to_xyz;
-    Matrix3 from_xyz;
-    double (*to_linear)(double) = Linear;
-    double (*from_linear)(double) = Linear;
-    bool d50 = false; // 行列の XYZ が D50
-};
-
-// ColorSpace の Srgb から XyzD65 までの順。
-constexpr MatrixSpace kMatrixSpaces[]{
-    { kLinearSrgbToXyz, kXyzToLinearSrgb, SrgbToLinear, LinearToSrgb },
-    { kLinearSrgbToXyz, kXyzToLinearSrgb },
-    { kLinearP3ToXyz, kXyzToLinearP3, SrgbToLinear, LinearToSrgb },
-    { kLinearP3ToXyz, kXyzToLinearP3 },
-    { kLinearA98ToXyz, kXyzToLinearA98, [](double v) { return SignedPow(v, 563.0 / 256.0); }, [](double v) { return SignedPow(v, 256.0 / 563.0); } },
-    { kLinearProPhotoToXyzD50, kXyzD50ToLinearProPhoto, ProPhotoToLinear, LinearToProPhoto, true },
-    { kLinearRec2020ToXyz, kXyzToLinearRec2020, [](double v) { return SignedPow(v, 2.4); }, [](double v) { return SignedPow(v, 1.0 / 2.4); } },
-    { .to_xyz = kIdentity, .from_xyz = kIdentity, .d50 = true },
-    { .to_xyz = kIdentity, .from_xyz = kIdentity },
-};
-static_assert(std::size(kMatrixSpaces) == std::to_underlying(ColorSpace::XyzD65) + 1);
-
-double NormalizeHue(double h) noexcept
-{
-    return std::fmod(std::fmod(h, 360.0) + 360.0, 360.0);
-}
-
-Vec3 HslToSrgb(const Vec3& hsl) noexcept
-{
-    const double h = NormalizeHue(hsl[0]);
-    const double s = hsl[1] / 100.0;
-    const double l = hsl[2] / 100.0;
-    const auto channel = [&](double n) {
-        const double k = std::fmod(n + h / 30.0, 12.0);
-        return l - s * std::min(l, 1.0 - l) * std::max(-1.0, std::min({ k - 3.0, 9.0 - k, 1.0 }));
-    };
-    return { channel(0.0), channel(8.0), channel(4.0) };
-}
-
-Vec3 HwbToSrgb(const Vec3& hwb) noexcept
-{
-    const double w = hwb[1] / 100.0;
-    const double b = hwb[2] / 100.0;
-    if (w + b >= 1.0) {
-        const double gray = w / (w + b);
-        return { gray, gray, gray };
-    }
-    Vec3 rgb = HslToSrgb({ hwb[0], 100.0, 50.0 });
-    for (double& v : rgb) {
-        v = v * (1.0 - w - b) + w;
-    }
-    return rgb;
-}
-
-Vec3 SrgbToHsl(const Vec3& rgb) noexcept
-{
-    const auto [lo, hi] = std::minmax({ rgb[0], rgb[1], rgb[2] });
-    const double l = (lo + hi) / 2.0;
-    const double d = hi - lo;
-    double h = 0.0;
-    double s = 0.0;
-    if (d != 0.0) {
-        s = l == 0.0 || l == 1.0 ? 0.0 : (hi - l) / std::min(l, 1.0 - l);
-        if (hi == rgb[0]) {
-            h = (rgb[1] - rgb[2]) / d + (rgb[1] < rgb[2] ? 6.0 : 0.0);
-        }
-        else if (hi == rgb[1]) {
-            h = (rgb[2] - rgb[0]) / d + 2.0;
-        }
-        else {
-            h = (rgb[0] - rgb[1]) / d + 4.0;
-        }
-        h *= 60.0;
-    }
-    // 色域から大きく外れた色は彩度が負になるので、色相を半周回して正にする。
-    if (s < 0.0) {
-        h += 180.0;
-        s = -s;
-    }
-    return { NormalizeHue(h), s * 100.0, l * 100.0 };
-}
-
-Vec3 SrgbToHwb(const Vec3& rgb) noexcept
-{
-    const auto [lo, hi] = std::minmax({ rgb[0], rgb[1], rgb[2] });
-    return { SrgbToHsl(rgb)[0], lo * 100.0, (1.0 - hi) * 100.0 };
-}
-
-Vec3 XyzD50ToLab(const Vec3& xyz) noexcept
-{
-    Vec3 f{};
-    for (size_t i = 0; i < f.size(); ++i) {
-        const double v = xyz[i] / kD50White[i];
-        f[i] = v > kLabEpsilon ? std::cbrt(v) : (kLabKappa * v + 16.0) / 116.0;
-    }
-    return { 116.0 * f[1] - 16.0, 500.0 * (f[0] - f[1]), 200.0 * (f[1] - f[2]) };
-}
-
-Vec3 LabToXyzD50(const Vec3& lab) noexcept
-{
-    const double f1 = (lab[0] + 16.0) / 116.0;
-    const auto component = [](double f) {
-        const double cube = f * f * f;
-        return cube > kLabEpsilon ? cube : (116.0 * f - 16.0) / kLabKappa;
-    };
-    const double y = lab[0] > kLabKappa * kLabEpsilon ? f1 * f1 * f1 : lab[0] / kLabKappa;
-    return { component(f1 + lab[1] / 500.0) * kD50White[0], y * kD50White[1], component(f1 - lab[2] / 200.0) * kD50White[2] };
-}
-
-// (L, a, b) と (L, C, H) の行き来。
-Vec3 ToPolar(const Vec3& lab) noexcept
-{
-    return { lab[0], std::hypot(lab[1], lab[2]), NormalizeHue(std::atan2(lab[2], lab[1]) * 180.0 / std::numbers::pi) };
-}
-
-Vec3 FromPolar(const Vec3& lch) noexcept
-{
-    const double h = lch[2] * std::numbers::pi / 180.0;
-    return { lch[0], lch[1] * std::cos(h), lch[1] * std::sin(h) };
-}
-
-Vec3 XyzToOklab(const Vec3& xyz) noexcept
-{
-    Vec3 lms = Multiply(kXyzToLms, xyz);
-    for (double& v : lms) {
-        v = std::cbrt(v);
-    }
-    return Multiply(kLmsToOklab, lms);
-}
-
-Vec3 OklabToXyz(const Vec3& lab) noexcept
-{
-    Vec3 lms = Multiply(kOklabToLms, lab);
-    for (double& v : lms) {
-        v = v * v * v;
-    }
-    return Multiply(kLmsToXyz, lms);
-}
-
-// 色空間の値を XYZ (D65) にする。hsl・hwb は渡さない (Convert が sRGB にしてから渡す)。
-Vec3 ToXyz(ColorSpace space, const Vec3& c) noexcept
-{
-    switch (space) {
-    case ColorSpace::Lab:
-        return Multiply(kD50ToD65, LabToXyzD50(c));
-    case ColorSpace::Lch:
-        return ToXyz(ColorSpace::Lab, FromPolar(c));
-    case ColorSpace::Oklab:
-        return OklabToXyz(c);
-    case ColorSpace::Oklch:
-        return OklabToXyz(FromPolar(c));
-    default:
-        break;
-    }
-    const MatrixSpace& m = kMatrixSpaces[std::to_underlying(space)];
-    Vec3 linear = c;
-    for (double& v : linear) {
-        v = m.to_linear(v);
-    }
-    const Vec3 xyz = Multiply(m.to_xyz, linear);
-    return m.d50 ? Multiply(kD50ToD65, xyz) : xyz;
-}
-
-// XYZ (D65) を色空間の値にする。hsl・hwb は渡さない (Convert が sRGB から移す)。
-Vec3 FromXyz(ColorSpace space, const Vec3& xyz) noexcept
-{
-    switch (space) {
-    case ColorSpace::Lab:
-        return XyzD50ToLab(Multiply(kD65ToD50, xyz));
-    case ColorSpace::Lch:
-        return ToPolar(FromXyz(ColorSpace::Lab, xyz));
-    case ColorSpace::Oklab:
-        return XyzToOklab(xyz);
-    case ColorSpace::Oklch:
-        return ToPolar(XyzToOklab(xyz));
-    default:
-        break;
-    }
-    const MatrixSpace& m = kMatrixSpaces[std::to_underlying(space)];
-    Vec3 out = Multiply(m.from_xyz, m.d50 ? Multiply(kD65ToD50, xyz) : xyz);
-    for (double& v : out) {
-        v = m.from_linear(v);
-    }
-    return out;
-}
-
-// from の値を to の値にする。hsl・hwb は sRGB の上の空間なので sRGB を通して移す (sRGB・hsl・hwb の間は XYZ を通らず、
-// 図の色のほとんどはこの間で、行き来で値がずれない)。
-Vec3 Convert(ColorSpace from, ColorSpace to, const Vec3& c) noexcept
-{
-    if (from == to) {
-        return c;
-    }
-    const auto base = [](ColorSpace s) { return s == ColorSpace::Hsl || s == ColorSpace::Hwb ? ColorSpace::Srgb : s; };
-    Vec3 v = from == ColorSpace::Hsl ? HslToSrgb(c) : from == ColorSpace::Hwb ? HwbToSrgb(c)
-                                                                              : c;
-    if (base(from) != base(to)) {
-        v = FromXyz(base(to), ToXyz(base(from), v));
-    }
-    return to == ColorSpace::Hsl ? SrgbToHsl(v) : to == ColorSpace::Hwb ? SrgbToHwb(v)
-                                                                        : v;
-}
-
-// 色相が決まらない (無彩色の) 値か。ε は CSS Color 4 の powerless の表のもの。
-bool HueIsPowerless(ColorSpace space, const Vec3& c) noexcept
-{
-    switch (space) {
-    case ColorSpace::Hsl:
-        return c[1] <= 0.001;
-    case ColorSpace::Hwb:
-        return c[1] + c[2] >= 99.999;
-    case ColorSpace::Lch:
-        return c[1] <= 0.0015;
-    case ColorSpace::Oklch:
-        return c[1] <= 0.000004;
-    default:
-        return false;
-    }
-}
-
-// 補間する空間へ移す。CSS Color 4 の補間の手順のとおり、移す前に決まらない色相を欠けたことにし、欠けた成分を対応する成分へ
-// 引き継ぎ (対応の無い成分の組は、組が全部欠けていたら相手の組へ)、移して決まらなくなった色相も欠けたことにする。
-CssColor ToInterpolationSpace(const CssColor& color, ColorSpace space) noexcept
-{
-    if (color.space == space) {
-        return color;
-    }
-    const ColorSpaceInfo& from = Info(color.space);
-    const ColorSpaceInfo& to = Info(space);
-    uint8_t missing = color.missing;
-    if (HueIsPowerless(color.space, color.c)) {
-        missing |= static_cast<uint8_t>(1 << HueIndex(color.space));
-    }
-    CssColor out{
-        .space = space,
-        .c = Convert(color.space, space, color.c),
-        .alpha = color.alpha,
-        .missing = static_cast<uint8_t>(missing & kMissingAlpha),
-    };
-    uint8_t rest_from = 0;
-    uint8_t rest_to = 0b111;
-    for (size_t i = 0; i < from.analogs.size(); ++i) {
-        const auto match = std::ranges::find(to.analogs, from.analogs[i]);
-        if (from.analogs[i] == Analog::None || match == to.analogs.end()) {
-            rest_from |= static_cast<uint8_t>(1 << i);
-            continue;
-        }
-        const auto j = match - to.analogs.begin();
-        rest_to &= static_cast<uint8_t>(~(1 << j));
-        if (missing & (1 << i)) {
-            out.missing |= static_cast<uint8_t>(1 << j);
-        }
-    }
-    if (rest_from && (missing & rest_from) == rest_from) {
-        out.missing |= rest_to;
-    }
-    if (HueIsPowerless(space, out.c)) {
-        out.missing |= static_cast<uint8_t>(1 << HueIndex(space));
-    }
-    for (size_t i = 0; i < out.c.size(); ++i) {
-        if (out.missing & (1 << i)) {
-            out.c[i] = 0.0;
-        }
-    }
-    return out;
-}
-
-enum class HueMethod : uint8_t {
-    Shorter,
-    Longer,
-    Increasing,
-    Decreasing,
-};
-
-// 色相の差が回り方に合うように、どちらかに 1 周足す。
-void FixHues(double& h1, double& h2, HueMethod method) noexcept
-{
-    h1 = NormalizeHue(h1);
-    h2 = NormalizeHue(h2);
-    const double d = h2 - h1;
-    switch (method) {
-    case HueMethod::Shorter:
-        if (d > 180.0) {
-            h1 += 360.0;
-        }
-        else if (d < -180.0) {
-            h2 += 360.0;
-        }
-        break;
-    case HueMethod::Longer:
-        if (d > 0.0 && d < 180.0) {
-            h1 += 360.0;
-        }
-        else if (d > -180.0 && d <= 0.0) {
-            h2 += 360.0;
-        }
-        break;
-    case HueMethod::Increasing:
-        if (d < 0.0) {
-            h2 += 360.0;
-        }
-        break;
-    case HueMethod::Decreasing:
-        if (d > 0.0) {
-            h1 += 360.0;
-        }
-        break;
-    }
-}
-
-// 同じ空間の a と b を t (b の割合) で混ぜる。欠けた成分は相手の値を使い、両方欠けたら欠けたまま。乗算済みで混ぜる
-// (色相は掛けない)。
-CssColor Interpolate(const CssColor& a, const CssColor& b, double t, HueMethod method) noexcept
-{
-    std::array x{ a.c[0], a.c[1], a.c[2], a.alpha };
-    std::array y{ b.c[0], b.c[1], b.c[2], b.alpha };
-    CssColor out{ .space = a.space };
-    for (size_t i = 0; i < x.size(); ++i) {
-        const auto bit = static_cast<uint8_t>(1 << i);
-        if (a.missing & b.missing & bit) {
-            out.missing |= bit;
-        }
-        else if (a.missing & bit) {
-            x[i] = y[i];
-        }
-        else if (b.missing & bit) {
-            y[i] = x[i];
-        }
-    }
-    const int hue = HueIndex(a.space);
-    if (hue >= 0 && !(out.missing & (1 << hue))) {
-        FixHues(x[hue], y[hue], method);
-    }
-    const bool premultiply = !(out.missing & kMissingAlpha);
-    out.alpha = std::lerp(x[3], y[3], t);
-    for (int i = 0; i < 3; ++i) {
-        if (i == hue || !premultiply) {
-            out.c[i] = std::lerp(x[i], y[i], t);
-            continue;
-        }
-        const double v = std::lerp(x[i] * x[3], y[i] * y[3], t);
-        out.c[i] = out.alpha != 0.0 ? v / out.alpha : v;
-    }
-    if (hue >= 0) {
-        out.c[hue] = NormalizeHue(out.c[hue]);
-    }
-    return out;
-}
-
-// 関数の成分 1 つの読み方。
-struct ComponentRule {
-    double percent = 1.0; // 100% にあたる値。0 なら色相 (数か角度)
-    double min = -std::numeric_limits<double>::infinity();
-    double max = std::numeric_limits<double>::infinity();
-};
-
-struct ColorFunction {
-    std::string_view name;
-    ColorSpace space;
-    std::array<ComponentRule, 3> rules;
-    bool legacy = false; // カンマで区切る古い書き方も読む
-};
-
-// 百分率の基準と、読んだときに収める範囲は CSS Color 4 のもの。rgb() の成分は 0〜255 で、整数に丸めて持つ。
-constexpr ComponentRule kRgbRule{ 255.0, 0.0, 255.0 };
-constexpr ComponentRule kHueRule{ 0.0 };
-constexpr ComponentRule kPercentRule{ 100.0, 0.0, 100.0 }; // hsl の S・L と lab・lch の L
-constexpr ComponentRule kUnitRule{ 1.0, 0.0, 1.0 };        // oklab・oklch の L と不透明度
-constexpr ColorFunction kColorFunctions[]{
-    { "rgb", ColorSpace::Srgb, { kRgbRule, kRgbRule, kRgbRule }, true },
-    { "rgba", ColorSpace::Srgb, { kRgbRule, kRgbRule, kRgbRule }, true },
-    { "hsl", ColorSpace::Hsl, { kHueRule, kPercentRule, kPercentRule }, true },
-    { "hsla", ColorSpace::Hsl, { kHueRule, kPercentRule, kPercentRule }, true },
-    { "hwb", ColorSpace::Hwb, { kHueRule, { 100.0 }, { 100.0 } } },
-    { "lab", ColorSpace::Lab, { kPercentRule, { 125.0 }, { 125.0 } } },
-    { "lch", ColorSpace::Lch, { kPercentRule, { 150.0, 0.0 }, kHueRule } },
-    { "oklab", ColorSpace::Oklab, { kUnitRule, { 0.4 }, { 0.4 } } },
-    { "oklch", ColorSpace::Oklch, { kUnitRule, { 0.4, 0.0 }, kHueRule } },
-};
-
-// 成分 1 つ (数・百分率・角度・none)。none は 0 にして missing に bit を立てる。
-bool ParseComponent(std::string_view t, const ComponentRule& rule, uint8_t bit, double& v, uint8_t& missing) noexcept
+// 成分 1 つ (数・百分率・角度・none)。none は 0 とする。
+bool ParseComponent(std::string_view t, double percent, double& v) noexcept
 {
     if (ascii_util::iequal(t, "none")) {
         v = 0.0;
-        missing |= bit;
         return true;
     }
-    if (rule.percent == 0.0) {
+    if (percent == 0.0) {
         if (!TakeNumber(t, v)) {
             return false;
         }
@@ -1880,162 +1199,72 @@ bool ParseComponent(std::string_view t, const ComponentRule& rule, uint8_t bit, 
         }
         v *= unit->second;
     }
-    else if (!ParseNumberOrPercent(t, rule.percent, v)) {
+    else if (!ParseNumberOrPercent(t, percent, v)) {
         return false;
     }
-    v = std::clamp(v, rule.min, rule.max);
+    else {
+        v = std::clamp(v, 0.0, percent);
+    }
     return std::isfinite(v);
 }
 
-// 成分 3 つと、/ (古い書き方ではカンマ) の後ろの不透明度。out は空間だけを決めておく。
-bool ParseComponents(std::span<const std::string_view> t, const std::array<ComponentRule, 3>& rules, CssColor& out) noexcept
+// rgb()・rgba()・hsl()・hsla()。成分 3 つと、/ (カンマで区切る古い書き方ではカンマ) の後ろの不透明度。
+bool ParseColorFunction(std::string_view name, std::string_view args, Rgba& out)
 {
+    const bool rgb = ascii_util::iequal(name, "rgb") || ascii_util::iequal(name, "rgba");
+    if (!rgb && !ascii_util::iequal(name, "hsl") && !ascii_util::iequal(name, "hsla")) {
+        return false;
+    }
+    const auto t = FunctionTokens(args);
     if (!(t.size() == 3 || (t.size() == 4 && t[3] != "/") || (t.size() == 5 && t[3] == "/"))) {
         return false;
     }
-    for (size_t i = 0; i < rules.size(); ++i) {
-        if (!ParseComponent(t[i], rules[i], static_cast<uint8_t>(1 << i), out.c[i], out.missing)) {
+    const auto& percents = rgb ? kRgbPercents : kHslPercents;
+    std::array<double, 3> c{};
+    double alpha = 1.0;
+    for (size_t i = 0; i < c.size(); ++i) {
+        if (!ParseComponent(t[i], percents[i], c[i])) {
             return false;
         }
     }
-    return t.size() == 3 || ParseComponent(t.back(), kUnitRule, kMissingAlpha, out.alpha, out.missing);
-}
-
-// rgb()・hsl()・hwb()・lab()・lch()・oklab()・oklch()・color()。
-bool ParseColorFunction(std::string_view name, std::string_view args, CssColor& out)
-{
-    if (ascii_util::iequal(name, "color")) {
-        // color(<空間> c1 c2 c3 [/ a])。百分率は 100% が 1。カンマでは区切れない。
-        const auto tokens = FunctionTokens(args);
-        const auto space = tokens.empty() ? std::nullopt : FindColorSpace(tokens[0], ColorSpace::XyzD65);
-        if (!space || args.contains(',')) {
-            return false;
-        }
-        out = { .space = *space };
-        return ParseComponents(std::span{ tokens }.subspan(1), {}, out);
-    }
-    // カンマで区切れるのは rgb()・hsl() だけ (後から入った関数では誤り)。
-    const auto f = std::ranges::find_if(kColorFunctions, [name](const ColorFunction& f) { return IEquals(name, f.name); });
-    if (f == std::end(kColorFunctions) || (!f->legacy && args.contains(','))) {
+    if (t.size() > 3 && !ParseComponent(t.back(), kAlphaPercent, alpha)) {
         return false;
     }
-    const auto tokens = FunctionTokens(args);
-    out = { .space = f->space };
-    if (!ParseComponents(tokens, f->rules, out)) {
-        return false;
-    }
-    // rgb()
-    if (f->space == ColorSpace::Srgb) {
-        for (double& v : out.c) {
-            v = std::round(v) / 255.0;
-        }
-    }
-    return true;
-}
-
-// color-mix() と light-dark() の入れ子をたどる深さの上限 (シーケンス図の rect などは書いた色をそのまま SVG に書く)
-constexpr int kMaxColorNesting = 16;
-
-bool ParseCssColor(std::string_view v, const Rgba& current, bool dark, CssColor& out, int depth);
-
-// in <空間> [<回り方> hue]
-bool ParseInterpolationMethod(std::string_view s, ColorSpace& space, HueMethod& method)
-{
-    const auto t = FunctionTokens(s);
-    const auto found = t.size() >= 2 && ascii_util::iequal(t[0], "in") ? FindColorSpace(t[1], ColorSpace::Oklch) : std::nullopt;
-    if (!found) {
-        return false;
-    }
-    space = *found;
-    if (t.size() == 2) {
+    if (rgb) {
+        const auto byte = [](double v) { return static_cast<float>(std::round(v) / 255.0); };
+        out = { byte(c[0]), byte(c[1]), byte(c[2]), static_cast<float>(alpha) };
         return true;
     }
-    constexpr std::string_view kMethods[]{ "shorter", "longer", "increasing", "decreasing" };
-    const auto it = std::ranges::find_if(kMethods, [&](std::string_view m) { return IEquals(t[2], m); });
-    if (t.size() != 4 || HueIndex(space) < 0 || it == std::end(kMethods) || !ascii_util::iequal(t[3], "hue")) {
-        return false;
-    }
-    method = static_cast<HueMethod>(it - std::begin(kMethods));
-    return true;
-}
-
-// color-mix([<補間の空間>,] A [p%], B [q%])。空間を省くと oklab (CSS Color 5)。
-bool ParseColorMix(std::string_view args, const Rgba& current, bool dark, CssColor& out, int depth)
-{
-    std::string_view parts[3];
-    size_t n = 0;
-    ForEachTopLevel(args, ',', [&](std::string_view part) {
-        if (n < std::size(parts)) {
-            parts[n] = part;
-        }
-        return ++n <= std::size(parts);
-    });
-    ColorSpace space = ColorSpace::Oklab;
-    HueMethod method = HueMethod::Shorter;
-    if (n < 2 || n > std::size(parts) || (n == 3 && !ParseInterpolationMethod(parts[0], space, method))) {
-        return false;
-    }
-    const auto percentage = [](std::string_view t) -> std::optional<float> {
-        float v = 0.0f;
-        return t.ends_with('%') && ParseNumberOrPercent(t, 100.0f, v) ? std::optional{ v } : std::nullopt;
+    // CSS Color 4 の hslToRgb。
+    const double h = std::fmod(std::fmod(c[0], 360.0) + 360.0, 360.0);
+    const double s = c[1] / 100.0;
+    const double l = c[2] / 100.0;
+    const auto channel = [&](double n) {
+        const double k = std::fmod(n + h / 30.0, 12.0);
+        return static_cast<float>(l - s * std::min(l, 1.0 - l) * std::max(-1.0, std::min({ k - 3.0, 9.0 - k, 1.0 })));
     };
-    CssColor c[2];
-    std::optional<float> p[2];
-    for (size_t i = 0; i < 2; ++i) {
-        std::string_view part = Trim(parts[n - 2 + i]);
-        // 百分率は色の前でも後ろでもよい。
-        if (const size_t last_space = part.find_last_of(kSpaces); last_space != std::string_view::npos) {
-            const size_t first_space = part.find_first_of(kSpaces);
-            if (const auto after = percentage(part.substr(last_space + 1))) {
-                p[i] = after;
-                part = Trim(part.substr(0, last_space));
-            }
-            else if (const auto before = percentage(part.substr(0, first_space))) {
-                p[i] = before;
-                part = Trim(part.substr(first_space + 1));
-            }
-        }
-        if ((p[i] && (*p[i] < 0.0f || *p[i] > 100.0f)) || !ParseCssColor(part, current, dark, c[i], depth + 1)) {
-            return false;
-        }
-        c[i] = ToInterpolationSpace(c[i], space);
-    }
-    // 書かなかった割合は残りを回し、どちらも無ければ半々。
-    const float p0 = p[0].value_or(p[1] ? 100.0f - *p[1] : 50.0f);
-    const float p1 = p[1].value_or(100.0f - p0);
-    const float sum = p0 + p1;
-    if (!(sum > 0.0f)) {
-        return false;
-    }
-    out = Interpolate(c[0], c[1], p1 / sum, method);
-    // 足して 100% に満たない分は透かす。
-    out.alpha *= std::min(sum, 100.0f) / 100.0f;
+    out = { channel(0.0), channel(8.0), channel(4.0), static_cast<float>(alpha) };
     return true;
 }
 
-bool ParseCssColor(std::string_view v, const Rgba& current, bool dark, CssColor& out, int depth)
+// CSS の色を sRGB にする。current は currentcolor の色。mermaid のテーマが書く色は 16 進・色名・none・transparent・url() で、
+// KaTeX の \color も 16 進と色名しか通さない。図に書いた色はそのまま届くので、よく書かれる rgb()・hsl() も読む。lab() や
+// color-mix() など CSS Color 4・5 で入った書き方は読まず、読めない色と同じく宣言を捨てる。
+bool ParseColor(std::string_view v, const Rgba& current, Rgba& out)
 {
-    if (depth > kMaxColorNesting) {
-        return false;
-    }
     v = Trim(v);
     if (v.empty()) {
         return false;
     }
     if (v[0] == '#') {
-        Rgba rgba;
-        if (!ParseHexColor(v.substr(1), rgba)) {
-            return false;
-        }
-        out = FromRgba(rgba);
-        return true;
+        return ParseHexColor(v.substr(1), out);
     }
     if (ascii_util::iequal(v, "currentcolor")) {
-        out = FromRgba(current);
+        out = current;
         return true;
     }
     if (ascii_util::iequal(v, "transparent")) {
-        out = { .alpha = 0.0 };
+        out = { 0.0f, 0.0f, 0.0f, 0.0f };
         return true;
     }
     const auto paren = v.find('(');
@@ -2050,43 +1279,13 @@ bool ParseCssColor(std::string_view v, const Rgba& current, bool dark, CssColor&
         if (it == std::end(kNamedColors) || it->name != lower) {
             return false;
         }
-        out = FromRgba(FromRgb(it->rgb));
+        out = FromRgb(it->rgb);
         return true;
     }
     if (v.back() != ')') {
         return false;
     }
-    const auto name = Trim(v.substr(0, paren));
-    const auto args = v.substr(paren + 1, v.size() - paren - 2);
-    if (ascii_util::iequal(name, "color-mix")) {
-        return ParseColorMix(args, current, dark, out, depth);
-    }
-    if (ascii_util::iequal(name, "light-dark")) {
-        // light-dark(<明るいときの色>, <暗いときの色>) (CSS Color 5)。図のテーマで選ぶ。
-        const size_t comma = FindTopLevel(args, ',');
-        CssColor colors[2];
-        if (comma == std::string_view::npos || !ParseCssColor(args.substr(0, comma), current, dark, colors[0], depth + 1) ||
-            !ParseCssColor(args.substr(comma + 1), current, dark, colors[1], depth + 1)) {
-            return false;
-        }
-        out = colors[dark ? 1 : 0];
-        return true;
-    }
-    return ParseColorFunction(name, args, out);
-}
-
-// CSS の色を sRGB にする。current は currentcolor の色、dark は light-dark() で暗いときの色を選ぶか。
-bool ParseColor(std::string_view v, const Rgba& current, bool dark, Rgba& out)
-{
-    CssColor color;
-    if (!ParseCssColor(v, current, dark, color, 0)) {
-        return false;
-    }
-    // sRGB の外は成分ごとに切る。仕様は色域の写像を定めているが、ブラウザはどれも成分ごとに切っている。NaN は 0 にする。
-    const Vec3 rgb = Convert(color.space, ColorSpace::Srgb, color.c);
-    const auto clip = [](double x) { return static_cast<float>(x > 0.0 ? std::min(x, 1.0) : 0.0); };
-    out = { clip(rgb[0]), clip(rgb[1]), clip(rgb[2]), clip(color.alpha) };
-    return true;
+    return ParseColorFunction(Trim(v.substr(0, paren)), v.substr(paren + 1, v.size() - paren - 2), out);
 }
 
 uint32_t ColorByte(float v) noexcept
@@ -2200,11 +1399,10 @@ struct Paint {
     };
     Kind kind = Kind::None;
     Rgba color{};
-    std::string_view url;      // Url のときの id
-    bool has_fallback = false; // Url の後ろの色。無ければ none
+    std::string_view url; // Url のときの id
 };
 
-bool ParsePaint(std::string_view v, const Rgba& current, bool dark, Paint& out)
+bool ParsePaint(std::string_view v, Paint& out)
 {
     v = Trim(v);
     if (ascii_util::iequal(v, "none")) {
@@ -2215,28 +1413,18 @@ bool ParsePaint(std::string_view v, const Rgba& current, bool dark, Paint& out)
         out = { .kind = Paint::Kind::CurrentColor };
         return true;
     }
+    // mermaid が書く url() はグラデーションを指す url(#id) だけ (許可リストも、後ろに代わりの色を書いた値を通さない)。
     if (ascii_util::istarts_with(v, "url(")) {
-        const auto close = v.find(')');
-        if (close == std::string_view::npos) {
-            return false;
-        }
-        const auto ref = Unquote(Trim(v.substr(4, close - 4)));
+        const auto ref = v.ends_with(')') ? Unquote(Trim(v.substr(4, v.size() - 5))) : std::string_view{};
         if (ref.empty() || ref[0] != '#') {
             return false;
         }
-        Paint paint{ .kind = Paint::Kind::Url, .url = ref.substr(1) };
-        const auto fallback = Trim(v.substr(close + 1));
-        if (!fallback.empty() && !ascii_util::iequal(fallback, "none")) {
-            if (!ParseColor(fallback, current, dark, paint.color)) {
-                return false;
-            }
-            paint.has_fallback = true;
-        }
-        out = paint;
+        out = { .kind = Paint::Kind::Url, .url = ref.substr(1) };
         return true;
     }
+    // currentcolor は上で読んだので、ParseColor の current は使われない。
     Rgba c;
-    if (!ParseColor(v, current, dark, c)) {
+    if (!ParseColor(v, {}, c)) {
         return false;
     }
     out = { .kind = Paint::Kind::Color, .color = c };
@@ -2465,8 +1653,8 @@ bool ViewportTransform(const XmlNode& el, double x, double y, double width, doub
 
 class SvgResolver {
 public:
-    SvgResolver(const XmlDoc& doc, DiagramTextMeasurer& measurer, std::span<const DiagramMathLabel> maths, bool dark)
-        : nodes_(doc.nodes), measurer_(measurer), maths_(maths), dark_(dark)
+    SvgResolver(const XmlDoc& doc, DiagramTextMeasurer& measurer, std::span<const DiagramMathLabel> maths)
+        : nodes_(doc.nodes), measurer_(measurer), maths_(maths)
     {
     }
 
@@ -2523,7 +1711,6 @@ private:
     const std::vector<XmlNode>& nodes_;
     DiagramTextMeasurer& measurer_;
     std::span<const DiagramMathLabel> maths_;
-    const bool dark_; // 図のテーマ。light-dark() で暗いときの色を選ぶ
     std::deque<std::string> strings_;
     std::deque<std::wstring> wide_strings_;
     std::vector<std::pair<Prop, std::string_view>> declared_;                   // Compute の宣言の並び。要素ごとに確保しないよう使い回す
@@ -2601,7 +1788,7 @@ bool SvgResolver::Apply(Style& s, const Style& parent, Prop prop, std::string_vi
     };
     switch (prop) {
     case Prop::Color:
-        return ParseColor(value, parent.color, dark_, s.color);
+        return ParseColor(value, parent.color, s.color);
     case Prop::FontSize:
         // 計算値で丸めるので、文字の幅も描く大きさで測り、子の em も丸めた値から求める。
         if (const auto f = ParseFontSize(value, parent.font_size)) {
@@ -2610,13 +1797,8 @@ bool SvgResolver::Apply(Style& s, const Style& parent, Prop prop, std::string_vi
         }
         return false;
     case Prop::Fill:
-    case Prop::Stroke: {
-        Paint& paint = prop == Prop::Fill ? s.fill : s.stroke;
-        if (!ParsePaint(value, s.color, dark_, paint)) {
-            return false;
-        }
-        return true;
-    }
+    case Prop::Stroke:
+        return ParsePaint(value, prop == Prop::Fill ? s.fill : s.stroke);
     case Prop::FillOpacity:
         return ParseOpacityValue(value, s.fill_opacity);
     case Prop::StrokeOpacity:
@@ -2626,7 +1808,7 @@ bool SvgResolver::Apply(Style& s, const Style& parent, Prop prop, std::string_vi
     case Prop::StopOpacity:
         return ParseOpacityValue(value, s.own.stop_opacity);
     case Prop::StopColor:
-        return ParseColor(value, s.color, dark_, s.own.stop_color);
+        return ParseColor(value, s.color, s.own.stop_color);
     case Prop::StrokeWidth:
         return length(s.stroke_width, 0.0f);
     case Prop::StrokeDashoffset:
@@ -2773,7 +1955,6 @@ Style SvgResolver::Compute(const Style& parent, const XmlNode& el)
 // 塗りの属性。D2D の SVG はグラデーションで塗るときの fill-opacity / stroke-opacity を無視するので、止まりの不透明度に掛ける。
 void SvgResolver::AppendPaint(std::string& out, std::string_view name, const Paint& paint, const Style& s, float paint_opacity)
 {
-    std::optional<Rgba> color = SolidColor(paint, s);
     if (paint.kind == Paint::Kind::Url) {
         if (const auto gradient = GradientRef(paint.url, paint_opacity); !gradient.empty()) {
             AppendAttrWith(out, name, [&] {
@@ -2783,10 +1964,8 @@ void SvgResolver::AppendPaint(std::string& out, std::string_view name, const Pai
             });
             return;
         }
-        if (paint.has_fallback) {
-            color = paint.color;
-        }
     }
+    const std::optional<Rgba> color = SolidColor(paint, s);
     if (!color) {
         AppendAttr(out, name, "none"sv);
         return;
@@ -2810,16 +1989,15 @@ std::string_view SvgResolver::GradientRef(std::string_view id, float alpha)
     }
     const auto found = ids_.find(id);
     const XmlNode* g = found == ids_.end() ? nullptr : &nodes_[found->second];
-    if (!g || (g->name != "linearGradient" && g->name != "radialGradient")) {
+    // mermaid の許可リストが通す勾配は linearGradient だけで、属性は id のほかに gradientUnits と x1・y1・x2・y2 だけ。
+    if (!g || g->name != "linearGradient") {
         gradients_.emplace_back(std::move(key), std::string{});
         return {};
     }
     std::string name = "g" + std::to_string(gradients_.size());
-    defs_ += '<';
-    defs_ += g->name;
+    defs_ += "<linearGradient";
     AppendAttr(defs_, "id", name);
-    for (const std::string_view attr : { "gradientUnits"sv, "gradientTransform"sv, "spreadMethod"sv, "x1"sv, "y1"sv, "x2"sv, "y2"sv, "cx"sv,
-                                         "cy"sv, "r"sv, "fx"sv, "fy"sv }) {
+    for (const std::string_view attr : { "gradientUnits"sv, "x1"sv, "y1"sv, "x2"sv, "y2"sv }) {
         if (const auto value = g->Attr(attr)) {
             AppendAttr(defs_, attr, *value);
         }
@@ -2837,9 +2015,7 @@ std::string_view SvgResolver::GradientRef(std::string_view id, float alpha)
         AppendAttr(defs_, "stop-opacity", ss.own.stop_color.a * ss.own.stop_opacity * alpha);
         defs_ += "/>";
     }
-    defs_ += "</";
-    defs_ += g->name;
-    defs_ += '>';
+    defs_ += "</linearGradient>";
     gradients_.emplace_back(std::move(key), std::move(name));
     return gradients_.back().second;
 }
@@ -3025,7 +2201,8 @@ bool SvgResolver::CollectText(uint32_t index, const Style& s, float opacity, uin
         if (node.name == "title" || node.name == "desc") {
             continue;
         }
-        if (node.name != "tspan") {
+        // mermaid はリンクのある flowchart のラベルを <a> で囲む。tspan と同じく装飾 (下線など) を読み、リンクにはしない。
+        if (node.name != "tspan" && node.name != "a") {
             return false;
         }
         const Style ts = Compute(s, node);
@@ -3278,7 +2455,6 @@ std::optional<mermaid_util::DiagramDrawing> SvgResolver::Run()
     return mermaid_util::DiagramDrawing{
         .width = std::ceil(w),
         .height = std::ceil(h),
-        .background = dark_ ? kDiagramDarkBackground : kDiagramLightBackground,
         .defs = std::move(defs_),
         .layers = std::move(layers_),
         .chars = std::move(chars_),
@@ -3981,8 +3157,7 @@ KStyle KatexLayout::Compute(uint32_t i, const KInherit& parent)
                                                                                            : KPosition::Static;
         }
         else if (name == "color" || name == "background-color" || name == "border-color") {
-            // 数式の配置はテーマによらないので、light-dark() は明るいときの色を選ぶ。
-            if (Rgba rgba; ParseColor(value, Rgba{}, false, rgba)) {
+            if (Rgba rgba; ParseColor(value, Rgba{}, rgba)) {
                 const uint32_t packed = ToRgb(rgba) << 8 | ColorByte(rgba.a);
                 (name == "color" ? inh.color : name == "background-color" ? own.background
                                                                           : own.border_color) = packed;
@@ -5102,8 +4277,9 @@ std::optional<mermaid_util::DiagramDrawing> DrawingFromMermaidSvg(
     if (!ParseXml(svg, doc)) {
         return std::nullopt;
     }
-    auto drawing = SvgResolver(doc, measurer, maths, dark).Run();
+    auto drawing = SvgResolver(doc, measurer, maths).Run();
     if (drawing) {
+        drawing->background = dark ? kDiagramDarkBackground : kDiagramLightBackground;
         // 画面外の図もこのまま覚えるので、書き足しで伸ばした余りを持たない。
         mermaid_util::ShrinkToFit(*drawing);
     }

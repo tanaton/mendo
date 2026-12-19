@@ -1,7 +1,7 @@
 #pragma once
-#include <deque>
 #include <string>
 #include <variant>
+#include <vector>
 
 // ファイルが編集されて絶対 y 座標が変わっても、同じノードの相対位置に戻れる。
 struct NavEntry {
@@ -10,10 +10,9 @@ struct NavEntry {
     double offset = 0.0; // ScrollTarget::offset と同じ (巨大な表の中では大きくなる)
 };
 
+// 件数に上限は設けない (ユーザーの移動のたびに 1 件積むだけなので、上限が要るほど溜まらない)。
 class NavHistory {
 public:
-    static constexpr size_t MAX_HISTORY = 1024;
-
     // 表示中の文書の中の移動。別の文書を読み込んでいる間は、読み込みより前の移動として積む
     // (取り消しても残り、読み込みが終われば表示していた文書の位置がその後に入る)。
     void Push(NavEntry current);
@@ -48,13 +47,11 @@ public:
 private:
     // direction は戻るなら -1、進むなら 1。
     bool Move(int direction, NavEntry current, NavEntry& out);
-    // 上限を超えたら最古のエントリを捨てる。
-    void PushCapped(std::deque<NavEntry>& stack, NavEntry e);
     int PendingSteps() const noexcept;
 
     // 確定した履歴。
-    std::deque<NavEntry> back_stack_;
-    std::deque<NavEntry> forward_stack_;
+    std::vector<NavEntry> back_stack_;
+    std::vector<NavEntry> forward_stack_;
 
     struct Settled {};
     // 別のファイルを開いている (PushPending)。left は表示中の文書の、開くと決めた時点の位置。

@@ -8,7 +8,6 @@
 #include <format>
 #include <iterator>
 #include <optional>
-#include <span>
 #include <string>
 #include <string_view>
 #include <utility>
@@ -18,18 +17,6 @@
 class DWriteMeasurerTest : public DWriteTestBase {};
 
 namespace {
-
-// 文書の表のノードを集めて、仮に組んだノードを組み直させる (アプリは Document::GetTableNodeIndices を渡す)。
-bool InvalidatePending(std::span<const Node> nodes, LayoutCache& cache, bool tables)
-{
-    std::vector<size_t> table_indices;
-    for (size_t i = 0; i < nodes.size(); ++i) {
-        if (nodes[i].type == NodeType::Table) {
-            table_indices.push_back(i);
-        }
-    }
-    return cache.InvalidatePendingInlineLayouts(table_indices, tables);
-}
 
 // [start, start+length) の文字を覆う矩形の幅の合計。
 float InlineRangeWidth(IDWriteTextLayout* layout, UINT32 start, UINT32 length)
@@ -111,8 +98,7 @@ TEST_F(DWriteMeasurerTest, FittingLeftAlignedCellKeepsNaturalWidthLayout)
     EXPECT_FLOAT_EQ(LayoutHeight(left), wide_height);
 }
 
-// リロードで引き継いだ layout は、旧キャッシュで持ちうる範囲 (前回の keep・その後の計測) だけを新しいキャッシュに記録する。
-// 記録した範囲は新しいキャッシュの最初の evict で keep の外なら捨て、記録しなかった範囲はなめない。
+// リロードで引き継いだ layout も、新しいキャッシュの最初の evict で keep の外なら捨てる。
 TEST_F(DWriteMeasurerTest, CarriedLayoutsAreEvictedOnFirstEvict)
 {
     std::string md;
@@ -165,8 +151,8 @@ TEST_F(DWriteInlineMathTest, WaitsForMetricsThenReplacesRangeWithObject)
     EXPECT_EQ(requests[0], InlineMathKey("x^2", theme_.font_size_body));
 
     table_.Resolve(requests[0], { 123.0f, 30.0f, 20.0f });
-    EXPECT_TRUE(InvalidatePending(nodes, cache, true));
-    EXPECT_FALSE(InvalidatePending(nodes, cache, true)) << "印は 1 回で外す";
+    EXPECT_TRUE(cache.InvalidatePendingInlineLayouts(true));
+    EXPECT_FALSE(cache.InvalidatePendingInlineLayouts(true)) << "印は 1 回で外す";
     ComputeLayout(engine_, nodes, cache, 800.0f);
     EXPECT_FALSE(cache[0].pending_inline);
     EXPECT_TRUE(table_.TakeRequests().empty());
@@ -186,7 +172,7 @@ TEST_F(DWriteInlineMathTest, ZoomScalesMathWithoutNewKey)
     EXPECT_TRUE(HasInlineMathKey(nodes[0], theme_, requests));
 
     table_.Resolve(requests[0], { 100.0f, 30.0f, 20.0f });
-    EXPECT_TRUE(InvalidatePending(nodes, cache, true));
+    EXPECT_TRUE(cache.InvalidatePendingInlineLayouts(true));
     ComputeLayout(engine_, nodes, cache, 800.0f);
     EXPECT_FALSE(cache[0].pending_inline);
     EXPECT_FLOAT_EQ(InlineRangeWidth(cache[0].text_layout(), 2, 5), 150.0f);
@@ -206,14 +192,14 @@ TEST_F(DWriteInlineMathTest, InvalidatesOnlyParagraphsWaitingForArrivedKeys)
     const std::vector<uint64_t> arrived{ x };
     const auto affected = [&](size_t i) { return HasInlineMathKey(nodes[i], theme_, arrived); };
 
-    EXPECT_TRUE(cache.InvalidatePendingInlineLayouts({}, true, affected));
+    EXPECT_TRUE(cache.InvalidatePendingInlineLayouts(true, affected));
     EXPECT_TRUE(cache[0].layout_dirty);
     EXPECT_FALSE(cache[1].layout_dirty) << "届いていない数式を待つ段落は組み直さない";
     EXPECT_TRUE(cache[1].pending_inline);
 
     table_.Resolve(y, { 40.0f, 18.0f, 13.0f });
     const std::vector<uint64_t> next{ y };
-    EXPECT_TRUE(cache.InvalidatePendingInlineLayouts({}, true, [&](size_t i) { return HasInlineMathKey(nodes[i], theme_, next); }));
+    EXPECT_TRUE(cache.InvalidatePendingInlineLayouts(true, [&](size_t i) { return HasInlineMathKey(nodes[i], theme_, next); }));
     EXPECT_TRUE(cache[1].layout_dirty);
 }
 
@@ -222,11 +208,10 @@ TEST_F(DWriteInlineMathTest, EvictingLayoutClearsPendingMath)
 {
     auto [nodes, cache] = ParseAndLayout("a $x^2$ b");
     ASSERT_TRUE(cache[0].pending_inline);
-    cache.NoteMaterialized(0, 1);
     cache.EvictTextLayouts(1, 1);
     EXPECT_EQ(cache[0].text_layout(), nullptr);
     EXPECT_FALSE(cache[0].pending_inline);
-    EXPECT_FALSE(InvalidatePending(nodes, cache, true));
+    EXPECT_FALSE(cache.InvalidatePendingInlineLayouts(true));
 }
 
 // 数式の途中や頭だけを指す範囲 (数式の中の検索ヒット) も、数式全体を含む範囲に広げてから箱を引く。
@@ -237,7 +222,7 @@ TEST_F(DWriteInlineMathTest, ExpandToClustersCoversWholeFormula)
     auto requests = table_.TakeRequests();
     ASSERT_EQ(requests.size(), 1u);
     table_.Resolve(requests[0], { 60.0f, 24.0f, 18.0f });
-    InvalidatePending(nodes, cache, true);
+    cache.InvalidatePendingInlineLayouts(true);
     ComputeLayout(engine_, nodes, cache, 800.0f);
     auto* layout = cache[0].text_layout();
     ASSERT_NE(layout, nullptr);
@@ -296,7 +281,7 @@ TEST_F(DWriteInlineMathTest, WideBlockMathShrinksToWidth)
     auto requests = table_.TakeRequests();
     ASSERT_EQ(requests.size(), 1u);
     table_.Resolve(requests[0], { 2000.0f, 40.0f, 30.0f });
-    InvalidatePending(nodes, cache, true);
+    cache.InvalidatePendingInlineLayouts(true);
     for (const float viewport : { 800.0f, 600.0f }) {
         SCOPED_TRACE(viewport);
         ComputeLayout(engine_, nodes, cache, viewport);
@@ -317,7 +302,7 @@ TEST_F(DWriteInlineMathTest, BlockMathHasNoExtraLeading)
     auto requests = table_.TakeRequests();
     ASSERT_EQ(requests.size(), 1u);
     table_.Resolve(requests[0], { 100.0f, 300.0f, 200.0f });
-    InvalidatePending(nodes, cache, true);
+    cache.InvalidatePendingInlineLayouts(true);
     ComputeLayout(engine_, nodes, cache, 800.0f);
     EXPECT_NEAR(LayoutHeight(cache[0].text_layout()), 300.0f, 0.5f);
     EXPECT_GT(LayoutHeight(cache[1].text_layout()), 330.0f);
@@ -376,9 +361,9 @@ TEST_F(DWriteInlineMathTest, RequestsPerFontSizeAndMarksTableCells)
     ASSERT_NE(tl, nullptr);
     EXPECT_TRUE(cache[2].pending_inline);
     // 表を待たせても、段落は組み直す。
-    EXPECT_TRUE(InvalidatePending(nodes, cache, false));
+    EXPECT_TRUE(cache.InvalidatePendingInlineLayouts(false));
     EXPECT_EQ(cache[2].table_layout(), tl);
-    EXPECT_TRUE(InvalidatePending(nodes, cache, true));
+    EXPECT_TRUE(cache.InvalidatePendingInlineLayouts(true));
     EXPECT_EQ(cache[2].table_layout(), nullptr);
     EXPECT_TRUE(cache[2].layout_dirty);
 }
@@ -392,7 +377,7 @@ TEST_F(DWriteInlineMathTest, EvictedTableOutsideLiveRangeStillRelaysOut)
     cache.EvictTextLayouts(0, 1);
     ASSERT_NE(cache[1].table_layout(), nullptr);
     ASSERT_TRUE(cache[1].pending_inline);
-    EXPECT_TRUE(InvalidatePending(nodes, cache, true));
+    EXPECT_TRUE(cache.InvalidatePendingInlineLayouts(true));
     EXPECT_EQ(cache[1].table_layout(), nullptr);
     EXPECT_TRUE(cache[1].layout_dirty);
 }
@@ -642,7 +627,7 @@ TEST_F(DWriteInlineImageTest, WaitsForSizeThenPlacesImage)
     EXPECT_FLOAT_EQ(InlineRangeWidth(cache[0].text_layout(), 2, 1), 0.0f);
 
     SetReady("p.png", 120.0f, 80.0f);
-    EXPECT_TRUE(InvalidatePending(nodes, cache, true));
+    EXPECT_TRUE(cache.InvalidatePendingInlineLayouts(true));
     ComputeLayout(engine_, nodes, cache, 800.0f);
     EXPECT_FALSE(cache[0].pending_inline);
     EXPECT_FLOAT_EQ(InlineRangeWidth(cache[0].text_layout(), 2, 1), 120.0f);
@@ -721,7 +706,7 @@ TEST_F(DWriteInlineImageTest, ImageInTableCellWidensColumn)
     EXPECT_TRUE(cache[0].pending_inline);
 
     SetReady("i.png", 300.0f, 40.0f);
-    EXPECT_TRUE(InvalidatePending(nodes, cache, true));
+    EXPECT_TRUE(cache.InvalidatePendingInlineLayouts(true));
     ComputeLayout(engine_, nodes, cache, 800.0f);
     const auto* tl = cache[0].table_layout();
     ASSERT_NE(tl, nullptr);

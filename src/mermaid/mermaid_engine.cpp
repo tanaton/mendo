@@ -20,24 +20,11 @@ namespace {
 // QuickJS に使わせる C スタックの上限。KaTeX は入れ子が深いほど C スタックを使い、512KB (スタックが 1MB だった頃の半分) では
 // 分数 3 段・行列 2 段までしか描けなかった。4MB で分数 38 段・行列 28 段。mermaid は入れ子を 100 段で止め (maxDepth)、
 // 上限いっぱいの subgraph と mindmap も 4MB に収まる。
-// スレッドのスタックは 8MB にしてある (CMakeLists.txt の /STACK)。使ったスタックはスレッドが終わるまでコミットされたまま
-// なので、上限まで使う式を描いたワーカーは 1 本あたり 4MB 残る。
+// JS を動かすスレッド (アプリのワーカー、テストとベンチの主スレッドと std::thread) はどれも exe の既定のスタックで、8MB に
+// してある (CMakeLists.txt の /STACK)。残りは JS の中から呼ぶ測定器の DirectWrite と、JS を出た後の配置 (LayoutKatexHtml の
+// 再帰。JS が使う量よりずっと少ない) に使う。使ったスタックはスレッドが終わるまでコミットされたままなので、上限まで使う式を
+// 描いたワーカーは 1 本あたり 4MB 残る。
 constexpr size_t kJsStackBytes = 4 * 1024 * 1024;
-// JS の中から呼ぶ測定器の DirectWrite に残す分。JS を出た後の配置 (LayoutKatexHtml の再帰) は JS が使う量より
-// ずっと少ないので、JS の上限が配置の深さも抑える。
-constexpr size_t kNativeStackBytes = 512 * 1024;
-
-// このスレッドで JS に使わせるスタック。スタックの小さいスレッド (/STACK を付けずに組んだ exe など) でも本物の
-// スタックオーバーフローにせず、描けない式・図として返させる。
-size_t JsStackBudget() noexcept
-{
-    ULONG_PTR low = 0;
-    ULONG_PTR high = 0;
-    GetCurrentThreadStackLimits(&low, &high);
-    const size_t free_bytes = reinterpret_cast<ULONG_PTR>(&high) - low;
-    // 0 は QuickJS では上限なしになるので渡さない。
-    return std::clamp<size_t>(free_bytes > kNativeStackBytes ? free_bytes - kNativeStackBytes : 0, 1, kJsStackBytes);
-}
 
 // 壊れたコードで止まらずに確保し続けても、プロセスを道連れにしない。
 constexpr size_t kJsMemoryBytes = 256 * 1024 * 1024;
@@ -474,7 +461,6 @@ std::unique_ptr<MermaidContext> MermaidEngine::Acquire()
             // 前に別のスレッドで使ったランタイムでも、このスレッドのスタックで上限を測らせる。
             if (context->rt) {
                 JS_UpdateStackTop(context->rt);
-                JS_SetMaxStackSize(context->rt, JsStackBudget());
             }
             return context;
         }
@@ -499,7 +485,7 @@ bool MermaidEngine::EnsureRuntime(MermaidContext& context)
         if (!context.rt) {
             return false;
         }
-        JS_SetMaxStackSize(context.rt, JsStackBudget());
+        JS_SetMaxStackSize(context.rt, kJsStackBytes);
         JS_SetMemoryLimit(context.rt, kJsMemoryBytes);
         JS_SetInterruptHandler(context.rt, CheckCancel, &context);
     }

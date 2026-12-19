@@ -405,30 +405,19 @@ TEST_F(MermaidRendererTest, RecordsFromCachedDrawing)
     EXPECT_EQ(entry.width, drawn.width);
 }
 
-// 覚えた描画命令を記録できなければ、その項目を捨てて描き直す。
-TEST_F(MermaidRendererTest, RerendersWhenCachedDrawingCannotBeRecorded)
+// 覚えた描画命令を記録できなければ、描き直さずにエラーで確定する (組み直しの要求を止める)。
+TEST_F(MermaidRendererTest, UnrecordableCachedDrawingSettlesAsError)
 {
     const DiagramDoc beta(kBeta);
     StoreUnrecordableAs(beta.RequestHash());
 
     DiagramEntry entry;
-    ASSERT_TRUE(RenderUntilSettled(beta, entry));
-    EXPECT_TRUE(entry.HasImage());
-    EXPECT_TRUE(SvgOf(entry).contains("Beta"));
-}
-
-// 覚えた描画命令を記録できず、描き直してもエラーなら、エラーで確定する (組み直しと描き直しの要求を止める)。
-TEST_F(MermaidRendererTest, UnrecordableCachedDrawingSettlesWhenRerenderFails)
-{
-    const DiagramDoc broken(kBroken);
-    StoreUnrecordableAs(broken.RequestHash());
-
-    DiagramEntry entry;
-    ASSERT_TRUE(RenderUntilSettled(broken, entry)) << "要求が止まらない";
+    ASSERT_TRUE(RenderUntilSettled(beta, entry)) << "要求が止まらない";
     EXPECT_EQ(entry.error.kind, DiagramError::Kind::Render);
-    const auto* item = CachedItem(broken.RequestHash());
+    const auto* item = CachedItem(beta.RequestHash());
     ASSERT_NE(item, nullptr);
     EXPECT_EQ(item->drawing, nullptr);
+    EXPECT_EQ(engine_, nullptr) << "JS で描き直さない";
 }
 
 // 取り消すと、投入済みの表示用の図は描かずに返り、待ちの表示用の図は捨てる。どちらも要求中の印を外して頼み直させる。
@@ -522,9 +511,8 @@ TEST_F(MermaidRendererTest, DropQueuedInterruptsRenderingDiagram)
     EXPECT_EQ(renderer_.ResultCache().EntryCount(), 1u) << "描きかけもエラーも置かない";
 }
 
-// 見えている図から順に頼み直す回 (BeginRequestPass) では、待ちの表示用の要求をその回に頼まれた順へ並べ直す。新しい要求も
-// その回の分の後ろに入り、前の回に頼んだだけの図はその後ろで待つ。数式の要求は図より先に描く。
-TEST_F(MermaidRendererTest, WaitingRequestsFollowRequestPassAndMathGoesFirst)
+// 表示用の要求は届いた順に待ち、待っている図を頼み直しても並べ直さない。数式の要求は図より先に描く。
+TEST_F(MermaidRendererTest, WaitingRequestsKeepArrivalOrderAndMathGoesFirst)
 {
     const DiagramDoc alpha(kAlpha);
     const DiagramDoc beta(kBeta);
@@ -545,15 +533,14 @@ TEST_F(MermaidRendererTest, WaitingRequestsFollowRequestPassAndMathGoesFirst)
     EXPECT_FALSE(Request(wide, ew));
     ASSERT_EQ(renderer_.WaitingRequests(), (std::vector{ beta.RequestHash(), gamma.RequestHash(), wide.RequestHash() }));
 
-    renderer_.BeginRequestPass();
     EXPECT_FALSE(Request(wide, ew));
     EXPECT_FALSE(Request(gamma, eg));
     EXPECT_FALSE(Request(broken, ex));
-    EXPECT_EQ(renderer_.WaitingRequests(), (std::vector{ wide.RequestHash(), gamma.RequestHash(), broken.RequestHash(), beta.RequestHash() }));
+    EXPECT_EQ(renderer_.WaitingRequests(), (std::vector{ beta.RequestHash(), gamma.RequestHash(), wide.RequestHash(), broken.RequestHash() }));
 
     renderer_.RequestMathBatch({ { .key = 1, .tex = "x", .font_size = 16.0f } }, [](InlineMathBatchResult) {});
     EXPECT_EQ(renderer_.WaitingRequests(),
-              (std::vector<uint64_t>{ 0, wide.RequestHash(), gamma.RequestHash(), broken.RequestHash(), beta.RequestHash() }));
+              (std::vector<uint64_t>{ 0, beta.RequestHash(), gamma.RequestHash(), wide.RequestHash(), broken.RequestHash() }));
 }
 
 // インライン数式は要求と同じ順で返し、描けない数式は描画命令も寸法も空。

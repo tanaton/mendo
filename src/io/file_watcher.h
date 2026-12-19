@@ -13,10 +13,11 @@
 
 class TaskScheduler;
 
-// ReadDirectoryChangesW の通知列に監視対象 (name、または空でなければ 8.3 短縮名 short_name。大小無視) の
-// 更新 (削除・改名元以外) が含まれるか。空の buf はカーネルが内容を捨てたバッファ溢れなので取りこぼし回避で true。
+// ReadDirectoryChangesW の通知列に監視対象 name (大小無視) の更新 (削除・改名元以外) が含まれるか。通知が 8.3 短縮名で
+// 来る場合 (未規定。短縮名で開いて保存するアプリだけ) には備えない。
+// 空の buf はカーネルが内容を捨てたバッファ溢れなので取りこぼし回避で true。
 // 切り詰め・破損したエントリに当たったらそこで打ち切り、buf の外は読まない。
-[[nodiscard]] bool NotifyBufferHasTargetChange(std::span<const std::byte> buf, std::wstring_view name, std::wstring_view short_name) noexcept;
+[[nodiscard]] bool NotifyBufferHasTargetChange(std::span<const std::byte> buf, std::wstring_view name) noexcept;
 
 // 親フォルダと、その上で発行した ReadDirectoryChangesW の読み取り。カーネルが overlapped と buf に書くので動かさず、
 // ヒープに置いて持ち回る。読み取りを発行したまま壊すと、取り消して書き終わるのを待つ。
@@ -48,12 +49,9 @@ struct DirectoryChangeRead {
 
 // 監視の対象。ReadDirectoryChangesW は最初に呼んだ後の変更を貯めるので、読み込みの worker がファイルを読む前に作り
 // (OpenWatchTarget)、UI スレッドの StartWatching に渡す。読んでから監視を始めるまでの保存も、ほかの変更と同じく通知で届く。
-// 短縮名の問い合わせと親フォルダを開くことは、ネットワーク上のファイルではパスの要素ごとに往復が入るので、
-// これも worker で済ませる。
+// 親フォルダを開くことは、ネットワーク上のファイルではパスの要素ごとに往復が入るので、これも worker で済ませる。
 struct FileWatchTarget {
     std::wstring filename;
-    // 通知は 8.3 短縮名で来ることがある (未規定)。長い名前と一致しない場合のみ持つ。
-    std::wstring short_filename;
     // 親フォルダを開けないか読み取りを発行できなければ null で、監視しない。
     std::unique_ptr<DirectoryChangeRead> read;
 };
@@ -93,9 +91,9 @@ private:
 // 更新時刻を定期的に見る形は、画像の枚数ぶんの問い合わせがネットワーク上で往復になるので採らなかった。文書のフォルダは
 // FileWatcher も監視しているが、読み取りは共用しない (対象の差し替えの時期が違う。増えるのはハンドルとバッファ 64KB)。
 //
-// フォルダを開く・短縮名を長い名前に直す・読み取りを取り消して閉じる、はどれも worker で行い、UI スレッドではファイルに
-// 触れない (文書の監視と同じ。切断されたネットワークドライブの画像を参照する文書で、フォルダごとに数秒〜数十秒
-// ウィンドウが固まる)。メンバ関数はどれも UI スレッドから呼ぶ (worker が触るのは受け箱だけ)。
+// フォルダを開く・読み取りを取り消して閉じる、はどれも worker で行い、UI スレッドではファイルに触れない (文書の監視と
+// 同じ。切断されたネットワークドライブの画像を参照する文書で、フォルダごとに数秒〜数十秒ウィンドウが固まる)。
+// メンバ関数はどれも UI スレッドから呼ぶ (worker が触るのは受け箱だけ)。
 class ImageFolderWatcher {
 public:
     // 監視するフォルダの数の上限。待つハンドルはメッセージループの MsgWaitForMultipleObjects に足すので増やしすぎない。
@@ -106,12 +104,10 @@ public:
     static constexpr size_t kMaxEvents = kMaxFolders + 1;
 
     // abs_path の画像を監視に足す。初めてのフォルダなら scheduler の worker で開いて読み取りを発行する (フォルダごとに 1 回)。
-    // 開き終えるまで IsOpening が真になる。その間は画像を読まずに待てば、読んでから後の更新を取りこぼさない。
-    // まだ無いファイルも、置かれたら知らせる。scheduler が無ければ監視しない。
+    // 開き終えるまでの更新は知らせない。まだ無いファイルも、置かれたら知らせる。scheduler が無ければ監視しない。
     void Watch(const std::wstring& abs_path, TaskScheduler* scheduler);
-    // abs_path のフォルダを開いている最中か。開き終えたら (開けなくても) CheckForChanges が true を返す。
-    bool IsOpening(std::wstring_view abs_path) const noexcept;
-    // worker の結果 (フォルダを開いた・短縮名を長い名前に直した) を待っているか。待つ間は EventHandles に受け箱のイベントが入る。
+    // worker がフォルダを開いた結果を待っているか。待つ間は EventHandles に受け箱のイベントが入る。本番では使わず、
+    // テストが開き終えたかを見るのに使う。
     bool AwaitsWorker() const noexcept
     {
         return awaited_results_ > 0;
@@ -125,8 +121,8 @@ public:
     // 待つイベントを out に入れ、その数を返す。out は kMaxEvents 以上。
     size_t EventHandles(std::span<HANDLE> out) const noexcept;
     // 届いた通知を調べ、更新された画像 (Watch に渡したパス) を changed に足す。同じパスが重なる (1 回の保存で通知が続く)。
-    // 通知が溢れたフォルダは、登録した画像を全部足す。開き終えたフォルダがあれば true (待たせていた画像を読ませる)。
-    bool CheckForChanges(std::vector<std::wstring>& changed);
+    // 通知が溢れたフォルダは、登録した画像を全部足す。
+    void CheckForChanges(std::vector<std::wstring>& changed);
 
 private:
     struct Folder {
@@ -139,12 +135,10 @@ private:
         std::unique_ptr<DirectoryChangeRead> read;
         std::vector<std::wstring> paths;
     };
-    // opened ならフォルダを開いた結果 (read は開けなければ null)、でなければ短縮名を直した長い名前 (直せなければ空)。
+    // フォルダを開いた結果。read は開けなければ null。
     struct WorkerResult {
         uint64_t folder_id = 0;
-        bool opened = false;
         std::unique_ptr<DirectoryChangeRead> read;
-        std::wstring long_name;
     };
     // worker が結果を置く受け箱。worker のタスクが共有して持つので、監視より長生きできる。
     // 知らせは投函ではなくイベントにする (フォルダの通知と同じ待ちに載せる)。
@@ -157,8 +151,8 @@ private:
         UniqueNullHandle event{ CreateEventW(nullptr, TRUE, FALSE, nullptr) };
     };
 
-    // task を worker で走らせる。結果は必ず 1 つ置かせる。投函できなければ false。
-    bool PostWork(std::move_only_function<void(Inbox&)> task);
+    // worker でフォルダ dir を開き、結果を受け箱に置かせる。投函できなければ false。
+    bool PostOpen(uint64_t folder_id, std::wstring dir);
 
     std::vector<Folder> folders_;
     std::shared_ptr<Inbox> inbox_;

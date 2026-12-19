@@ -24,7 +24,6 @@
 | DIP | Device Independent Pixel | 論理ピクセル単位 |
 | TOC | Table of Contents | 目次 |
 | SAX | Simple API for XML | イベント駆動型パーサ方式 |
-| PMR | Polymorphic Memory Resource | C++17 のアロケータ抽象 |
 | LRU | Least Recently Used | キャッシュエビクションポリシー |
 
 ---
@@ -103,7 +102,7 @@ flowchart LR
     AC --> ACTION[AppAction<br>std::variant]
     ACTION --> RED[Reducer<br>in-place 更新]
     RED --> ST[AppState<br>更新済み]
-    RED --> EFF[SideEffectList<br>std::pmr::vector]
+    RED --> EFF[SideEffectList<br>std::vector]
     EFF --> EXEC[App::Execute<br>std::visit]
     EXEC --> WIN[Win32 API・サービス呼出し]
     ST --> RS[RenderParams 構築<br>App::OnPaint 内]
@@ -178,7 +177,6 @@ private:
     static LRESULT CALLBACK SearchEditProc(HWND, UINT, WPARAM, LPARAM, UINT_PTR, DWORD_PTR);
     LRESULT OnSearchEditKeyDown(HWND edit, UINT msg, WPARAM wParam, LPARAM lParam);
     void OnSearchEditChanged();
-    void CopySearchEditSelection(HWND edit, bool cut);   // 欄の選択のコピー・切り取り。EDIT に任せず開き直して書く
     bool EnsureSearchEdit();
     void RepositionSearchEdit();   // 開くとき・WM_SIZE・IME の変換開始で置き直す
     void SyncSearchCaretFromEdit(std::optional<bool> backward = std::nullopt);   // 向きが分からなければ reducer に推定させる
@@ -197,7 +195,7 @@ private:
 };
 ```
 
-`Win32Window` は `ConfigService` の参照を受け取り、内部で `App` を `unique_ptr` で保持する。`Create` は `App::Init` の後、ウィンドウを DWM でクロークしたまま配置の復元 → `App::LoadInitialDocument` → `App::CreateRenderDevice` と進め、デバイス作成を待つ間に届いた `PARSE_COMPLETE` があれば取り込んでから初回描画（`UpdateWindow`）し、クロークを解く。`CreateRenderDevice` は D3D の作成を待つ間に、本文中の画像のフォルダの監視を開き終えるのも待って画像を頼み、デコードを作成の裏で進めて最初のフレームに入れる（`AwaitImageFoldersBeforeDevice`。5.1）。デバイスに依存しない起動時の通知（ファイルペインの列挙完了 `FILE_LISTED`・インライン数式の描画の依頼 `INLINE_MATH_REQUESTED`）は、デバイスの作成を待つ前と後の `TakeStartupMessages` で取り込む（一覧の行の文字レイアウトと数式の描画を、デバイスの作成と並行して進める）。検索バーの実体は Win32 の Edit コントロール（`search_edit_`）で、サブクラス化（`SearchEditProc`）して IME・キャレット同期を行う。Edit は comctl32 を読み込ませるので、起動時には作らず、初めて検索欄にフォーカスするときに `EnsureSearchEdit` で作る。
+`Win32Window` は `ConfigService` の参照を受け取り、内部で `App` を `unique_ptr` で保持する。`Create` は `App::Init` の後、ウィンドウを DWM でクロークしたまま配置の復元 → `App::LoadInitialDocument` → `App::CreateRenderDevice` と進め、デバイス作成を待つ間に届いた `PARSE_COMPLETE` があれば取り込んでから初回描画（`UpdateWindow`）し、クロークを解く。本文中の画像は起動時の文書を取り込んだときに頼むので、デコードは D3D の作成の裏で進み、`CreateRenderDevice` が最初のフレームに入れる（5.1）。デバイスに依存しない起動時の通知（ファイルペインの列挙完了 `FILE_LISTED`・インライン数式の描画の依頼 `INLINE_MATH_REQUESTED`）は、デバイスの作成を待つ前と後の `TakeStartupMessages` で取り込む（一覧の行の文字レイアウトと数式の描画を、デバイスの作成と並行して進める）。検索バーの実体は Win32 の Edit コントロール（`search_edit_`）で、サブクラス化（`SearchEditProc`）して IME・キャレット同期を行う。Edit は comctl32 を読み込ませるので、起動時には作らず、初めて検索欄にフォーカスするときに `EnsureSearchEdit` で作る。
 
 `App` は `Win32Window` を参照で受け取り（`app.h` は前方宣言だけで持つ）、検索欄のフォーカス（`effect::SearchFocus` / `SearchUnfocus`）をその場で頼む（メッセージを投げて後で処理させない）。描画後にホバーを引き直すときの非クライアント判定は、`WM_NCHITTEST` を送って引く。フォーカスの移動や入力欄の書き換えは `EN_CHANGE`・`WM_IME_ENDCOMPOSITION`・選択の同期を通じて `App::Dispatch` に入り直すが、`Dispatch` は副作用の一覧を呼び出しごとに持つので、外側の `Execute` の途中でも壊れない。文書の切り替えでは `DocumentOpenedAction` の reducer が先にクエリを空にしているので、入力欄を空にした `EN_CHANGE` は何もせず終わる。入力欄のドラッグ選択ではマウスが動くたびに `SearchFocus` が来るので、既にフォーカスがあれば選択（`EM_SETSEL`）を変えるだけにする。見えない Edit の置き場所は IME の変換窓の位置にしか効かないので、開くとき・`WM_SIZE`・変換の開始（`WM_IME_STARTCOMPOSITION`）で置き直す。
 
@@ -306,8 +304,7 @@ private:
     // スピナーは読み込みが長引いたときだけ出し、出ている間はタイマーごとに回す。
     // LOADING_ANIM のタイマーは Delayed (出すまでの遅延) と Spinning (コマ送り) の間だけ掛かっている。
     std::variant<SpinnerOff, SpinnerDelayed, SpinnerSpinning> spinner_;
-    // 表示中のファイルの読み直しの状態機械。末尾を削っただけの保存は何度読み直しても prefix shrink に
-    // なるので、延期の回数の上限 (ReloadScheduler::kMaxPrefixShrinkDefers = 10) もこの中で数える
+    // 表示中のファイルの読み直しの状態機械。読み込みを始める・取り消す・結果を取り出すたびに知らせる
     ReloadScheduler    reload_;
 
     // 全状態集約
@@ -337,7 +334,7 @@ private:
 | `reducer.h / .cpp` | `Reduce(state, action, layout, resource)`（in-place 更新、副作用リストを返す。計測は `NodeLayoutAccess` で App に頼む）と、アクションごとの処理 `On(ReduceContext&, const XxxAction&)`（`std::visit` で振り分ける）。`On` と補助関数は無名名前空間に置き、キャプチャの取得・解放は `Reduce` が前後の状態（`CaptureRequired`）を比べて積む |
 | `side_effect.h` | `SideEffect`（`effect::*` の variant）と `SideEffectList`。実行は `App::Execute` |
 | `resource_manager.h` / `.cpp` | 画像・Mermaid 図の要求と取り込み、画面外の画像・図・レイアウトを捨てる整理（`ScheduleResourceManage`）、本文中の画像のフォルダの監視と、App に頼むことの抽象インターフェース `ResourceManagerHost` |
-| `async_load_coordinator.h / .cpp` | `AsyncLoadCoordinator`（読み込みとパースを worker で行い結果を受け渡す）、`PlanParseComplete`（非同期ロード完了時の分岐判定。リロードの判定（変わらない `ReloadUnchanged`・保存途中 `DeferPrefixShrink`・伸び続けている `RetryGrowing`・差し替え `ApplyReload`）まで決める純粋関数）、`ReloadScheduler`（表示中のファイルの読み直しの状態機械） |
+| `async_load_coordinator.h / .cpp` | `AsyncLoadCoordinator`（読み込みとパースを worker で行い結果を受け渡す）、`PlanParseComplete`（非同期ロード完了時の分岐判定。リロードの判定（変わらない `ReloadUnchanged`・伸び続けている `RetryGrowing`・差し替え `ApplyReload`）まで決める純粋関数）、`ReloadScheduler`（表示中のファイルの読み直しの状態機械） |
 | `startup_plan.h / .cpp` | `DecideStartupPlan`（起動引数・前回ファイル・カレントディレクトリから初期表示を決める） |
 | `theme_service.h / .cpp` | `ThemeService`（今のテーマの管理、3.9.2） |
 
@@ -677,16 +674,15 @@ public:
 };
 
 // Reducer: UI イベント由来の状態遷移ハブ。
-// 現在の状態を in-place で変更し、実行すべき副作用のリストを返す。一覧の領域は resource から取る。
-SideEffectList Reduce(AppState& state, const AppAction& action, NodeLayoutAccess& layout,
-                      std::pmr::memory_resource* resource);
+// 現在の状態を in-place で変更し、実行すべき副作用のリストを返す。
+SideEffectList Reduce(AppState& state, const AppAction& action, NodeLayoutAccess& layout);
 ```
 
 `AppState` はデータだけを持ち、reducer が App の機能を使うのは `NodeLayoutAccess` の計測だけである（検索マッチへスクロールする前に、そのノードの行の位置を引けるようにする）。窓口は `Reduce` の引数で渡すので、渡し忘れはコンパイルで分かる。本番は App 自身（ResourceManager の窓口と同じく private 継承した受け口）が `LayoutService::EnsureNodeLayout` へ渡し、テストは計測を頼まれても何もしない `Reduce(state, action)`（`reducer_harness.h`）か、計測の結果を差し込むものを渡す。
 
 `Reducer` は `AppState` を **in-place で変更** し、実行すべき副作用の `SideEffectList` を返す。テーマ定数は `AppState::theme`（`ThemeService` 所有 `Theme` への安定ポインタ）経由で参照する。ペイン配置は持たず、`ComputePaneLayout(state)`（宣言は `app_state.h`、定義は `reducer.cpp`）がウィンドウの寸法・ペイン・テーマから呼ぶたびに求める（数十回の浮動小数演算で済むため、キャッシュと無効化の漏れを抱えない）。最初の `WM_SIZE` までは空の配置を返す。
 
-> **Note**: 関数型「純粋関数」スタイル（新 state を返す）ではなく in-place 更新スタイルを採用するのは、`AppState` 内部のノード配列（`Document` の `ReservedArray<Node>`）や履歴（`NavHistory` の `std::deque<NavEntry>`）などの大型コンテナを毎回コピーすると性能上のオーバーヘッドが大きいためである。`SideEffectList` のみが新規 vector として生成される（領域は `Reduce` に渡した `memory_resource` から取る。3.4.3）。
+> **Note**: 関数型「純粋関数」スタイル（新 state を返す）ではなく in-place 更新スタイルを採用するのは、`AppState` 内部のノード配列（`Document` の `ReservedArray<Node>`）や履歴（`NavHistory` の `std::vector<NavEntry>`）などの大型コンテナを毎回コピーすると性能上のオーバーヘッドが大きいためである。`SideEffectList` のみが新規 vector として生成される（3.4.3）。
 
 #### 3.4.2 AppAction
 
@@ -758,12 +754,12 @@ using SideEffect = std::variant<
     // Timer
     effect::SetTimer, effect::KillTimer>;
 
-using SideEffectList = std::pmr::vector<SideEffect>;
+using SideEffectList = std::vector<SideEffect>;
 ```
 
 再描画要求は `effect::InvalidateWindow`（ウィンドウ全体の `InvalidateRect(hwnd, nullptr, FALSE)`）に一本化されている。タイトルバーや Markdown ペインだけを部分無効化する effect は持たない。`OnPaint` は `rcPaint` を見ずに毎回全面を描き、`FLIP_DISCARD` のスワップチェーンでは部分描画もできないため、無効化矩形を絞っても描画量は減らないからである。
 
-`PushEffect<T>(effects, e)` は effect を `SideEffectList` に追加するヘルパーで、最初の 1 件で 4 件分を予約する。一覧の領域は `Reduce` の最後の引数の `memory_resource` から取る（テストの `Reduce(state, action)` は既定のリソースを使う）。`App::Dispatch` は呼び出しごとにスタックの 1KiB を `monotonic_buffer_resource` にして渡す。マウスの移動・ホイール・ドラッグは 1 イベントごとに副作用を積み、一覧の確保と解放が `Reduce` の 3〜4 割（1 イベント約 25ns）を占めていたため。effect が持つ文字列は `std::variant` が allocator を受け継がないので既定のリソースのままで、領域より長生きしない。描き直しは各処理が印（`ReduceContext::invalidated`）を立てるだけで、`Reduce` の終わりに `InvalidateWindow` を 1 件だけ副作用の先頭へ積む。キャプチャの取得・解放（前後の `CaptureRequired` の比較）も先頭へ積み、メニューのようなモーダルの副作用より先に済ませる（描き直しを後ろに積むと、メニューを閉じるまで右ドラッグの軌跡が残った）。テストで使う `FindEffect<T>(effects)` と `HasEffect<T>(effects)` は `std::get_if` の薄いラッパである（`tests/reducer_harness.h`）。
+`PushEffect<T>(effects, e)` は effect を `SideEffectList` に追加するヘルパーで、最初の 1 件で 4 件分を予約する。一覧は既定のアロケータで確保する。マウスの移動・ホイール・ドラッグは 1 イベントごとに副作用を積むが、呼び出しごとのスタックの領域（`monotonic_buffer_resource`）から取って確保 1 回を省く仕組みは、簡素さを取ってやめた。描き直しは各処理が印（`ReduceContext::invalidated`）を立てるだけで、`Reduce` の終わりに `InvalidateWindow` を 1 件だけ副作用の先頭へ積む。キャプチャの取得・解放（前後の `CaptureRequired` の比較）も先頭へ積み、メニューのようなモーダルの副作用より先に済ませる（描き直しを後ろに積むと、メニューを閉じるまで右ドラッグの軌跡が残った）。テストで使う `FindEffect<T>(effects)` と `HasEffect<T>(effects)` は `std::get_if` の薄いラッパである（`tests/reducer_harness.h`）。
 
 #### 3.4.4 App::Execute — 副作用の実行
 
@@ -772,11 +768,8 @@ using SideEffectList = std::pmr::vector<SideEffect>;
 ```cpp
 void App::Dispatch(const AppAction& action)
 {
-    // 副作用の一覧は呼び出しごとのスタックの領域から取る (入れ子の Dispatch も自分の領域を持つ)
-    alignas(std::max_align_t) std::array<std::byte, 1024> buffer;
-    std::pmr::monotonic_buffer_resource arena(buffer.data(), buffer.size());
-    auto effects = Reduce(state_, action, *this, &arena);   // 計測は App (NodeLayoutAccess) に頼む
-    Execute(effects);   // 各要素を Execute(const SideEffect&) へ
+    // 計測は App (NodeLayoutAccess) に頼む。各要素を Execute(const SideEffect&) へ
+    Execute(Reduce(state_, action, *this));
 }
 ```
 
@@ -967,7 +960,7 @@ md4c の `MD_FLAG_FOOTNOTES`（v0.6.0 で `MD_DIALECT_GITHUB` に追加）を有
 段落・引用・コードブロック（図と数式のコードブロックを除く）のテキストは、`kTextChunkTarget`（16KB、`parser.h`）前後で区切って同じ種別のノードの並びにする。DirectWrite は 1 段落の行分割が長さに対して二乗に近く遅くなり（空行の無い 4MB のテキストで 28 秒）、1 ノードのままだと並列に計測できず、見えている間は解放もできないため。区切りはパース中に、テキストを足しながら決める（装飾の範囲が区切りをまたがず、続きのノードのソース位置も原文と正確に対応する）。
 
 - 改行（ソフト改行・`<br>`・コードの行末）が目安の `kTextChunkWindow`（2KB）手前を過ぎたら、そこで区切る。区切るのは後に本文が続くときだけで、末尾に空のノードは作らない。
-- 1 行が長ければ目安の前後 2KB にある空白の直後で、空白も無ければ和文の句読点（、。，．！？）の直後で、どちらも無ければ目安の長さ（UTF-8 の文字の境目）で区切る。区切ったノードは別のレイアウトなので、行の途中で区切るとそこで改行して見える。
+- 1 行が長ければ目安の前後 2KB にある空白の直後で、空白が無ければ目安の長さ（UTF-8 の文字の境目）で区切る。区切ったノードは別のレイアウトなので、行の途中で区切るとそこで改行して見える。
 - コードブロックは折り返さないので、足す行がノード 1 つに収まる限り、その行の前の改行で区切る（行の頭の字下げは続きのノードへ移す）。収まらない長い行だけを行の途中で区切る。
 - ソフト改行の代わりの空白は前のノードの末尾に残す。`\n` は取り除き、続きのノードに `kNewlineBeforeChunk` を立てる。
 - 見出し・リスト項目・図・数式のコードブロック・表は区切らない（記号や下線が増え、図と数式は 1 つのコードから描く）。
@@ -980,7 +973,7 @@ md4c の `MD_FLAG_FOOTNOTES`（v0.6.0 で `MD_DIALECT_GITHUB` に追加）を有
 | コードブロックの背景 | `NodeBoxPadTop` / `NodeBoxPadBottom` は継ぎ目ではみ出さず、`GenCodeBlockBg` は継ぎ目の側の角を丸めない |
 | コピーボタン | 先頭のノードにだけ置き、`ClipboardManager::CopyCodeBlock` が並び全体をコピーする |
 | 横スクロール | `GetBlockHScrollGeometry` が並びの先頭を `scroll_key` として返し、幅は並びのうち計測済みの部分の最大にする |
-| 構文の色分け | パーサが並びを前から字句解析し（`AnnotateCodeChunkLeads`）、続きのノードの先頭を占める前からのトークンの長さと種類を `Node::code_lead_length` / `code_lead_type` に残す。`TokenizeCodeNode` はそれを先頭に置き、その後ろからトークン化する（ブロックコメントや文字列が何ノードにまたがっても色が崩れない）。このときトークンは作らず（`TokensCrossing`）、コメントや文字列が始まりうる文字まで語を飛ばす。数ノードずつの窓で順に解析し、窓の端で切れたトークンはその先頭から解析し直す |
+| 構文の色分け | 前のノードを読まずに、ノードごとにコードの先頭と同じ状態から字句解析する（`Tokenize(node.GetText(), node.code_language)`）。巨大なコードは稀なので、継ぎ目をまたぐブロックコメント・複数行の文字列・ヒアドキュメント・YAML のブロックスカラー・HTML の `<script>` の中身などの色が継ぎ目の後ろで崩れるのは受け入れる（HTML のコピーも同じ）。長い 1 行を途中で区切った継ぎ目でも、続きのノードを行の頭として読む |
 | 検索 | 改行を挟まない継ぎ目をまたぐマッチは前のノードに置き、続きのノードへはみ出す長さを `SearchMatch::next_length_w` に持つ。ハイライトは両方のノードに描く |
 | 語の選択 | `FindNodeWordBoundaries` が、改行を挟まない継ぎ目で切れた語を並びの続く限り隣のノードへ伸ばす |
 | コピー | `ExtractSelectedText` は継ぎ目に元の改行だけを戻し、`ExtractSelectedTextAsHtml` は並びを 1 つの `<p>` / `<pre>` にまとめる |
@@ -1187,7 +1180,7 @@ void ExecuteDrawCommands(const DrawCommandList& cmds, ID2D1RenderTarget* rt, con
 
 本文のテキストレイアウトには、`CommandGenerator` がコマンドに可視の縦範囲（`cull_top` / `cull_bottom`、クリップ範囲と同じ）を載せ、`VisibleRunRenderer` は範囲外のグリフラン・下線・取り消し線を飛ばす（D2D の `DrawTextLayout` は画面外も含め全ランを処理し、1 万行のコードブロックで 1 フレーム約 20ms かかる）。画面より低いレイアウトでも、画面の端に掛かるものの画面の外の行は描かない（端に掛かる 30 行のコードブロックが並ぶ文書の 1 フレームが 511 → 419µs）。本文以外の文字列は範囲を既定の無限のままにする。
 
-コードブロックの構文色も描画時に付ける。`DrawTextLayoutCmd::syntax_tokens`（同じ `NodeLayoutEntry` が持つ UTF-16 位置のトークン、非所有）があれば、`VisibleRunRenderer` はグリフランを `clusterMap` でトークン境界に分け、種別ごとの固定ブラシ（`SyntaxKeyword` 〜 `SyntaxDeleted`）で描く（同じ色のグリフを 1 つのランに集めて色ごとに 1 回で描く。トークンの細かい JSON 60 行の 1 フレームが、トークンごとに描くと 1.5ms、まとめると 0.35ms）。右から左のランも分割し、境界がクラスタ（合字等）の途中にあればそのクラスタは後ろのトークンの色になる。`SetDrawingEffect` は 1 回ごとに既存の範囲数に比例して重くなり、巨大なコードブロックで O(n²) になるため構文色には使わない。トークンは計測ワーカーが text_layout と一緒に作り、トークン間の空白だけの隙間は直前のトークンに含めて同種をまとめ、グリフランの分割を減らしておく。
+コードブロックの構文色も描画時に付ける。`DrawTextLayoutCmd::syntax_tokens`（同じ `NodeLayoutEntry` が持つ UTF-16 位置のトークン、非所有）があれば、`VisibleRunRenderer` はグリフランを `clusterMap` でトークン境界に分け、種別ごとの固定ブラシ（`SyntaxKeyword` 〜 `SyntaxDeleted`）で描く（グリフランごとに、同じ色のグリフを本文の単色のランをまとめる仕組みで 1 つのランに集めて色ごとに 1 回で描く。トークンの細かい JSON 60 行の 1 フレームが、トークンごとに描くと 1.5ms、まとめると 0.35ms。レイアウト全体でまとめると 10ms に遅くなる）。右から左のランも分割し、境界がクラスタ（合字等）の途中にあればそのクラスタは後ろのトークンの色になる。`SetDrawingEffect` は 1 回ごとに既存の範囲数に比例して重くなり、巨大なコードブロックで O(n²) になるため構文色には使わない。トークンは計測ワーカーが text_layout と一緒に作り、トークン間の空白だけの隙間は直前のトークンに含めて同種をまとめ、グリフランの分割を減らしておく。
 
 インラインオブジェクトは `DrawInlineObject` に届く。見えない行のものは、見分ける前に寸法（`GetMetrics`）で飛ばす。インライン数式（`MakeInlineMathObject` で作ったもの。`InlineMathObjectOf` が QueryInterface で見分け、key と倍率を返す）は `InlineDrawings` の描画命令を `DrawMath` で本文の色で描き（幅に収まらないブロック数式は倍率で縮める）、画像（`InlineImageObjectOf` が見分ける）は `InlineDrawings` のビットマップを箱いっぱいに描き（読めない画像はアイコンと alt を描く）、それ以外は書式の省略記号なのでオブジェクト自身に描かせる。省略記号は `TextFormatSpec::ellipsis` で書式に付け、今はタイトルバーの文書名（`titlebar_text`）・描けなかった図の文言（`placeholder_text`）・リンクの行き先（`link_status`。`ellipsis_keep_after` で最後の `\` から後ろを残し、手前を省く。3.25）が使う。図の文言の枠の高さは文言の長さによらない（推定か本文 3 行ぶんの高さ。3.26）ので、収まらない行を省いて最後に見える行の末尾を省略記号にし、前後のブロックに重ならないようにする。
 
@@ -1459,13 +1452,13 @@ C++ の生文字列 `R"delim(...)delim"` は、`R"` の直後から規格どお�
 
 JSON 系は ` ```json ` / ` ```jsonc ` / ` ```json5 ` の言語タグで認識される。`true` / `false` / `null` をキーワードとしてハイライトする。
 
-Java / C# / Kotlin / Swift / PHP / Ruby / SQL は C++ 等と同じ汎用 lexer (`TokenizeRange<LexerConfig>`) に設定フラグを足して扱う。C# の逐語的文字列 `@"..."`、SQL の `--` コメント、PHP 8 の属性 `#[...]` と `$` 付きの変数名（`$class` をキーワードにしない）、Ruby の `=begin` / `=end` がそのためのフラグである。トリプルクォート文字列は `TripleQuote` で、`\` をエスケープにする形（Python / Java / Swift）、しない形（Kotlin の raw string）、開きと同じ数以上の `"` で閉じる形（C# 11 の raw string literal）を読み分ける。数値リテラルは `'` に加えて `_` も桁区切りとして受け付け、虚数の接尾辞 `i` / `j`（Go の `2i`、Python の `1j`、MATLAB の `4i`）も数値に含める。範囲の `0..10` や `1...3` の `.` は数値に含めない。
+Java / C# / Kotlin / Swift / PHP / Ruby / SQL は C++ 等と同じ汎用 lexer (`TokenizeRange<LexerConfig>`) に設定フラグを足して扱う。C# の逐語的文字列 `@"..."`、SQL の `--` コメント、PHP 8 の属性 `#[...]` と `$` 付きの変数名（`$class` をキーワードにしない）、Ruby の `=begin` / `=end` がそのためのフラグである。トリプルクォート文字列は `TripleQuote` で、`\` をエスケープにする形（Python / Java / Swift）と、しない形（Kotlin の raw string と C# 11 の raw string literal）を読み分ける。C# の 4 つ以上の `"` で囲む raw string literal も、3 つの `"` で閉じたものとして読む。数値リテラルは `'` に加えて `_` も桁区切りとして受け付け、虚数の接尾辞 `i` / `j`（Go の `2i`、Python の `1j`、MATLAB の `4i`）も数値に含める。範囲の `0..10` や `1...3` の `.` は数値に含めない。
 
 YAML / TOML / INI / HTML / XML / CSS / SCSS / diff / Dockerfile / Makefile は、キーと値・タグと属性・セレクタと宣言・行頭の記号といった行や宣言の構造で色が決まるため専用 lexer を持つ。設定ファイル系の値はスカラー全体で数値・定数を判定し、`1.2.3` や `node:18-alpine` の一部だけを数値として色付けしない。埋め込み言語は汎用 lexer を範囲指定で呼んで色付けする（HTML の `<script>` / `<style>` を JS / CSS、Dockerfile の命令引数と Makefile のレシピ行をシェル）。diff の追加行・削除行には専用のトークン種別 `Inserted` / `Deleted` を使う。ハンク内では `-- ` を消した行も `--- ` で始まるので、`--- ` `+++ ` `@@` の 3 行が並ぶときだけ次のファイルのヘッダとみなす。YAML のブロックスカラー（`|` / `>`）の本文は、行内で最後に現れた `-` かキーの桁より深い行とする。TOML の `'''` は `\` をエスケープにしない。
 
 Zig は汎用 lexer に `\\` の行文字列と `@import` 等の組み込み関数のフラグを足して扱う。Haskell は専用 lexer で、`'` を識別子の一部 (`foldl'`)・文字リテラル・型レベルの昇格 (`'True`) に読み分け、記号と隣り合う `--` は演算子として扱う。大文字始まりの識別子を型・コンストラクタ、行頭の小文字始まりを定義名とする。Lisp 系 4 方言は 1 つの lexer を方言ごとのキーワード表と字句フラグ（大文字小文字の区別、`?a` / `\a` の文字リテラル、`cond` の節）で使い分ける。`-` や `?` を含むシンボルを 1 語として読み、リスト先頭の呼び出し位置を Function、特殊形式を Keyword にする。定義名（`defun foo` の `foo`）は Function とし、引数リストと `let` の束縛リストは呼び出しと見ない。
 
-Lua は汎用 lexer に長括弧（`[[ ]]` / `[==[ ]==]` の文字列と `--[[ ]]` のコメント）のフラグを足して扱う。Vim script は専用 lexer で、行頭と `|` の後をコマンド位置として読み、コマンド名（省略形を含む）を Keyword、`g:` / `s:` / `a:` 等のスコープ付き変数と `&option` / `$ENV` / `@r` を Type、`<CR>` 等のキー表記を Preprocessor にする。`"` は行頭ならコメント、式の中では同じ行に閉じの `"` があれば文字列、無ければ行末コメントとみなす。マッピングコマンドの引数はキー列なのでキー表記だけを色付けし、`lua << EOF` の本文は Lua として、`let x =<< END` の本文は文字列として色付けする。`<<` はコマンド（`let` は代入の `=`）の直後に来たときだけ本文の始まりとみなし、行の途中のシフト演算子や文字列中の `<<` では始めない。先頭のコマンドが `vim9script` の文書（と ` ```vim9 `）は Vim9 script として `#` をコメント、`"` を文字列とする。
+Lua は汎用 lexer に長括弧（`[[ ]]` / `[==[ ]==]` の文字列と `--[[ ]]` のコメント）のフラグを足して扱う。Vim script は専用 lexer で、行頭と `|` の後をコマンド位置として読み、コマンド名（省略形を含む）を Keyword、`g:` / `s:` / `a:` 等のスコープ付き変数と `&option` / `$ENV` / `@r` を Type、`<CR>` 等のキー表記を Preprocessor にする。`"` は行頭ならコメント、式の中では同じ行に閉じの `"` があれば文字列、無ければ行末コメントとみなす。マッピングコマンドの引数はキー列なのでキー表記だけを色付けし、`lua << EOF` の本文は Lua として色付けする。`<<` は `lua` の直後に来たときだけ本文の始まりとみなし、行の途中のシフト演算子や文字列中の `<<` では始めない。ほかのヒアドキュメント（`let x =<< END` や `python3 << EOF`）は見分けず、本文も Vim script の行として読む。先頭のコマンドが `vim9script` の文書（と ` ```vim9 `）は Vim9 script として `#` をコメント、`"` を文字列とする。
 
 MATLAB（` ```matlab ` / ` ```octave `）は汎用 lexer にフラグを足して扱う。`'` は識別子・数値・閉じ括弧・閉じ引用符・`.` の直後なら転置の演算子、それ以外なら文字列とする（`a'` と `'abc'`。数値の後ろの `'` も桁区切りにしない）。文字列は引用符の二重化（`'it''s'`）で書き、`\` をエスケープにしない。`%` は行末までのコメントで、行に単独の `%{` から `%}` までは入れ子にできるブロックコメント、行を続ける `...` の後ろは行末までのコメントとする。Octave の `#` と `#{` / `#}` もコメントにする。GitHub は ` ```octave ` も MATLAB の文法で読んで `#` に色を付けないが、付けないと `# don't` の `'` から行末までが文字列になるためである。`.m` は Objective-C などと共有する拡張子なので、` ```m ` は MATLAB にしない。
 
@@ -1513,15 +1506,14 @@ std::expected<LoadedFileDoc, FileLoadError>
 
 #### 3.11.2 FileWatcher — ファイル変更監視
 
-`ReadDirectoryChangesW` による非同期ディレクトリ監視。対象ファイルの親ディレクトリを監視し、ファイル名一致（大小無視。通知が 8.3 短縮名で来る場合に備えて短縮名とも照合）で変更を検出する。
+`ReadDirectoryChangesW` による非同期ディレクトリ監視。対象ファイルの親ディレクトリを監視し、ファイル名一致（大小無視）で変更を検出する。通知が 8.3 短縮名で来る場合（未規定。短縮名で開いて保存するアプリだけ）には備えない。
 
 ```cpp
 // 監視の対象。ReadDirectoryChangesW は最初に呼んだ後の変更を貯めるので、読み込みの worker がファイルを読む前に作り
 // (OpenWatchTarget)、UI スレッドの StartWatching に渡す。読んでから監視を始めるまでの保存も通知で届く。
-// 短縮名の問い合わせと親フォルダを開くことは、ネットワーク上のファイルでは往復が入るので、これも worker で済ませる。
+// 親フォルダを開くことは、ネットワーク上のファイルでは往復が入るので、これも worker で済ませる。
 struct FileWatchTarget {
     std::wstring filename;
-    std::wstring short_filename;                // 長い名前と一致しない場合のみ
     std::unique_ptr<DirectoryChangeRead> read;  // 親フォルダと発行した読み取り。開けなければ null で、監視しない
 };
 FileWatchTarget OpenWatchTarget(const std::wstring& file_path);
@@ -1544,29 +1536,25 @@ public:
 
 `MsgWaitForMultipleObjects` で `EventHandle`（本文中の画像のフォルダの監視 `ImageFolderWatcher` のイベントと一緒に `App::GetFileWatchEvents` が集める）を監視し、変化時は `App::OnFileWatchEvent` が `FileWatcher::CheckForChanges` と `ResourceManager::OnImageFolderEvent` を直接呼ぶ（Reducer は通さない）。変更を検出したコールバックは `ReloadScheduler::OnFileChanged` に知らせ、`FILE_RELOAD` タイマー（`FILE_RELOAD_DEBOUNCE_MS`）の満了でリロードする。続けて保存されてもタイマーは延ばさず、最初の通知から数える。
 
-読み直しの進み方は `ReloadScheduler`（`async_load_coordinator.h`）の状態（`Idle` / `Waiting` / `Reloading` / `LoadingOther`）で表し、変更の通知・`FILE_RELOAD` タイマー・読み込みの開始と結果ごとに、App が行うこと（`ReloadCommand`。タイマーの掛け直し・読み直しの開始・結果の適用など）を返す。読み直しの間に届いた変更は `Reloading::changed` に溜め、読み終えたら最初の通知として待ち直す。別ファイルのロード中に届いた変更と、別ファイルを開き始めて取り消した読み直しは `LoadingOther::changed` に残し、そのロードが文書を差し替えずに終わったとき（取り消し・失敗）に読み直させる。書き込みの途中（読み終えた後もファイルが伸びている `StillGrowing`、truncate→rewrite の前半の `DeferPrefixShrink`）を読んだら `FILE_RELOAD_RETRY_MS` で読み直す（prefix shrink の defer は `kMaxPrefixShrinkDefers` = 10 回まで）。共有を許さずに開かれていて読めない（`Locked`）間も読み直し、`kLockedRetriesBeforeNotice` = 50 回（約 3 秒）続いたら一度知らせ、以後は `FILE_RELOAD_LOCKED_RETRY_MS` の間隔にする。
+読み直しの進み方は `ReloadScheduler`（`async_load_coordinator.h`）の状態（`Idle` / `Waiting` / `Reloading` / `LoadingOther`）で表し、変更の通知・`FILE_RELOAD` タイマー・読み込みの開始と結果ごとに、App が行うこと（`ReloadCommand`。タイマーの掛け直し・読み直しの開始・結果の適用など）を返す。読み直しの間に届いた変更は `Reloading::changed` に溜め、読み終えたら最初の通知として待ち直す。別ファイルのロード中に届いた変更と、別ファイルを開き始めて取り消した読み直しは `LoadingOther::changed` に残し、そのロードが文書を差し替えずに終わったとき（取り消し・失敗）に読み直させる。書き込みの途中（読み終えた後もファイルが伸びている `StillGrowing`）を読んだら `FILE_RELOAD_RETRY_MS` で読み直す。末尾を削っただけの保存（新しい内容が古い内容の先頭部分）は、縮んだ内容にすぐ差し替える（truncate→rewrite の途中を読んでも、読み終えた後に伸びていれば `StillGrowing` で読み直す）。共有を許さずに開かれていて読めない（`Locked`）間は、数えずに `FILE_RELOAD_DEBOUNCE_MS` の間隔で開けるまで読み直す（諦めると、最後の変更通知を読み直しの前に捨てているので次の保存まで古い内容のままになる）。
 
-`StillGrowing` が `kGrowingRetriesBeforeFollow` = 3 回続いたら書き続けられている（ログの追記など）とみなし、揃うのを待たずに読めたところまでで差し替える（`ReloadBase::accept_growing`。待ち続けると表示が更新されないまま読み直しを続ける）。追っている間は、読んでいる間に書き込みが来ていれば、前の読み直しにかかった時間（`App::OnParseComplete` が読み始めからの時間を渡す）の `kGrowingIntervalPerReadTime` = 9 倍だけ空けて（下限 `FILE_RELOAD_GROWING_MS`）次を読む。読み直しのたびに全体を読んでパースし直すので、大きなログを追い続けても読み直しを全体の 1 割ほどに抑える。来ていなければ窓（`Wait::WriteGap`）の間だけ次の書き込みを待ち、来れば追い続け、来なければ書き終えたとみなして普段の読み直しに戻る。窓は、書き込みが続くのを一度確かめるまでは `FILE_RELOAD_GAP_FIRST_MS` と短くして書き終えたファイルを早く戻し、確かめた後は `FILE_RELOAD_GAP_MS` にする。開いたまま追記し続ける書き手は、閉じるまで変更の通知が来ないので追わない（大きさを定期的に問い合わせる形は採らなかった）。
+`StillGrowing` が `kGrowingRetriesBeforeAccept` = 3 回続いたら書き続けられている（ログの追記など）とみなし、次の読み直しは揃うのを待たずに読めたところまでで差し替える（`ReloadBase::accept_growing`。待ち続けると表示が更新されないまま読み直しを続ける）。差し替えた後は普段の通知の待ちに戻り、書き込みが続いていれば `FILE_RELOAD_DEBOUNCE_MS` の後にまた短い間隔の読み直しから始める（読み直しの間隔を読む時間に合わせる調整は、伸び続ける大きなファイルにしか効かないので持たない）。開いたまま追記し続ける書き手は、閉じるまで変更の通知が来ないので追わない（大きさを定期的に問い合わせる形は採らなかった）。
 
 | 定数 | 値 | 用途 |
 |:-----|:---|:-----|
-| `FILE_RELOAD_DEBOUNCE_MS` | 200ms | ファイル変更通知のデバウンス（文書と本文中の画像） |
-| `FILE_RELOAD_RETRY_MS` | 50ms | truncate→rewrite 検出後の短縮リトライ |
-| `FILE_RELOAD_LOCKED_RETRY_MS` | 1000ms | 共有なしで開かれたまま長引いているファイルの読み直し間隔 |
-| `FILE_RELOAD_GROWING_MS` | 1000ms | 書き続けられているファイルを読めたところまでで差し替える間隔の下限 |
-| `FILE_RELOAD_GAP_FIRST_MS` | 50ms | 追っているファイルの書き込みが途切れたとき、次を待つ最初の窓 |
-| `FILE_RELOAD_GAP_MS` | 500ms | 書き込みが続くのを一度確かめた後に、次を待つ窓 |
+| `FILE_RELOAD_DEBOUNCE_MS` | 200ms | ファイル変更通知のデバウンス（文書と本文中の画像）と、共有なしで開かれた文書の読み直し間隔 |
+| `FILE_RELOAD_RETRY_MS` | 50ms | 書き込みの途中を読んだときと、テキスト選択のドラッグ中の読み直し間隔 |
 
-テキスト選択のドラッグ中はリロードを始めず、`ReloadScheduler::OnTimer` が同じ `FILE_RELOAD_RETRY_MS` の再試行で待つ（読み始めた後にドラッグが始まったら、結果を適用せずに同じく待って読み直す。追っているファイルは追ったまま読み直す）。ドラッグが終わると次の再試行で読み直す。
+テキスト選択のドラッグ中はリロードを始めず、`ReloadScheduler::OnTimer` が同じ `FILE_RELOAD_RETRY_MS` の再試行で待つ（読み始めた後にドラッグが始まったら、結果を適用せずに同じく待って読み直す。読めたところまでで差し替える読み直しは、ドラッグの後も同じく差し替える）。ドラッグが終わると次の再試行で読み直す。
 
 ReadDirectoryChangesW の通知バッファは 64KB（ネットワーク越しで許される上限）。溢れると貯まった通知が捨てられて 0 バイトで返るので、変更として扱う（大きく取るのは、無関係な変更の多いフォルダで読み直しを増やさないため）。
 
 本文中の画像のファイルは `ImageFolderWatcher`（`file_watcher.h`。`ResourceManager` が持つ）が監視する。画像のあるフォルダごとに読み取りを 1 つ発行し、通知の名前を登録した画像と照らす（更新時刻を定期的に見る形は、画像の枚数ぶんの問い合わせがネットワーク上で往復になるので採らなかった）。文書のフォルダは `FileWatcher` も監視しているが、対象を差し替える時期が違うので読み取りは共用しない。
 
-- **登録**: `ResourceManager::ResolveImagePath` が初めて解決した画像を `Watch` で足す。初めてのフォルダは画像を読む worker（`ImageLoader::scheduler`）で開き、開き終えるまで（`IsOpening`）そのフォルダの画像は読まない（読んでから監視を始めるまでの更新を取りこぼさない）。まだ無いファイルも、置かれたら知らせる。
-- **UI スレッドではファイルに触れない**: フォルダを開く・短縮名を長い名前に直す・読み取りを取り消して閉じる、はどれも worker で行う（切断されたネットワークドライブの画像を参照する文書で、フォルダごとに数秒〜数十秒ウィンドウが固まるため）。worker は結果を受け箱に置き、受け箱のイベントもフォルダの読み取りと一緒にメッセージループが待つ（`EventHandles`）。
-- **通知の照合**: 通知の名前を登録した画像のファイル名と大小無視で比べる。当たらなかった名前のうち 8.3 短縮名の形（12 文字以内で `~` の直後が数字）のものだけを worker で長い名前に直し、次の `CheckForChanges` で照らす（`~` だけで問い合わせると、エディタの一時ファイルの通知のたびに走る）。通知が溢れたフォルダは、登録した画像を全部更新されたとみなす。読み取りが失敗したフォルダ（消えたなど）は監視をやめる。
-- **読み直し**: `ResourceManager::OnImageFolderEvent` が更新された画像を控え、最初の通知から `IMAGE_RELOAD` タイマー（`FILE_RELOAD_DEBOUNCE_MS`）を掛ける。待つ間の通知ではタイマーを延ばさない（延ばすと、短い間隔で書き出され続ける画像がいつまでも出ない）。満了した `OnImageReloadTimer` は控えた画像を `ImageLoader::Invalidate` し（3.23）、先読み範囲の画像の読み直しを頼む（範囲の外の画像は、入ったときの走査が頼む）。フォルダを開き終えた知らせなら、待たせていた画像を読ませる（`LoadImages`）。
+- **登録**: `ResourceManager::ResolveImagePath` が初めて解決した画像を `Watch` で足す。初めてのフォルダは画像を読む worker（`ImageLoader::scheduler`）で開く。画像は開き終えるのを待たずに読む（読んでから監視が始まるまでの間の更新は、次の更新まで出ない）。まだ無いファイルも、置かれたら知らせる。
+- **UI スレッドではファイルに触れない**: フォルダを開く・読み取りを取り消して閉じる、はどれも worker で行う（切断されたネットワークドライブの画像を参照する文書で、フォルダごとに数秒〜数十秒ウィンドウが固まるため）。worker は結果を受け箱に置き、受け箱のイベントもフォルダの読み取りと一緒にメッセージループが待つ（`EventHandles`）。
+- **通知の照合**: 通知の名前を登録した画像のファイル名と大小無視で比べる（文書の監視と同じく、8.3 短縮名の通知には備えない）。通知が溢れたフォルダは、登録した画像を全部更新されたとみなす。読み取りが失敗したフォルダ（消えたなど）は監視をやめる。
+- **読み直し**: `ResourceManager::OnImageFolderEvent` が更新された画像を控え、最初の通知から `IMAGE_RELOAD` タイマー（`FILE_RELOAD_DEBOUNCE_MS`）を掛ける。待つ間の通知ではタイマーを延ばさない（延ばすと、短い間隔で書き出され続ける画像がいつまでも出ない）。満了した `OnImageReloadTimer` は控えた画像を `ImageLoader::Invalidate` し（3.23）、先読み範囲の画像の読み直しを頼む（範囲の外の画像は、入ったときの走査が頼む）。
 - **監視の枠と文書の切り替え**: 監視するフォルダは `kMaxFolders`（8）まで（待つハンドルは `MsgWaitForMultipleObjects` に足すので増やしすぎない。イベントは受け箱の分を足して `kMaxEvents` = 9 まで）。別の文書を開いたら `ResourceManager::ForgetInlineImages` が `ForgetPaths` で登録した画像を外し、フォルダの読み取りは次の文書のために残す（開けなかったフォルダは次の文書で開き直す）。枠が埋まったら、今の文書の画像が無いフォルダから前に使った順にやめる（`Watch` は使ったフォルダを後ろへ寄せる）。今の文書の画像だけで枠を超えた分のフォルダの画像は、保持範囲を出て戻るまで更新が出ない。フォルダが変わったときだけ外していた頃は、同じフォルダの文書を渡り歩くと前の文書の画像のフォルダが枠を占め続け、使い切った後の文書では更新が出なかった。その後は開くたびにフォルダの監視ごと捨てていたが、同じフォルダの文書を渡り歩くたびに開き直すので、今の形にした。
 
 #### 3.11.3 AsyncLoadCoordinator — 非同期ロード制御
@@ -1576,12 +1564,11 @@ ReadDirectoryChangesW の通知バッファは 64KB（ネットワーク越し�
 // 原文はパース前の差分判定に、ノードはパース後に変わらなかったノードを数えるのに使う。空ならリロードとして扱わない。
 struct ReloadBase {
     std::shared_ptr<const DocumentData> data;   // Document::ShareData
-    bool accept_prefix_shrink = false;          // prefix shrink も defer せずにパースする (defer の上限後)
     bool accept_growing = false;                // 読み終えた後に伸びていても読めたところまでで差し替える (書き続けられているファイル)
 };
 
 // 同一ファイルのリロードで、worker がパース前に差分判定まで済ませた結果。
-// NoChange / DeferPrefixShrink / StillGrowing / Locked はパースせずに返す (doc は空)。ただし StillGrowing はパースの間に伸びたときも付ける。
+// NoChange / StillGrowing / Locked はパースせずに返す (doc は空)。ただし StillGrowing はパースの間に伸びたときも付ける。
 struct ReloadCheck {
     ReloadDecision decision{ ReloadOp::NoChange, std::string_view::npos };
     // 判定に使った旧文書。UI 側の文書がこれと同一のときだけ decision と ends を信用できる。
@@ -1695,8 +1682,6 @@ public:
     // 描画待ちと、投入済みでまだ始まっていない表示用の要求 (戻った図の文字の組みを含む) を捨て、
     // 描いている途中の表示用の描画も止める (インライン数式の要求は維持)。捨てた図は再要求される。
     virtual void DropQueued() {}
-    // 見えている図から順に RequestRender し直す回の始まり。待ちを、この回に頼まれた順へ並べ直す。
-    virtual void BeginRequestPass() {}
     // どの図も拡大表示も持たなくなった図のコマンドリストを、覚えている結果からも外す (図から外しただけでは
     // メモリが返らない)。描画命令は上限の中で残し、次の RequestRender で記録し直す。要求の回の終わりに呼ぶ。
     // 実装し忘れると画面外の図のメモリが返らないまま気付けないので、既定の実装を置かない。
@@ -1710,7 +1695,7 @@ public:
 
 要求と結果のキーは、ノードのテキスト（rapidhash）にテーマを混ぜた `DiagramRequestHash`。mermaid には本文の幅（`availableWidth`）を渡さず、図は mermaid が描く大きさのまま使うので、幅はキーに混ぜない。本文より広い図は描くときに本文の幅まで縮め、小さく見える図は拡大表示で見る。ウィンドウやペインの幅を変えても図は描き直さない。同じコードは同じ結果になるので、失敗も成功と同じく覚えて描き直さない。待ち・文字を組んでいる・描画中の要求は `inflight_`（ハッシュの集合）で重複を弾く。要求はコードを UTF-8 のまま持つ。
 
-図はブラウザを使わずに描く。`MermaidEngine` が bg の `TaskScheduler` のワーカーで mermaid（v13。DOM を使わずに SVG を作る）を QuickJS-ng で動かし、文字の幅と行の高さは mermaid の `measurer`（`width` と `metrics`）を `DiagramTextMeasurer`（DirectWrite）につないで測る。設定は `securityLevel: 'strict'`、テーマは GitHub と同じ見た目の `classic`（ダークは `classic-dark`。図に書いた設定が優先する）、`output.cssVariables: false` で、mermaid は色と書体を表示の属性に確定させて書く。出てきた SVG は `DrawingFromMermaidSvg` が mermaid の SVG の許可リスト（要素と属性）の範囲で、継承・CSS Color 4 と 5 の色（`lab()`・`oklch()`・`color()`・空間を選ぶ `color-mix()`・図のテーマで選ぶ `light-dark()` など。sRGB の外はブラウザと同じく成分ごとに切る）・変換・`text-anchor`・`dominant-baseline`（Chromium と同じ位置）・`dx` / `dy` を解いて、描画命令（`DiagramDrawing`）にする。結果は `Job` 経路で UI に戻り、描画命令のまま図の結果のキャッシュ（`DiagramCache`。3.12.3）に置く。外の画像（`<image>`）は文書を開いただけで外と通信しないよう読まずに場所を空けたまま描き、辺の動き（`<animate>` と、動きを止める規則だけの `<style>`）は描かない。許可リストのほかの要素を含む図は描かず、`DiagramError::Kind::Unsupported`（「この図は描画できません」）にする。mermaid が受け付けないコード（ASCII だけを受け付ける sankey に日本語を書いた図など）は、mermaid の文言の 1 行目を枠に出す。本書の図でこれになるのは、その sankey の 1 つだけである。
+図はブラウザを使わずに描く。`MermaidEngine` が bg の `TaskScheduler` のワーカーで mermaid（v13。DOM を使わずに SVG を作る）を QuickJS-ng で動かし、文字の幅と行の高さは mermaid の `measurer`（`width` と `metrics`）を `DiagramTextMeasurer`（DirectWrite）につないで測る。設定は `securityLevel: 'strict'`、テーマは GitHub と同じ見た目の `classic`（ダークは `classic-dark`。図に書いた設定が優先する）、`output.cssVariables: false` で、mermaid は色と書体を表示の属性に確定させて書く。出てきた SVG は `DrawingFromMermaidSvg` が mermaid の SVG の許可リスト（要素と属性）の範囲で、継承・色（16 進・色名・`rgb()`・`hsl()`。mermaid のテーマが書くのは 16 進と色名で、`lab()`・`color-mix()` など CSS Color 4 と 5 で入った書き方は利用者が図に書いたときだけ届くので読まず、その宣言を捨てる）・変換・`text-anchor`・`dominant-baseline`（Chromium と同じ位置）・`dx` / `dy` を解いて、描画命令（`DiagramDrawing`）にする。結果は `Job` 経路で UI に戻り、描画命令のまま図の結果のキャッシュ（`DiagramCache`。3.12.3）に置く。外の画像（`<image>`）は文書を開いただけで外と通信しないよう読まずに場所を空けたまま描き、辺の動き（`<animate>` と、動きを止める規則だけの `<style>`）は描かない。許可リストのほかの要素を含む図は描かず、`DiagramError::Kind::Unsupported`（「この図は描画できません」）にする。mermaid が受け付けないコード（ASCII だけを受け付ける sankey に日本語を書いた図など）は、mermaid の文言の 1 行目を枠に出す。本書の図でこれになるのは、その sankey の 1 つだけである。
 
 数式もブラウザを使わずに描く。`MermaidEngine` の同じランタイムで KaTeX（`katex.min.js`）を動かして HTML 出力（`output: 'html'`、`displayMode`）を作り、`LayoutKatexHtml` が katex.css の使う範囲の CSS（vlist の表・inline-block・相対位置・絶対位置の SVG・`.katex-sizing` の大きさ）を解いて描画命令（`MathDrawing`。字形の並び・枠の矩形・SVG の path）にする。KaTeX は縦の位置と高さを自分で決めて em で書くので、解くのは横の並びと字幅だけでよい。書体は KaTeX の 20 書体（woff2、260KB）を EXE に埋め込み、使う書体だけを初めて使うときに DirectWrite で展開して読む（`KatexAssets`。展開したものを DirectWrite に写させない）。KaTeX の書体は GSUB・GPOS・kern の表を持たないので、字幅は送り幅の和で Chrome と一致する。KaTeX の書体に無い文字（`\text{}` の日本語など）は、本文と同じくシステムのフォールバックに尋ねる。描き方は Chrome に合わせ、罫線（分数の線など）の太さは CSS px に切り捨てて 1px 未満は 1px、SVG の箱とベースラインは装置の画素に合わせる。KaTeX の対応一覧と本書の 927 式を Edge で描いた KaTeX と比べると、幅の差は中央値 0.008px、1 画素のずれを許した画素の差は中央値 0% だった。大きさは KaTeX の CSS と同じ本文の 1.21 倍、`align` などの自動の式番号は数式ごとに (1) から振って式の右に置く。数式は `\color` などで指定した色だけを持ち、指定の無い部分は描くときに周りの文字の色で描く（指定した色はダークモードでも変えず、`\colorbox` の背景も指定どおり描く。GitHub と同じ。#412）。
 
@@ -1726,7 +1711,7 @@ KaTeX は 1 式 平均 0.2ms（最大 3ms ほど）、配置は 15µs ほどな�
 
 `MermaidRenderer` は `mendo_core` に入る。埋め込みリソース（mermaid・KaTeX・書体）から `MermaidEngine` を作るのは `Init` に渡す `EngineFactory` で、本番は `CreateBundledEngine` を、テストはビルドで作ったバイトコードから作る（テストの exe はリソースを持たない）。`ResourceManager` と `ClipboardManager` は `IMermaidRenderer` 越しに使い、テストでは mock を渡す。
 
-描画と図の文字の組みは UI スレッドで行わない。どちらも `Job` 経路に流し、バックグラウンド `TaskScheduler` で描画命令を作るか、覚えた描画命令の文字を組む。`Job` は仕事の種類（`JobWork`: mermaid で描く `Render`・キャッシュにある描画命令の文字を組む `Layout`）と、結果（`JobOutcome` の variant: 返しただけの `JobDropped`・描画命令の `JobDrawing`・描けなかった `JobFailed`・インライン数式の `JobMaths`）を持つ。同時に描く数の枠を使うのは `Render` だけ。`JobDrawing` には worker で組んだ図の文字の並び（`DiagramTextLayouts`）も入れ、UI スレッドの記録では描くだけにする（記録の 8 割は文字を組む手間）。完了は `app_msg::MERMAID_JOB_DONE` で通知され、UI スレッドの `ProcessJobResults` が描画命令をコマンドリストに記録して図の結果のキャッシュに置き、結果が出たものがあれば `on_update_` をまとめて 1 回呼ぶ。記録した後の文字の並びは worker で捨てる。1 回の転送は `kImportSliceBudget`（4ms）までで、残した分は `HasLeftoverJobResults` が真になり、メッセージループの空き時間（`App::RunIdleWork`）で続ける。覚えた図を記録できなければその項目を捨てて描き直し、描いた直後の図が記録できなければエラーとして確定させる。投入済みでまだ始まっていない表示用の要求（描画も文字の組みも）は `DropQueued` / `Shutdown` で世代（`drop_gen_`）を進めて取り消す（ImageLoader の `drop_gen_` と同じ）。worker は世代が変わっていれば描かず・組まずに `JobDropped` で返し、UI は要求中の印だけを外す。`MermaidEngine` は描き始める前にも世代を確かめ、描いている途中の表示用の図も割り込みで止める（`MermaidEngine::Render` の `StaleWhen`。`Shutdown` は `MermaidEngine::Cancel` で止める）。止めたランタイムは JS が途中のまま（`finally` も走らない）なので、使い回さずに捨てる。インライン数式は取り消すと頼み直す契機が無いので、世代が変わっても描く。
+描画と図の文字の組みは UI スレッドで行わない。どちらも `Job` 経路に流し、バックグラウンド `TaskScheduler` で描画命令を作るか、覚えた描画命令の文字を組む。`Job` は仕事の種類（`JobWork`: mermaid で描く `Render`・キャッシュにある描画命令の文字を組む `Layout`）と、結果（`JobOutcome` の variant: 返しただけの `JobDropped`・描画命令の `JobDrawing`・描けなかった `JobFailed`・インライン数式の `JobMaths`）を持つ。同時に描く数の枠を使うのは `Render` だけ。`JobDrawing` には worker で組んだ図の文字の並び（`DiagramTextLayouts`）も入れ、UI スレッドの記録では描くだけにする（記録の 8 割は文字を組む手間）。完了は `app_msg::MERMAID_JOB_DONE` で通知され、UI スレッドの `ProcessJobResults` が描画命令をコマンドリストに記録して図の結果のキャッシュに置き、結果が出たものがあれば `on_update_` をまとめて 1 回呼ぶ。記録した後の文字の並びは worker で捨てる。1 回の転送は `kImportSliceBudget`（4ms）までで、残した分は `HasLeftoverJobResults` が真になり、メッセージループの空き時間（`App::RunIdleWork`）で続ける。記録できない図は、覚えた図も描いた直後の図もエラーとして確定させる（同じコードを描き直しても同じ描画命令になる。デバイスが変われば `ResetDevice` がエラーを捨てる）。投入済みでまだ始まっていない表示用の要求（描画も文字の組みも）は `DropQueued` / `Shutdown` で世代（`drop_gen_`）を進めて取り消す（ImageLoader の `drop_gen_` と同じ）。worker は世代が変わっていれば描かず・組まずに `JobDropped` で返し、UI は要求中の印だけを外す。`MermaidEngine` は描き始める前にも世代を確かめ、描いている途中の表示用の図も割り込みで止める（`MermaidEngine::Render` の `StaleWhen`。`Shutdown` は `MermaidEngine::Cancel` で止める）。止めたランタイムは JS が途中のまま（`finally` も走らない）なので、使い回さずに捨てる。インライン数式は取り消すと頼み直す契機が無いので、世代が変わっても描く。
 
 #### 3.12.3 DiagramCache — 図の結果のキャッシュ
 
@@ -1783,8 +1768,6 @@ struct NavEntry {
 
 class NavHistory {
 public:
-    static constexpr size_t MAX_HISTORY = 1024;
-
     // 表示中の文書の中の移動。別の文書の読み込み中は、読み込みより前の移動として積む (取り消しても残る)。
     void Push(NavEntry current);
     // 別ファイルを開く前の仮の Push。ロード結果で確定 (CommitOpened) か取り消し (RollbackPending / FailPending) をする。
@@ -1803,8 +1786,8 @@ public:
     size_t ForwardSize() const noexcept;
 
 private:
-    std::deque<NavEntry> back_stack_;      // 確定した履歴
-    std::deque<NavEntry> forward_stack_;
+    std::vector<NavEntry> back_stack_;     // 確定した履歴
+    std::vector<NavEntry> forward_stack_;
     struct Settled {};
     struct PendingOpen { NavEntry left; };                     // 別のファイルを開いている (PushPending)
     struct PendingTraverse { int steps = 0; NavEntry left; };  // 戻る/進むで移動している。steps は確定した履歴の上の移動数 (負は戻る)
@@ -1812,7 +1795,7 @@ private:
 };
 ```
 
-戻る/進むスタックは `NavEntry` をそのまま `std::deque` に積み、各エントリがファイルパスを持つ（履歴は最大 1024 件程度なので、パスのインターン化は行わない）。容量を超えたら最古のエントリを捨てる。位置はノード単位で表現するため、ファイルが編集されて絶対 y 座標が変わっても同一ノードに戻れる。
+戻る/進むスタックは `NavEntry` をそのまま `std::vector` に積み、各エントリがファイルパスを持つ（ユーザーの移動のたびに 1 件積むだけなので、パスのインターン化は行わない）。件数に上限は設けない（上限が要るほど溜まらない）。位置はノード単位で表現するため、ファイルが編集されて絶対 y 座標が変わっても同一ノードに戻れる。
 
 別ファイルへの移動（`PushPending` と、別ファイルへの `GoBack` / `GoForward`）は確定待ち（`pending_` の `PendingOpen` / `PendingTraverse`）にし、確定するまで両スタックを変えない。ロードが終わったら `DocumentOpenedAction` で `CommitOpened` し、表示していた文書は差し替えた時点の位置（`DocumentOpenedAction::left`。読み込みの間にスクロールや見出しへの移動をした分を含む）で履歴に入る。取り消し（次のロードの開始など）なら `RollbackPending` で確定待ちを捨てるだけでよい。失敗（`LoadFailedAction`）なら `FailPending` で、戻る/進むの移動先だったファイルも履歴から外す（残すと押すたびに同じファイルで失敗し、その先の履歴へ移れない）。開けなかったファイルの分だけ履歴が重複したり、戻る/進むの位置がずれたりしないためである。ロード中に次の操作が来たら、ロード中の文書はまだ表示されていないので、`PushPending` は前の仮の操作を置き換え、戻る/進むの連続はロード中の移動先を起点に続ける（確定した履歴の上の移動数 `PendingTraverse::steps` を足していき、続けた操作は `RollbackPending` でまとめて取り消す）。表示中のファイル内への戻る/進む（続けて押して表示中の文書へ戻ったときを含む）はロードを伴わないので、その場で確定する（`CommitPending`）。`Push` は確定待ちを確定させず、別の文書の読み込み中なら読み込みより前の移動として積む（取り消しても残る）。同じファイルの開き直しはリロードとして終わり確定が来ないので、`PushPending` ではなく `Push` で積む。
 
@@ -2037,7 +2020,7 @@ graph LR
 | Markdownペイン | 残り全幅 | 200px | Markdownコンテンツ |
 | スプリッタ | テーマ依存（`Theme::splitter_width`） | — | ペイン間の境界線 |
 
-ファイルペインの一覧は `FileExplorer`（`AppState::file_explorer`）が持つ。`SetDirectory` / `Refresh` は一覧を古いと印すだけで、列挙は次の `EnsureListed` まで遅らせる。`EnsureListed` を呼ぶのは表示中のファイルペインの描画（`App::BuildSidePaneState`）・起動時・「現在のファイルを表示」だけなので、非表示の間は列挙しない（起動時やファイルを開くたびの I/O を省く）。列挙は `SetAsyncLister` で渡した `AsyncFileLister`（`file_explorer.h`）が専用スレッドで行い、`FILE_LISTED` で受けた結果を `ApplyListing` で差し替える（届くまで一覧は前のまま）。同じフォルダの列挙が走っている間の要求は 1 つにまとめ、終わってから最新の要求で 1 回だけ列挙し直す（切断されたネットワークドライブのように列挙が止まるフォルダで更新を繰り返しても、止まったスレッドが溜まらない）。ほかのフォルダは止まった列挙を待たせないよう別のスレッドで列挙する。`GetEntries` は副作用の無い accessor。列挙し直すたびに世代 (`GetGeneration`) が進み、ツールチップは項目 index と世代の組で対象を識別する。
+ファイルペインの一覧は `FileExplorer`（`AppState::file_explorer`）が持つ。`SetDirectory` / `Refresh` は一覧を古いと印すだけで、列挙は次の `EnsureListed` まで遅らせる。`EnsureListed` を呼ぶのは表示中のファイルペインの描画（`App::BuildSidePaneState`）・起動時・「現在のファイルを表示」だけなので、非表示の間は列挙しない（起動時やファイルを開くたびの I/O を省く）。列挙は `SetAsyncLister` で渡した `AsyncFileLister`（`file_explorer.h`）が専用スレッドで行い、`FILE_LISTED` で受けた結果を `ApplyListing` で差し替える（届くまで一覧は前のまま）。止まった列挙（切断されたネットワークドライブなど）を待たせないよう要求ごとに別のスレッドで列挙し、古い要求の結果は `AsyncFileLister::Take` と `ApplyListing` が捨てる。`GetEntries` は副作用の無い accessor。列挙し直すたびに世代 (`GetGeneration`) が進み、ツールチップは項目 index と世代の組で対象を識別する。
 
 ---
 
@@ -2346,11 +2329,11 @@ public:
 
 大文字小文字を無視する検索でも文書の小文字コピーは持たない。クエリだけを ASCII 小文字にし、`ascii_util::Find`（`fold` = true）が走査しながら文書側を畳み込む（畳み込むのは ASCII 英字だけ）。クエリに ASCII 英字が無ければ通常一致と結果が同じなので、畳み込みを省く（`fold` = false）。テーブルは `concat_text` を 1 回だけ走査し、セル区切りをまたぐヒットを除いてセル単位のマッチに振り分ける。UTF-16 位置（`start_w` / `length_w`）は `Utf16OffsetCursor` が最初のヒットから前方へ数えて求め、ノード全文を UTF-16 に変換しない。パーサが改行を挟まずに区切った継ぎ目では、前のノードの末尾とクエリ長 − 1 バイトの続きだけをつないで探し、またぐマッチを前のノードに置く（3.6.6）。
 
-前回の検索を調べ切っていて（上限で打ち切っていない）、比べ方（`fold`）が同じまま、クエリを後ろへ伸ばしただけなら、`BeginSearch` は前回マッチのあったノードだけを候補（`candidate_nodes_`）にして調べる（新しいクエリが現れるノードには前回のクエリも現れる）。継ぎ目をまたいだマッチの続きのノードは、またいだ分を飛ばして探したので、マッチが無くても候補に入れる。リロードの `KeepMatchesOfUnchangedNodes` の後は変わった範囲のマッチが抜けているので、次の検索では絞り込まない。`Hide` は候補の確保も返す。
+クエリを後ろへ伸ばしても、前回マッチのあったノードに絞り込まず、いつも全ノードを最初から調べる。時間で区切って調べるので巨大な文書でも入力は止まらず、前回の結果に頼る状態を持たない。
 
 #### 3.21.2 検索バー（UI制御）
 
-検索バーの UI 状態（キャレット、選択範囲、IME 組成文字列、入力欄の UTF-16 クエリ）は `SearchGroup`（`app_state.h`）がデータとして持ち、変えるのは reducer だけ（`reducer.cpp` の検索バーの関数群）。再描画・フォーカス・ビープは `effect::InvalidateWindow` / `SearchFocus` / `SearchUnfocus` / `Beep` として積み、`App::Execute` に任せる。表示中は常に入力欄がフォーカスを持つ。そのため本文を選んでもコピーのキー（`Ctrl+C`・`Ctrl+Insert`）は入力欄に届く。`HandleSearchEditKeyDown` は欄に選択が無ければ本文のコピーに回し、本文を選ぶと `Reduce` が前後の本文の選択を比べて欄の選択を畳む（`SearchFocus` でキャレットだけ残す）ので、後から選んだほうがコピーされる。欄の選択のコピーと切り取り（`Ctrl+C`・`Ctrl+X` の `WM_CHAR` と、`Ctrl+Insert`・`Shift+Delete` の `WM_COPY`・`WM_CUT`）は EDIT に任せず、`Win32Window::CopySearchEditSelection` が `ClipboardManager::CopyPlainText` で書く。EDIT はほかのプロセスがクリップボードを開いていると黙って失敗するので、本文のコピーと同じく開き直して書き、書けなければ知らせる。切り取りは書けたときだけ消す。ホバーは `ViewState::hover.search_bar`（`BuildSearchBarRenderState` が `SearchBarRenderState::hovered` に詰める）、入力欄のドラッグ選択は `ViewState::drag`（`left_drag::SearchInput`、起点は `anchor`）が持つ（3.3）。
+検索バーの UI 状態（キャレット、選択範囲、IME 組成文字列、入力欄の UTF-16 クエリ）は `SearchGroup`（`app_state.h`）がデータとして持ち、変えるのは reducer だけ（`reducer.cpp` の検索バーの関数群）。再描画・フォーカス・ビープは `effect::InvalidateWindow` / `SearchFocus` / `SearchUnfocus` / `Beep` として積み、`App::Execute` に任せる。表示中は常に入力欄がフォーカスを持つ。そのため本文を選んでもコピーのキー（`Ctrl+C`・`Ctrl+Insert`）は入力欄に届く。`HandleSearchEditKeyDown` は欄に選択が無ければ本文のコピーに回し、本文を選ぶと `Reduce` が前後の本文の選択を比べて欄の選択を畳む（`SearchFocus` でキャレットだけ残す）ので、後から選んだほうがコピーされる。欄の選択のコピーと切り取り（`Ctrl+C`・`Ctrl+X` の `WM_CHAR` と、`Ctrl+Insert`・`Shift+Delete` の `WM_COPY`・`WM_CUT`）は EDIT に任せる。ほかのプロセスがクリップボードを開いていると EDIT は黙って失敗するが、押し直せば済むので、本文のコピーのように開き直して書き、書けなければ知らせる横取りはしない。ホバーは `ViewState::hover.search_bar`（`BuildSearchBarRenderState` が `SearchBarRenderState::hovered` に詰める）、入力欄のドラッグ選択は `ViewState::drag`（`left_drag::SearchInput`、起点は `anchor`）が持つ（3.3）。
 
 マッチへスクロールするときの MD ペイン高さとスクロール上限は `AppState` から求める（`MdScrollInfo(state)` の `content_height` と `max_scroll`）。App に頼むのはマッチのノードの計測だけで、`Reduce` の引数 `NodeLayoutAccess&` で頼む（3.4.1）。タイマーは持たない。キャレットは点滅させず、フォーカス中かつウィンドウがアクティブな間は常時表示する（点滅タイマーが約 530ms ごとに全画面再描画を起こしていたため廃止した）。`SearchBarRenderState::caret_visible` は `BuildSearchBarRenderState` が `WindowState::window_active` から詰める。
 
@@ -2401,13 +2384,12 @@ SearchBarRenderState BuildSearchBarRenderState(const AppState& state);   // hove
 
 ### 3.22 ContextMenu — カスタムコンテキストメニュー
 
-`ContextMenu` は Win32 のシステムメニューの代わりに、Direct2D で自前描画するカスタムコンテキストメニュー。実装は `context_menu.cpp`（mendo_core 入り）にまとまっている。ウィンドウ・モーダルループ・背景や縁の描画は設定ダイアログと共用の土台 `PopupWindow<Derived>`（`popup_window.h`）が持ち、`ContextMenu` は項目とレイアウト・描画・ヒットテストだけを書く。描画先は本体の描画デバイス（`PopupEnv` の `d3d` / `device`）があればそのスワップチェーンの DeviceContext、無ければ SOFTWARE の `HwndRenderTarget`。
+`ContextMenu` は Win32 のシステムメニューの代わりに、Direct2D で自前描画するカスタムコンテキストメニュー。実装は `context_menu.cpp`（mendo_core 入り）にまとまっている。ウィンドウ・モーダルループ・背景や縁の描画は設定ダイアログと共用の土台 `PopupWindow<Derived>`（`popup_window.h`）が持ち、`ContextMenu` は項目とレイアウト・描画・ヒットテストだけを書く。描画先は本体の描画デバイス（`PopupEnv` の `d3d` / `device`）に作るスワップチェーンの DeviceContext。本体のデバイスが無い間（作り直しを待つ間）は開かず、開いている間に描けなくなったら閉じる。
 
 ```cpp
 // ui_types.h。ポップアップ (右クリックメニュー・設定ダイアログ) に渡す本体の資源。App::MakePopupEnv が作る
 struct PopupEnv {
-    ID2D1Factory*   d2d_factory = nullptr;
-    ID3D11Device*   d3d = nullptr;      // 本体の描画デバイス。無ければ SOFTWARE の描画先で描く
+    ID3D11Device*   d3d = nullptr;      // 本体の描画デバイス。無ければ開かない
     ID2D1Device*    device = nullptr;
     IDWriteFactory* dwrite_factory = nullptr;
     const Theme*    theme = nullptr;
@@ -2963,19 +2945,12 @@ classDiagram
         <<union>>
         +NodeTableData* table
         +int32_t list_number
-        +CodeLead code_lead
-    }
-
-    class CodeLead {
-        +uint32_t length
-        +uint32_t type (8 bit の SyntaxTokenType)
-        +uint32_t state (残りの bit の SyntaxLexState)
     }
 
     class NodeTableData {
         +string_view concat_text (SoA。TextArena 上)
         +vector~TextRun~ all_runs
-        +vector~uint32_t~ cell_text_starts / cell_run_starts (run の無い表では空)
+        +vector~uint32_t~ cell_text_starts / cell_run_starts
         +vector~TableAlign~ aligns
         +uint32_t row_count
         +uint16_t col_count
@@ -2992,12 +2967,11 @@ classDiagram
     Node "1" --> "*" TextRun
     Node "1" *-- "1" Payload
     Payload --> "0..1" NodeTableData : Table
-    Payload *-- CodeLead : 区切ったコードの続き
 ```
 
 画像はノードのテキスト（表はセル）の中の `kImage` の run（範囲は alt）で、ノードが持つのは Markdown に書かれた `src` だけである（`Node::image_src(run)` / `image_srcs()`。src はリンク URL の配列の後ろに続けて置き、run の `image_slot` で引く。1 ノード `kMaxImageSlots` = 255 個まで）。読み込んだ画像の幅・高さはパース結果ではないので `Node` には置かず、`InlineImageTable` が持つ（3.26）。
 
-`Node` は自分では何も所有しない trivially copyable なビューで、`static_assert(sizeof(Node) == 64)` と `static_assert(std::is_trivially_copyable_v<Node>)` で退行を検出する。ノード種別ごとのデータは 8B の union `payload_` に 1 つだけ置き、どれを読むかは `type` で決まる（`list_number` は `flags_` の `kListOrdered`、`code_lead` は `kHasCodeLead` で判定する）。Table は `Document` が `unique_ptr` で所有する `NodeTableData` を指し、区切ったコードブロックの続きは前のノードから続くトークンの長さと種類、その後ろから字句解析を始める状態（`code_lead`）を持つ。Alert のラベル長は payload に持たず、`kHasAlertLabel` が立っていれば `AlertType` から `AlertLabelLength` で求める（3.6.4）。`heading_level` / `code_language` / `flags_` / `image_src_count_` は末尾の 1 バイト領域に置く。`heading_level` と `code_language` は不変条件を持たない素のフィールドで、設定するのは見出し (`heading_level`) と CodeBlock・Diagram (`code_language`) だけなので、ほかのノードでは既定値の 0 / `SyntaxLanguage::None` のまま。`flags_` は `kListOrdered`・`kTaskChecked`・`kHasChildBlocks`（loose list の LI が中身を子ブロックに持つ）・`kHasAlertLabel` と、長いテキストを区切ったノードの並びを表す `kContinuesPrev`・`kContinuesNext`・`kNewlineBeforeChunk`（3.6.6）、`code_lead` を持つかの `kHasCodeLead` を持つ。
+`Node` は自分では何も所有しない trivially copyable なビューで、`static_assert(sizeof(Node) == 64)` と `static_assert(std::is_trivially_copyable_v<Node>)` で退行を検出する。ノード種別ごとのデータは 8B の union `payload_` に 1 つだけ置き、どれを読むかは `type` で決まる（`list_number` は `flags_` の `kListOrdered` で判定する）。Table は `Document` が `unique_ptr` で所有する `NodeTableData` を指す。Alert のラベル長は payload に持たず、`kHasAlertLabel` が立っていれば `AlertType` から `AlertLabelLength` で求める（3.6.4）。`heading_level` / `code_language` / `flags_` / `image_src_count_` は末尾の 1 バイト領域に置く。`heading_level` と `code_language` は不変条件を持たない素のフィールドで、設定するのは見出し (`heading_level`) と CodeBlock・Diagram (`code_language`) だけなので、ほかのノードでは既定値の 0 / `SyntaxLanguage::None` のまま。`flags_` は `kListOrdered`・`kTaskChecked`・`kHasChildBlocks`（loose list の LI が中身を子ブロックに持つ）・`kHasAlertLabel` と、長いテキストを区切ったノードの並びを表す `kContinuesPrev`・`kContinuesNext`・`kNewlineBeforeChunk`（3.6.6）を持つ。
 
 > **Why**: ノード配列（`ReservedArray`。予約したアドレス空間をコミットして写さずに伸ばす）を予約し直すときの写しを memcpy で済ませるため、ノードには所有するメンバを置かない。`TextArena` のチャンク化と合わせて、100MB の文書でパース後のコミットが 162MB → 82MB に減った。
 
@@ -3021,18 +2995,13 @@ uint32_t alert_label_length() const noexcept;    // AlertLabelLength(alert_type)
 bool continues_prev() const noexcept;            // 区切ったテキストの続き (前のノードと同じブロック)
 bool continues_next() const noexcept;            // 次のノードが続き
 bool newline_before_chunk() const noexcept;      // 前のノードとの間の改行を、区切るときに取り除いた
-uint32_t code_lead_length() const noexcept;      // 区切ったコードの続きで、前から続くトークンが先頭から占める長さ (無ければ 0)
-SyntaxTokenType code_lead_type() const noexcept; // その種類 (kHasCodeLead が立っていなければ Plain)
-SyntaxLexState code_lex_state() const noexcept;  // 続くトークンの後ろから字句解析を始めるときの状態 (CSS・HTML・YAML など)
-// payload に書いて kHasCodeLead を立てる。Plain なら長さを 0 にし、長さも状態も 0 なら立てない
-void set_code_lead(uint32_t length, SyntaxTokenType type, SyntaxLexState state) noexcept;
 void set_list_number(int32_t number) noexcept;   // payload に書いて kListOrdered を立てる
 // 先頭 link_count 個がリンク URL、残りが画像の src (image_slot の順)
 void SetLinkUrlsAndImageSrcs(std::span<const std::string_view> urls, size_t link_count) noexcept;
 void set_has_alert_label() noexcept;             // kHasAlertLabel を立てる。alert_type を先に決める
 ```
 
-リロードで中身が同じノードの計測結果を引き継ぐときの照合（`FindUnchangedEnds`、`document_utils.h`。比較本体は `document_utils.cpp` 内部の `NodeContentEquals`）は、ノードが指す先の内容（テキスト・`runs`・URL・画像の `src`・表）と `flags_`、区切ったコードの続きの先頭のトークン（`code_lead_*`）と字句解析を始める状態（`code_lex_state`）を比べる。表は `NodeTableData` の既定の `operator==` で比べる。
+リロードで中身が同じノードの計測結果を引き継ぐときの照合（`FindUnchangedEnds`、`document_utils.h`。比較本体は `document_utils.cpp` 内部の `NodeContentEquals`）は、ノードが指す先の内容（テキスト・`runs`・URL・画像の `src`・表）と `flags_` を比べる。区切ったコードの続きのノードは自分のテキストだけで色分けするので、前のノードが変わっても中身が同じなら変わらなかったノードに数える。表は `NodeTableData` の既定の `operator==` で比べる。
 
 ### 4.2 LayoutCache
 
@@ -3072,7 +3041,7 @@ classDiagram
 
     class Aux {
         +ComPtr~IDWriteTextLayout~ text_layout
-        +float first_line_height / natural_code_width / image_min_width
+        +float natural_code_width / image_min_width
         +vector~InlineCodeBg~ inline_code_bgs
         +vector~SyntaxToken~ syntax_tokens
         +unique_ptr~TableLayoutData~ table_layout
@@ -3110,11 +3079,11 @@ classDiagram
     Aux "1" --> "0..1" TableLayoutData
 ```
 
-`NodeLayoutEntry` は全ノード分並ぶので、全ノードで要る高さ・実測キャッシュ・dirty フラグ・寸法を待って仮に組んだ印（`pending_inline`）だけを直に持ち (24B)、テキストレイアウトやエフェクト状態など計測・描画したノードでしか使わないものは `Aux` に置いて必要になったときに確保する。既定値を書く setter（`set_first_line_height(0.0f)` など）は `Aux` を確保しない。evict では `Aux` ごと解放し (行単位 evict するテーブルは列幅・行高さを残す)、ズームの全無効化ではテーブル幾何も含めて捨てる (旧倍率の幾何は計測で全部作り直すので使い道がない)。`IDWriteTextLayout` の解放は 1 個 2〜3µs かかり、ズームや巨大な表の evict では数千〜数十万個になるので、捨てたレイアウトは `ReleasedLayouts` に溜め、`App::RunIdleWork` が多ければワーカーへ渡して解放する。文書を差し替えたときの旧 `LayoutCache` も、D2D のコマンドリストを持つ図だけ UI スレッドで捨て（`ReleaseDiagrams`）、残りはワーカーで捨てる。ノードの Y 位置は `entries_` とは別の連続配列 `tops_` に持つ（SoA）ので、高さが変わったときの後続ノードの一括シフト（`ShiftTops`）がエントリ全体をなめない。さらに Top は 4096 件ごとのブロック内の値とブロックのオフセット（`top_block_offsets_`）に分けて持ち、ずらしを同じブロックの残りとブロック数ぶんの書き換えで済ませる。CodeBlock の構文トークン（`syntax_tokens`、UTF-16 位置）は計測ワーカーが `text_layout` と一緒に作り、描画時のグリフランの色分けに使う。
+`NodeLayoutEntry` は全ノード分並ぶので、全ノードで要る高さ・実測キャッシュ・dirty フラグ・寸法を待って仮に組んだ印（`pending_inline`）だけを直に持ち (24B)、テキストレイアウトやエフェクト状態など計測・描画したノードでしか使わないものは `Aux` に置いて必要になったときに確保する。既定値を書く setter（`set_natural_code_width(0.0f)` など）は `Aux` を確保しない。evict では `Aux` ごと解放し (行単位 evict するテーブルは列幅・行高さを残す)、ズームの全無効化ではテーブル幾何も含めて捨てる (旧倍率の幾何は計測で全部作り直すので使い道がない)。`IDWriteTextLayout` の解放は 1 個 2〜3µs かかり、ズームや巨大な表の evict では数千〜数十万個になるので、捨てたレイアウトは `ReleasedLayouts` に溜め、`App::RunIdleWork` が多ければワーカーへ渡して解放する。文書を差し替えたときの旧 `LayoutCache` も、D2D のコマンドリストを持つ図だけ UI スレッドで捨て（`ReleaseDiagrams`）、残りはワーカーで捨てる。ノードの Y 位置は `entries_` とは別の連続配列 `tops_` に持つ（SoA）ので、高さが変わったときの後続ノードの一括シフト（`ShiftTops`）がエントリ全体をなめない。さらに Top は 4096 件ごとのブロック内の値とブロックのオフセット（`top_block_offsets_`）に分けて持ち、ずらしを同じブロックの残りとブロック数ぶんの書き換えで済ませる。CodeBlock の構文トークン（`syntax_tokens`、UTF-16 位置）は計測ワーカーが `text_layout` と一緒に作り、描画時のグリフランの色分けに使う。
 
 遅延レイアウトで計測する dirty が残っているかは `LayoutCache` 自身が `HasDirtyNodes()` として持ち、`LayoutEngine` が計測のたびに決め直す。キャッシュと一緒に動くので、推定直後（true）のキャッシュを文書ごと差し替えても遅延レイアウトが拾う。
 
-`TableLayoutData` は `unique_ptr` でテーブルノードのみ確保される。セルレイアウトは行ごとの配列（`row_layouts_`。初めてセルを置くときに作り、layout を持たない行は null）で持ち、セルは `CellIndex`（`row * col_count + col`）で引く（セルごとに持つと、巨大な表で可視 ±数画面の行のほかは null の `ComPtr` が並び、20 万行 20 列の表を組むと commit 64.3MB、行ごとにして 34.9MB）。`natural_col_widths` / `cell_natural_widths` などをまとめて管理する。セルのレイアウトは自然幅を測るために無限幅で作り（列の揃えは作るときに付ける）、左揃えで列幅に収まるセルはそのまま使う（`ApplyCellWidth`。折り返さないので行組みは同じで、列幅を付けると組み直しになる）。幅が変わったかはレイアウト自身の `GetMaxWidth` で判定し、変わらなければ `GetMetrics` が計測済みの高さを返すだけなので、セルごとの高さや適用幅は持たない。エントリは中身の同じノードの間でしか移らないので、行数と列数は確保したときに決まり、セル単位・行単位の配列もそのときに表の大きさで確保する。`MeasureTable` は `BuildTable` でローカルに組み、全セルを測って幾何を確定（`FinalizeTableLayout` の `CommitGeometry`）してから `NodeLayoutEntry::set_table_layout` で置くので（1 万セルを超える表の最初の計測は、`TableMeasureJobs` が計測ワーカーで `BuildTable` を呼んで組み、組み終えるまで表は推定の高さのまま中身を描かない）、`table_layout()` があれば描画とヒットテストに要る幾何（`col_widths` / `row_heights` / `col_cum_x` / `row_cum_y`）は揃っている。幅も合っているかは `GeometryValidAt` で分かる。幅が変わっても組み直すまでは前の幅の幾何のまま残り（見えている表は描く前に組み直す）、推定が `entry.height` だけを伸ばしても、同じ幅の早道は幾何の高さ（`TotalHeight`）で確定し直す。`table_layout()` の無いテーブルは描かず、ヒットテストもしない（推定の行高さで描く線形のフォールバックは持たない）。表の総幅は `TableWidth`（`col_cum_x` の末尾）、列の刻み幅は `ColumnStep`、セル本文の原点は `TableCellTextOrigin` で求め、描画とヒットテストが同じ式を使う。インラインコードの背景は行ごとの配列 `row_code_bgs`（各行は列の昇順）で持ち、インラインコードを含むテーブルだけ `row_count` 分確保して行の計測で作り直す。描画は行の背景を列の昇順に読み進め、セルごとに行の全件を見ない。行単位 evict（`EvictInvisibleTableRows` が呼ぶ `TableLayoutData::EvictRowsOutside`）はセルレイアウトが生存しうる行範囲 `live_rows_`（`IndexRange`。ノードの `text_layout` の `live_nodes_` も同じ型）のうち keep 範囲外の差分だけを捨て、背景は幅が変わらない限り有効なので残す。evict 済みの行の印（`row_evicted_`）・その数・生存範囲は互いに揃っている必要があるので private にし、`TableLayoutData` のメンバ（`EvictRowsOutside` / `MarkRowRestored` / `MarkAllRowsEvicted`）だけが書き換える。初回の計測（`MeasureTableCells`）は列幅を決めるために全セルを測るが、`kMaxKeptTableCells`（1024）を超える表はセルの自然幅と折り返さない高さ（`cell_nowrap_heights`）だけを残してレイアウトを捨て、全行を evict 済みにする（セルのレイアウトは 1 個 7KB ほどあり、5 万行 6 列の表で 2GB になる）。このとき列ごとに中身（テキストと装飾）が同じセルは最初の 1 つだけを測り、残りはその値を使う（`FindRepresentativeCells`。状態や種別のような同じ値が並ぶ表では計測が 4 割ほど縮む）。見出し行は書式が違うので対象にしない。evict 中の行の高さは、列幅に収まるセルは折り返さない高さそのもの、収まらないセルは折り返しの行数を見積もった値で、行が可視になって `RestoreEvictedTableRows` が作り直したときに実測へ揃える。
+`TableLayoutData` は `unique_ptr` でテーブルノードのみ確保される。セルレイアウトは行ごとの配列（`row_layouts_`。初めてセルを置くときに作り、layout を持たない行は null）で持ち、セルは `CellIndex`（`row * col_count + col`）で引く（セルごとに持つと、巨大な表で可視 ±数画面の行のほかは null の `ComPtr` が並び、20 万行 20 列の表を組むと commit 64.3MB、行ごとにして 34.9MB）。`natural_col_widths` / `cell_natural_widths` などをまとめて管理する。セルのレイアウトは自然幅を測るために無限幅で作り（列の揃えは作るときに付ける）、左揃えで列幅に収まるセルはそのまま使う（`ApplyCellWidth`。折り返さないので行組みは同じで、列幅を付けると組み直しになる）。幅が変わったかはレイアウト自身の `GetMaxWidth` で判定し、変わらなければ `GetMetrics` が計測済みの高さを返すだけなので、セルごとの高さや適用幅は持たない。エントリは中身の同じノードの間でしか移らないので、行数と列数は確保したときに決まり、セル単位・行単位の配列もそのときに表の大きさで確保する。`MeasureTable` は `BuildTable` でローカルに組み、全セルを測って幾何を確定（`FinalizeTableLayout` の `CommitGeometry`）してから `NodeLayoutEntry::set_table_layout` で置くので（1 万セルを超える表の最初の計測は、`TableMeasureJobs` が計測ワーカーで `BuildTable` を呼んで組み、組み終えるまで表は推定の高さのまま中身を描かない）、`table_layout()` があれば描画とヒットテストに要る幾何（`col_widths` / `row_heights` / `col_cum_x` / `row_cum_y`）は揃っている。幅も合っているかは `GeometryValidAt` で分かる。幅が変わっても組み直すまでは前の幅の幾何のまま残り（見えている表は描く前に組み直す）、推定が `entry.height` だけを伸ばしても、同じ幅の早道は幾何の高さ（`TotalHeight`）で確定し直す。`table_layout()` の無いテーブルは描かず、ヒットテストもしない（推定の行高さで描く線形のフォールバックは持たない）。表の総幅は `TableWidth`（`col_cum_x` の末尾）、列の刻み幅は `ColumnStep`、セル本文の原点は `TableCellTextOrigin` で求め、描画とヒットテストが同じ式を使う。インラインコードの背景は行ごとの配列 `row_code_bgs`（各行は列の昇順）で持ち、インラインコードを含むテーブルだけ `row_count` 分確保して行の計測で作り直す。描画は行の背景を列の昇順に読み進め、セルごとに行の全件を見ない。行単位 evict（`EvictInvisibleTableRows` が呼ぶ `TableLayoutData::EvictRowsOutside`）はセルレイアウトが生存しうる行範囲 `live_rows_`（`IndexRange`）のうち keep 範囲外の差分だけを捨て、背景は幅が変わらない限り有効なので残す。evict 済みの行の印（`row_evicted_`）・その数・生存範囲は互いに揃っている必要があるので private にし、`TableLayoutData` のメンバ（`EvictRowsOutside` / `MarkRowRestored` / `MarkAllRowsEvicted`）だけが書き換える。初回の計測（`MeasureTableCells`）は列幅を決めるために全セルを測るが、`kMaxKeptTableCells`（1024）を超える表はセルの自然幅と折り返さない高さ（`cell_nowrap_heights`）だけを残してレイアウトを捨て、全行を evict 済みにする（セルのレイアウトは 1 個 7KB ほどあり、5 万行 6 列の表で 2GB になる）。このとき列ごとに中身（テキストと装飾）が同じセルは最初の 1 つだけを測り、残りはその値を使う（`FindRepresentativeCells`。状態や種別のような同じ値が並ぶ表では計測が 4 割ほど縮む）。見出し行は書式が違うので対象にしない。evict 中の行の高さは、列幅に収まるセルは折り返さない高さそのもの、収まらないセルは折り返しの行数を見積もった値で、行が可視になって `RestoreEvictedTableRows` が作り直したときに実測へ揃える。
 
 `DiagramEntry` の `width` / `height` は描画した図の実寸で、再計測（幅変更・ズーム）でも表示高さの計算に使う。デバイスロスト時の `InvalidateAllDiagramCommands()` はコマンドリストと描画命令を捨てても寸法は残す。図はビットマップを持たず、`commands`（描画命令を記録したコマンドリスト）を描き（スクロールの間だけ、見えている図を `DiagramBitmapCache` がビットマップに描いて写す）、`drawing`（描画命令）をクリップボードコピー・保存に使う。画面外へ出た図は `commands` と `drawing` を捨て（`ReleaseImage`。仮表示中の絵も）、寸法は残す（戻ったら図の結果のキャッシュの描画命令から記録し直す。3.12.3）。`error`（`DiagramError`。失敗の種類と、mermaid が返した文言）は描画失敗の理由で、空でなければ再要求しない（コードの書き換え・幅変更・テーマ変更・デバイスロストで消えて再試行の契機になる）。言語で変わる文言は持たずに描くときに引くので、言語を切り替えても前の言語の文言は残らない。`stale` は幅・テーマ・コードの変更で描き直す間、前の結果を仮に表示している印（`MarkStale`）で、プレースホルダへ戻って高さが 2 回変わるのを避ける。`DiagramEntry` は図のノードでしか使わないため、`diagrams_` は全ノード分の枠を持たず、ノード番号をキーにした `std::unordered_map<size_t, DiagramEntry>` として持つ。Mermaid の処理待ちは `DiagramEntry` を指さず、結果は `MermaidRenderer` のキャッシュに置かれ、要求し直したときに `RequestRender` が書き込む。確保は結果を書き込む `EnsureDiagram(i)` だけが行い、読み取り・描画・破棄は未確保なら `nullptr` を返す `FindDiagram(i)` を使うので、表示していない図ノードには確保しない。検索・選択のハイライトの矩形はキャッシュせず、可視範囲の前後の行にかかる分を毎フレーム引く（全選択のまま画面いっぱいの 15KB の和文を描いて 1 フレーム 34〜43µs）。
 
@@ -3234,7 +3203,7 @@ flowchart TD
     WIN --> PCHK{document_path<br>あり？}
     PCHK -->|Yes| PRELOAD[StartPreloadAsync<br>共有 scheduler で読み込み + パース + 推定]
     PCHK -->|No| PREP
-    PRELOAD --> PREP[scroll が Restore か、RestoreIfSameFile で同一ファイルなら RestoreScrollPosition<br>Anchor なら SetInitialAnchor<br>ペインのフォルダがあれば SetInitialDirectory]
+    PRELOAD --> PREP[scroll が Restore なら RestoreScrollPosition<br>Anchor なら SetInitialAnchor<br>ペインのフォルダがあれば SetInitialDirectory]
     PREP --> COM[CoInitializeEx<br>COINIT_APARTMENTTHREADED + COINIT_DISABLE_OLE1DDE]
     COM --> CREATE[Win32Window::Create]
 
@@ -3254,7 +3223,7 @@ flowchart TD
 
     AWAIT --> TAKE[TakeStartupMessages<br>FILE_LISTED / INLINE_MATH_REQUESTED を<br>デバイスを待つ前に取り込む]
     HELP --> TAKE
-    TAKE --> DEV[App::CreateRenderDevice<br>画像のフォルダを開き終えるのを D3D の作成の裏で待ち<br>先行作成した D3D デバイスで D2D デバイス + Brushes<br>終わったデコードと図の結果を取り込む]
+    TAKE --> DEV[App::CreateRenderDevice<br>先行作成した D3D デバイスで D2D デバイス + Brushes<br>終わったデコードと図の結果を取り込む]
     DEV --> PEEK[PARSE_COMPLETE が届いていれば<br>OnParseComplete + TakeStartupMessages]
     PEEK --> SHOW[UpdateWindow → cloak 解除]
     SHOW --> LOOP[RunMessageLoop]
@@ -3263,7 +3232,7 @@ flowchart TD
     EXIT --> END[終了]
 ```
 
-`DecideStartupPlan` は、ファイル引数ならそのファイル、フォルダ引数・引数なしなら前回ファイルを `document_path` にし、実在しないパスの引数では前回ファイルを復元せずヘルプを出す。ファイルペインのフォルダは、ファイル引数ならその親、フォルダ引数ならそのフォルダ、それ以外は cwd（cwd がシステムフォルダや exe のフォルダなら前回ファイルのフォルダ）にする。開いた文書でのスクロールは `StartupPlan::scroll`（`None` / `Restore` / `RestoreIfSameFile` / `Anchor` の variant）で決める。ファイル引数に `--anchor` があればその見出しへ飛び（`Anchor`）、前回ファイルと同じ表記（大文字小文字は区別しない）ならスクロール位置を復元する（`Restore`）。表記が違ってもファイル名が同じ（か 8.3 短縮名の `~` を含む）なら同一ファイルかもしれないので `RestoreIfSameFile` にし、2 ファイルを開く `std::filesystem::equivalent` での確認はプリロードを始めた後に `wWinMain` が行う。描画デバイスの作成（`CreateRenderDevice`）は起動時の読み込みの取り込みより後に置き、デバイスを待つ間に終わった読み込みや画像デコードは最初のフレームに入れる。ファイルペインの列挙完了とインライン数式の描画の依頼もデバイスに依存しないので、デバイスの作成を待つ前に取り込む（`Win32Window::TakeStartupMessages`）。
+`DecideStartupPlan` は、ファイル引数ならそのファイル、フォルダ引数・引数なしなら前回ファイルを `document_path` にし、実在しないパスの引数では前回ファイルを復元せずヘルプを出す。ファイルペインのフォルダは、ファイル引数ならその親、フォルダ引数ならそのフォルダ、それ以外は cwd（cwd がシステムフォルダや exe のフォルダなら前回ファイルのフォルダ）にする。開いた文書でのスクロールは `StartupPlan::scroll`（`None` / `Restore` / `Anchor` の variant）で決める。ファイル引数に `--anchor` があればその見出しへ飛び（`Anchor`）、前回ファイルと同じ表記（大文字小文字は区別しない）ならスクロール位置を復元する（`Restore`）。表記の違う同じファイル（8.3 短縮名・リンク・subst）は、開いて確かめずに別のファイルとみなす。描画デバイスの作成（`CreateRenderDevice`）は起動時の読み込みの取り込みより後に置き、デバイスを待つ間に終わった読み込みや画像デコードは最初のフレームに入れる。ファイルペインの列挙完了とインライン数式の描画の依頼もデバイスに依存しないので、デバイスの作成を待つ前に取り込む（`Win32Window::TakeStartupMessages`）。
 
 ### 5.2 ファイル読み込みから描画まで
 
@@ -3507,7 +3476,6 @@ build/tests/Release/mendo_tests.exe --gtest_brief=1
 #### NavHistory テスト
 
 - [x] Push / GoBack / GoForward
-- [x] 履歴上限（MAX_HISTORY = 1024、超過時は最古を破棄）
 - [x] 参照モデルとのランダム操作比較
 - [x] ロード中（保留中）に次の移動が重なる連続操作
 - [x] ファイル切替時の履歴保持
@@ -3595,12 +3563,8 @@ enum class Id : UINT_PTR {
 
 inline constexpr UINT FRAME_INTERVAL_MS         = 16;   // ~60fps アニメーション用
 inline constexpr UINT LOADING_SPINNER_DELAY_MS  = 150;  // 読み込みがこれより長引いたらスピナーを出す
-inline constexpr UINT FILE_RELOAD_DEBOUNCE_MS   = 200;  // ファイル変更通知のデバウンス (文書と本文中の画像)
-inline constexpr UINT FILE_RELOAD_RETRY_MS      = 50;   // truncate→rewrite 検出後の短縮リトライ
-inline constexpr UINT FILE_RELOAD_LOCKED_RETRY_MS = 1000; // 共有なしで開かれたまま長引いているファイルの読み直し間隔
-inline constexpr UINT FILE_RELOAD_GROWING_MS    = 1000; // 書き続けられているファイルを読めたところまでで差し替える間隔の下限
-inline constexpr UINT FILE_RELOAD_GAP_FIRST_MS  = 50;   // 追っているファイルの書き込みが途切れたとき、次を待つ最初の窓
-inline constexpr UINT FILE_RELOAD_GAP_MS        = 500;  // 書き込みが続くのを一度確かめた後に、次を待つ窓
+inline constexpr UINT FILE_RELOAD_DEBOUNCE_MS   = 200;  // ファイル変更通知のデバウンス (文書と本文中の画像) と、共有なしで開かれた文書の読み直し間隔
+inline constexpr UINT FILE_RELOAD_RETRY_MS      = 50;   // 書き込みの途中を読んだときと、テキスト選択のドラッグ中の読み直し間隔
 inline constexpr UINT RESOURCE_MANAGE_DELAY_MS  = 150;  // 画面外の整理と範囲内の読み込み (OnResourceManageTimer) までの待ち
 inline constexpr UINT TOAST_DURATION_MS         = 1300; // トースト表示時間
 inline constexpr UINT TOOLTIP_DELAY_MS          = 500;  // ツールチップを出すまでの待ち
@@ -3661,7 +3625,7 @@ src/
 ├── main.cpp                       # エントリポイント (wWinMain)
 ├── pch.h                          # プリコンパイル済みヘッダ
 ├── app/                           # アプリケーション層
-│   ├── async_load_coordinator.h / .cpp # LoadFile・非同期ロード調停 (stop_token・起動時の先行読み込み)・AsyncLoadResult・リロード判定 (AnalyzeReloadDiff / prefix shrink の判定)・完了時の分岐 (PlanParseComplete)・ReloadScheduler
+│   ├── async_load_coordinator.h / .cpp # LoadFile・非同期ロード調停 (stop_token・起動時の先行読み込み)・AsyncLoadResult・リロード判定 (AnalyzeReloadDiff)・完了時の分岐 (PlanParseComplete)・ReloadScheduler
 │   ├── app.h / app.cpp            # App 統括（Init / Dispatch / 副作用の実行 Execute / OnPaint / レイアウト / テーマ適用 / コンテキストメニュー・設定ダイアログ / ファイル読み込み / マウス入力 / インライン数式の描画の依頼）+ SystemCursors
 │   ├── clipboard_manager.h / .cpp # ClipboardManager (コピー/PNG 保存/SVG コピー)
 │   ├── app_state.h                # AppState (全状態集約) + reducer と App が導出するペイン/ブロック情報 (ComputePaneLayout 等) + ResolveGestureOverlay
@@ -5267,7 +5231,7 @@ classDiagram
 
     class Reducer {
         <<function>>
-        +Reduce(state, action, layout, resource) SideEffectList
+        +Reduce(state, action, layout) SideEffectList
     }
 
     class SideEffect {

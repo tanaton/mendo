@@ -79,17 +79,12 @@ public:
     // 図はテーマの色を焼き込むので、テーマを切り替えたら図を全部 stale にし、旧テーマの描画待ちを捨てる。
     void OnThemeChanged();
 
-    // 本文中の画像のファイルが更新されたら読み直す。フォルダは worker で開き、開き終えるまでそのフォルダの画像は読まない
-    // (読んでから監視を始めるまでの更新を取りこぼさない)。
+    // 本文中の画像のファイルが更新されたら読み直す。フォルダは worker で開き、画像は開き終えるのを待たずに読む
+    // (読んでから監視が始まるまでの間の更新は、次の更新まで出ない)。
     static constexpr size_t kMaxImageWatchEvents = ImageFolderWatcher::kMaxEvents;
     size_t ImageWatchEvents(std::span<HANDLE> out) const noexcept
     {
         return image_watcher_.EventHandles(out);
-    }
-    // 画像のフォルダを開いている最中 (そのフォルダの画像をまだ頼んでいない) か。
-    bool IsOpeningImageFolders() const noexcept
-    {
-        return image_watcher_.AwaitsWorker();
     }
     void OnImageFolderEvent();
     // 戻り値: 更新されたファイル (拡大表示の画像の読み直しに使う)。

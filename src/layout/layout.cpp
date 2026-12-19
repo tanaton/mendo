@@ -22,9 +22,6 @@ int MeasureIndicesParallel(
 {
     assert(std::ranges::is_sorted(indices));
     const Theme& theme = backend.GetTheme();
-    if (!indices.empty()) {
-        cache.NoteMaterialized(indices.front(), indices.back() + 1);
-    }
     // worker を起こす手間は 1 ノードの計測より小さいので、1 ノード単位で配って 1 画面分の dirty でも全 worker に行き渡らせる。
     std::atomic<int> left{ 0 };
     ParallelFor(backend.Scheduler(), indices.size(), 1, [&](size_t begin, size_t end) {
@@ -197,7 +194,6 @@ LayoutEngine::PassResult LayoutEngine::MeasurePass(
             last_measured = i;
         }
         else if (const auto* tl = entry.table_layout(); tl && tl->HasEvictedRows()) {
-            cache.NoteMaterialized(i, i + 1);
             const auto restored = RestoreEntryTableRows(*measurer_, nodes[i], entry, range.ToLocal(entry_top));
             result.updated |= restored.restored;
             if (restored.height_changed) {
@@ -290,9 +286,10 @@ void LayoutService::ViewportLayout(const Document& doc, LayoutCache& cache, floa
         const float content_width = theme.ContentWidth(width);
         const auto nodes = doc.GetNodes();
         std::vector<size_t> changed;
+        std::vector<float> col_widths;
         for (const size_t i : doc.GetTableNodeIndices()) {
             if (const auto* tl = cache[i].table_layout()) {
-                if (layout::TableColumnWidthsChange(*tl, NodeContentWidth(nodes[i], theme, content_width))) {
+                if (layout::ComputeTableColumnWidths(col_widths, *tl, NodeContentWidth(nodes[i], theme, content_width))) {
                     changed.push_back(i);
                 }
             }
@@ -372,7 +369,6 @@ LayoutService::PlacedTables LayoutService::PlaceMeasuredTables(const Document& d
             const bool current_width = r.built.table->GeometryValidAt(node_width);
             const float height = r.built.table->TotalHeight();
             entry.set_table_layout(std::move(r.built.table));
-            cache.NoteMaterialized(r.node, r.node + 1);
             if (current_width) {
                 // 推定の高さのまま表の中を見ていたら、表の中の同じ割合の位置を見せる。推定は折り返しを少なく見積もるので、
                 // ピクセルの位置を保つと別の行へずれる (リロードの差分の位置 CalcScrollYForDiff も、表の中は割合で決めている)。

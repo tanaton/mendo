@@ -176,11 +176,6 @@ public:
     RECT GetSearchEditRect();
     // 検索欄の IME の窓を置く x。描いている変換の左端 (変換していなければキャレット) を、EDIT のクライアント座標 (px) で。
     int GetSearchImeX();
-    // 検索欄で選んだ文字列のコピー。載らなければ知らせて false。
-    bool CopySearchText(std::wstring_view text) const
-    {
-        return clipboard_manager_.CopyPlainText(text);
-    }
 
     constexpr float GetDpiScale() const noexcept
     {
@@ -289,10 +284,8 @@ private:
     enum class LayoutChange : uint8_t {
         // レイアウトを捨てた、または文書・幅・ズーム・テーマが変わった。可視範囲を推定し直して測る。
         Remeasure,
-        // 見えている範囲を組んだか、ノードの高さが変わって Y を組み直した。
+        // 何かを組んだか、ノードの高さが変わって Y を組み直した。
         Reflowed,
-        // 画面の外だけを組んだ (先読み)。スクロールの位置が変わらなければ描き直さない。
-        Offscreen,
     };
     // 後始末をどこから呼ぶか。
     enum class LayoutCaller : uint8_t {
@@ -361,8 +354,6 @@ private:
     void ShowSettingsDialog();
     // Renderer の今の描画先を、図と画像のローダーへ渡す。
     void ShareRenderTarget();
-    // 起動時、D3D の作成を待つ間に画像のフォルダを開き終えたら画像を頼む。
-    void AwaitImageFoldersBeforeDevice();
     void OnRenderDeviceRecreated();
     PopupEnv MakePopupEnv() const noexcept;
     // 設定ダイアログで選んだ言語を、開いている画面にすぐ反映する。
@@ -381,15 +372,6 @@ private:
         bool settle = false;
         // 何かを組んだ。
         bool measured = false;
-        // 見えているノードに未計測のものがあった。
-        bool visible_dirty = false;
-        // 一連の最初の、本文のスクロールバー。
-        struct Scrollbar {
-            float thumb_y = 0.0f;
-            float thumb_height = 0.0f;
-            bool shown = false;
-        };
-        std::optional<Scrollbar> scrollbar;
     };
     DeferredLayoutRun deferred_layout_;
     Win32Window& window_;
@@ -417,8 +399,6 @@ private:
     // 数式か画像を待つ表を組み直した時刻と、その間隔 (InvalidatePendingInline)。
     static constexpr std::chrono::milliseconds kInlineTableRelayoutInterval{ 1000 };
     std::chrono::steady_clock::time_point last_inline_table_relayout_{};
-    // 読み込みを始めた時刻。書き続けられているファイルを追う間隔を、読み直しにかかった時間から決める。
-    std::chrono::steady_clock::time_point load_started_{};
     MermaidRenderer mermaid_renderer_;
     ImageLoader image_loader_;
     // 図と画像の拡大表示の窓。図の結果は mermaid_renderer_ から受け取り、画像は scheduler_ で読む。

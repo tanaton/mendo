@@ -59,7 +59,7 @@ TEST(ReservedArray, EditsTextAndMoves)
     EXPECT_EQ(text, std::string_view{ "again" }) << "移した後も使える";
 }
 
-// リロード diff (AnalyzeReloadDiff) は DocumentData::raw と LoadFile の出力が同じ LF 正規化済みである前提 (issue #273)
+// リロード diff (FindFirstDifference) は DocumentData::raw と LoadFile の出力が同じ LF 正規化済みである前提 (issue #273)
 // なので、その正規化自体を担保する。NUL は CommonMark と GitHub と同じく U+FFFD (3 byte) にする。
 TEST(NormalizeSource, NewlinesBecomeLfAndNulsBecomeReplacement)
 {

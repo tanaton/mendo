@@ -329,7 +329,7 @@ TEST(SearchStateTest, KeepMatchesOfUnchangedNodesRemapsTail)
     EXPECT_EQ(s.GetCurrentMatchIndex(), 2) << "旧ノード 3 のマッチを選んだまま";
 }
 
-// 選んでいたマッチが変わった範囲にあれば選択を外す。残したマッチは全マッチではないので絞り込みに使わない。
+// 選んでいたマッチが変わった範囲にあれば選択を外す。調べ直せば変わった範囲のマッチも戻る。
 TEST(SearchStateTest, KeepMatchesOfUnchangedNodesDropsChangedRange)
 {
     const auto nodes = RepeatedTextNodes("xy", 5);
@@ -399,44 +399,6 @@ TEST(SearchStateTest, TableMatchDoesNotCrossCellBoundary)
     EXPECT_EQ(s.GetMatches()[0].table_col, 0);
 }
 
-namespace {
-bool SameMatches(const SearchState& a, const SearchState& b)
-{
-    return std::ranges::equal(a.GetMatches(), b.GetMatches(), [](const SearchMatch& x, const SearchMatch& y) {
-        return x.node_index == y.node_index && x.table_row == y.table_row && x.table_col == y.table_col &&
-               x.start_w == y.start_w && x.length_w == y.length_w;
-    });
-}
-} // namespace
-
-// クエリを伸ばしたときは前回マッチのあったノードだけを調べ直すが、結果は最初から調べた場合と同じになる。
-// "aa" の貪欲なマッチは重なる位置を飛ばすので、マッチ位置ではなくノード単位で絞る必要がある。
-TEST(SearchStateTest, ExtendingQueryMatchesFullSearch)
-{
-    std::vector<Node> nodes = TextNodes({ "aaab", "xyz", "Aab aab", "b" });
-    nodes.push_back(MakeTableNode({ { "aab", "q" }, { "aa", "aaB" } }));
-    for (const bool case_sensitive : { false, true }) {
-        SCOPED_TRACE(case_sensitive);
-        SearchState s = Searched(nodes, "a", case_sensitive);
-        for (const char* q : { "aa", "aab" }) {
-            SCOPED_TRACE(q);
-            RunSearchToEnd(s, nodes, q);
-            EXPECT_TRUE(SameMatches(s, Searched(nodes, q, case_sensitive)));
-        }
-    }
-}
-
-// 調べ終わる前に伸ばしたときは、途中までのマッチが全マッチではないので最初から調べる。
-TEST(SearchStateTest, ExtendingQueryBeforeSearchFinishesScansAll)
-{
-    const auto nodes = RepeatedTextNodes("ab", 600);
-    SearchState s;
-    s.BeginSearch("a");
-    ASSERT_FALSE(s.ContinueSearch(nodes, kExpiredDeadline));
-    RunSearchToEnd(s, nodes, "ab");
-    EXPECT_EQ(s.GetMatchCount(), 600);
-}
-
 // ═══════════════════════════════════════════════
 // 区切ったノードの継ぎ目
 // ═══════════════════════════════════════════════
@@ -481,31 +443,6 @@ TEST(SearchStateTest, NewlineChunkSeamIsNotJoined)
 {
     const auto nodes = ChunkedTextNodes({ "abc fo", "o bar" }, /*newline_before=*/true);
     EXPECT_EQ(Searched(nodes, "foo").GetMatchCount(), 0);
-}
-
-// 前回のクエリを伸ばした絞り込みでも、継ぎ目をまたぐマッチを拾う。
-TEST(SearchStateTest, NarrowedSearchFindsMatchAcrossChunkSeam)
-{
-    const auto nodes = ChunkedTextNodes({ "zz fo", "o bar", "fo" });
-    auto s = Searched(nodes, "fo");
-    ASSERT_EQ(s.GetMatchCount(), 2);
-    RunSearchToEnd(s, nodes, "foo b");
-    ASSERT_EQ(s.GetMatchCount(), 1);
-    EXPECT_EQ(s.GetMatches()[0].node_index, 0);
-    EXPECT_EQ(s.GetMatches()[0].next_length_w, 3u);
-}
-
-// またいだマッチが続きのノードの先頭を使うと、そこから始まる前回のクエリは数えられない。
-// 伸ばしたクエリがそこにしか無くても、最初から調べた場合と同じに見つける。
-TEST(SearchStateTest, NarrowedSearchRescansNodeAfterSeamMatch)
-{
-    const auto nodes = ChunkedTextNodes({ "xa", "aab" });
-    auto s = Searched(nodes, "aa");
-    ASSERT_EQ(s.GetMatchCount(), 1);
-    ASSERT_EQ(s.GetMatches()[0].next_length_w, 1u);
-    RunSearchToEnd(s, nodes, "aab");
-    EXPECT_TRUE(SameMatches(s, Searched(nodes, "aab")));
-    EXPECT_EQ(s.GetMatchCount(), 1);
 }
 
 // 変わった範囲の先頭のノードへはみ出したマッチは、リロードで残さない。
@@ -620,50 +557,5 @@ TEST_F(SearchMatchYTest, MatchYRangeAgreesWithDrawnHighlight)
         }
         ASSERT_TRUE(drawn_top.has_value());
         EXPECT_NEAR(d.match_ys[static_cast<size_t>(i)], *drawn_top, 0.01f);
-    }
-}
-
-// ASCII だけのマッチは、直後も ASCII か末尾で、ノードに数式も画像も無ければ、描くときにクラスタへ広げない印を付ける。
-TEST(SearchStateTest, MarksAsciiMatchesOnClusterBounds)
-{
-    const auto flags = [](std::string_view md, std::string_view query) {
-        const auto nodes = ParseNodes(md);
-        const auto s = Searched(nodes, query);
-        std::vector<bool> out;
-        for (const auto& m : s.GetMatches()) {
-            out.push_back(m.on_cluster_bounds);
-        }
-        return out;
-    };
-    EXPECT_EQ(flags("ab ab", "ab"), (std::vector<bool>{ true, true }));
-    EXPECT_EQ(flags("| ab | x |\n|---|---|\n| ab | y |\n", "ab"), (std::vector<bool>{ true, true })) << "表のセル";
-    EXPECT_EQ(flags("e\xCC\x81 e", "e"), (std::vector<bool>{ false, true })) << "直後の結合文字は前の文字のクラスタに付く";
-    EXPECT_EQ(flags("\xC3\xA9t\xC3\xA9", "\xC3\xA9"), (std::vector<bool>{ false, false })) << "ASCII でないクエリ";
-    EXPECT_EQ(flags("a $x$ a", "a"), (std::vector<bool>{ false, false })) << "数式のあるノード";
-    EXPECT_EQ(flags("a ![i](i.png) a", "a"), (std::vector<bool>{ false, false })) << "画像のあるノード";
-}
-
-// 印を付けたマッチを広げずに塗れる前提: 本文とコードのフォントで、ASCII はどの並びでも 1 文字 1 クラスタ (合字が無い)。
-TEST_F(SearchMatchYTest, AsciiIsOneClusterPerCharInBodyAndCodeFonts)
-{
-    std::wstring text = L"ffi ffl fi fl ";
-    for (wchar_t a = 0x20; a < 0x7F; ++a) {
-        for (wchar_t b = 0x20; b < 0x7F; ++b) {
-            text += a;
-            text += b;
-        }
-    }
-    for (const wchar_t* family : { theme_.font_family.c_str(), theme_.monospace_font.c_str() }) {
-        SCOPED_TRACE(family);
-        const auto format = CreateTextFormat(dwrite_factory_.Get(), { .family = family, .size = 16.0f, .locale = L"ja-jp" });
-        ASSERT_TRUE(format);
-        Microsoft::WRL::ComPtr<IDWriteTextLayout> layout;
-        ASSERT_HRESULT_SUCCEEDED(dwrite_factory_->CreateTextLayout(text.c_str(), static_cast<UINT32>(text.size()), format.Get(), 1.0e7f, 1.0e7f, &layout));
-        UINT32 count = 0;
-        layout->GetClusterMetrics(nullptr, 0, &count);
-        std::vector<DWRITE_CLUSTER_METRICS> clusters(count);
-        ASSERT_HRESULT_SUCCEEDED(layout->GetClusterMetrics(clusters.data(), count, &count));
-        EXPECT_EQ(count, text.size());
-        EXPECT_TRUE(std::ranges::all_of(clusters, [](const DWRITE_CLUSTER_METRICS& c) { return c.length == 1; }));
     }
 }

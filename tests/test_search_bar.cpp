@@ -35,7 +35,7 @@ protected:
 
     SideEffectList Dispatch(const AppAction& action)
     {
-        return Reduce(state_, action, layout_, std::pmr::get_default_resource());
+        return Reduce(state_, action, layout_);
     }
 
     SearchBarRenderState RenderState() const

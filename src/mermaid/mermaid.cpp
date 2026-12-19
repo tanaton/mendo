@@ -52,16 +52,11 @@ void DiagramCache::Put(uint64_t key, DiagramResult result)
         oversized = cost + bytes > max_bytes_;
         cost += oversized ? 0 : bytes;
     }
-    Erase(key);
-    total_bytes_ += cost;
-    slots_.emplace(key, Slot{ .result = std::move(result), .cost = cost, .last_used = ++lru_seq_, .oversized = oversized });
-}
-
-void DiagramCache::Erase(uint64_t key)
-{
     if (const auto it = slots_.find(key); it != slots_.end()) {
         Erase(it);
     }
+    total_bytes_ += cost;
+    slots_.emplace(key, Slot{ .result = std::move(result), .cost = cost, .last_used = ++lru_seq_, .oversized = oversized });
 }
 
 void DiagramCache::ReleaseIdleDrawings()
@@ -140,7 +135,6 @@ void MermaidRenderer::Shutdown()
     // 取り消した要求のコールバックは呼ばない (結果を待つ側も終わるところなので)。
     math_waiting_.clear();
     display_waiting_.clear();
-    pass_count_ = 0;
     inflight_.clear();
     drop_gen_.fetch_add(1, std::memory_order_relaxed);
     if (engine_) {
@@ -189,24 +183,6 @@ void MermaidRenderer::DropQueued()
         inflight_.erase(std::get<DisplayTarget>(r.target).request_hash);
     }
     display_waiting_.clear();
-    pass_count_ = 0;
-}
-
-void MermaidRenderer::BeginRequestPass()
-{
-    pass_count_ = 0;
-}
-
-void MermaidRenderer::PromoteWaiting(uint64_t request_hash)
-{
-    const auto front = display_waiting_.begin() + static_cast<ptrdiff_t>(pass_count_);
-    const auto it = std::find_if(front, display_waiting_.end(), [request_hash](const RenderRequest& r) {
-        return std::get<DisplayTarget>(r.target).request_hash == request_hash;
-    });
-    if (it != display_waiting_.end()) {
-        std::rotate(front, it, it + 1);
-        ++pass_count_;
-    }
 }
 
 std::vector<uint64_t> MermaidRenderer::WaitingRequests() const
@@ -260,16 +236,15 @@ const DiagramResult* MermaidRenderer::FindOrRequest(std::string_view code, bool 
         return result;
     }
     if (!inflight_.insert(key).second) {
-        PromoteWaiting(key);
         return nullptr;
     }
-    // 記録できなかったときは描き直すので、キャッシュに当たってもコードを持たせる。
-    RenderRequest req{ .code = std::string{ code }, .dark_mode = dark_mode, .target = DisplayTarget{ key } };
-    // 画面外へ出たかデバイスが変わってコマンドリストの無い図は、文字を組んで記録し直す。
+    RenderRequest req{ .dark_mode = dark_mode, .target = DisplayTarget{ key } };
+    // 画面外へ出たかデバイスが変わってコマンドリストの無い図は、文字を組んで記録し直す (コードは使わない)。
     if (result) {
         StartLayout(std::move(req), result->drawing);
     }
     else {
+        req.code = code;
         StartRender(std::move(req));
     }
     return nullptr;
@@ -348,7 +323,6 @@ bool MermaidRenderer::SettleDisplayError(uint64_t request_hash, const DiagramErr
 
 bool MermaidRenderer::ApplyDisplayResult(Job& r)
 {
-    const bool rendered = r.work == JobWork::Render;
     const uint64_t key = std::get<DisplayTarget>(r.req.target).request_hash;
     // clang-format off
     return std::visit(overloaded{
@@ -366,14 +340,10 @@ bool MermaidRenderer::ApplyDisplayResult(Job& r)
             if (!d.texts.runs.empty()) {
                 DisposeOnWorker(*bg_scheduler_, std::move(d.texts));
             }
+            // 覚えていた図も、同じコードを描き直せば同じ描画命令になって記録できないので、エラーで確定させる。デバイスが
+            // 変われば ResetDevice がこのエラーを捨てる。
             if (!result.commands) {
-                // 描いたばかりの図は描き直しても記録できないので確定させる。覚えていた図は項目を捨てて描き直す。
-                if (rendered) {
-                    return SettleDisplayError(key, { DiagramError::Kind::Render });
-                }
-                cache_.Erase(key);
-                StartRender(std::move(r.req));
-                return false;
+                return SettleDisplayError(key, { DiagramError::Kind::Render });
             }
             result.drawing = std::move(d.drawing);
             cache_.Put(key, std::move(result));
@@ -439,13 +409,8 @@ void MermaidRenderer::StartRender(RenderRequest req)
     if (!engine_) {
         engine_ = make_engine_(dw_factory_.Get());
     }
-    if (std::holds_alternative<MathRequest>(req.target)) {
-        math_waiting_.push_back(std::move(req));
-    }
-    else {
-        display_waiting_.insert(display_waiting_.begin() + static_cast<ptrdiff_t>(pass_count_), std::move(req));
-        ++pass_count_;
-    }
+    auto& waiting = std::holds_alternative<MathRequest>(req.target) ? math_waiting_ : display_waiting_;
+    waiting.push_back(std::move(req));
     PumpRenders();
 }
 
@@ -458,9 +423,6 @@ void MermaidRenderer::PumpRenders()
         ++renders_running_;
         // 数式は行の高さを決めるので、表示用の図より先に描く。
         auto& waiting = math_waiting_.empty() ? display_waiting_ : math_waiting_;
-        if (&waiting == &display_waiting_ && pass_count_ > 0) {
-            --pass_count_;
-        }
         auto req = std::move(waiting.front());
         waiting.pop_front();
         PostJob(std::move(req), JobWork::Render, [this](Job& j) { return RenderJob(j); });

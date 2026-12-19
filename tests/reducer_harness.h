@@ -68,13 +68,13 @@ inline void SetWindowSize(AppState& state, float width, float pane_height)
 }
 
 // 計測を頼まれても何もしない Reduce。テストのキャッシュは計測済みとして組む。
-inline SideEffectList Reduce(AppState& state, const AppAction& action, std::pmr::memory_resource* resource = std::pmr::get_default_resource())
+inline SideEffectList Reduce(AppState& state, const AppAction& action)
 {
     struct NoLayout final : NodeLayoutAccess {
         void EnsureNodeLayout(int) override {}
     };
     static NoLayout no_layout;
-    return Reduce(state, action, no_layout, resource);
+    return Reduce(state, action, no_layout);
 }
 
 // reducer を App 相当の前提 (Theme 設定済み・ウィンドウの大きさ確定済み) で駆動するテスト用ハーネス。
@@ -124,9 +124,9 @@ public:
     ReducerHarness(const ReducerHarness&) = delete;
     ReducerHarness& operator=(const ReducerHarness&) = delete;
 
-    SideEffectList Dispatch(const AppAction& action, std::pmr::memory_resource* resource = std::pmr::get_default_resource())
+    SideEffectList Dispatch(const AppAction& action)
     {
-        return Reduce(state, action, resource);
+        return Reduce(state, action);
     }
 
     // ウィンドウリサイズ相当: md ペイン高を変えて scroll_y を上限に収める (App::FinishLayout)。

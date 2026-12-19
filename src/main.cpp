@@ -109,17 +109,10 @@ int WINAPI wWinMain(HINSTANCE hInstance, HINSTANCE, LPWSTR /*lpCmdLine*/, int nC
     }
 
     // preload の結果は Create の中で取り込むので、復元情報を先に渡す。
-    // equivalent は前回のファイルを開くので、ネットワークドライブ上なら確かめずに復元しない (LoadLastFilePath と同じ理由)。
     // clang-format off
     std::visit(overloaded{
         [](const startup_scroll::None&) static {},
         [&window](const startup_scroll::Restore&) { window.app().RestoreScrollPosition(); },
-        [&](const startup_scroll::RestoreIfSameFile&) {
-            std::error_code ec;
-            if (!path_util::IsOnNetworkDrive(last_file) && std::filesystem::equivalent(args.path, last_file, ec)) {
-                window.app().RestoreScrollPosition();
-            }
-        },
         [&window](const startup_scroll::Anchor& a) { window.app().SetInitialAnchor(a.name); },
     }, plan.scroll);
     // clang-format on

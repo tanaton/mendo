@@ -1,7 +1,6 @@
 #include <gtest/gtest.h>
 #include "async_load_coordinator.h"
 #include "app_constants.h"
-#include <algorithm>
 #include <iterator>
 #include <memory>
 #include <optional>
@@ -136,8 +135,6 @@ INSTANTIATE_TEST_SUITE_P(
         // ---- worker 差分判定済みのリロード ----
         Case{ .label = "ReloadNoChange", .kind = ResultKind::Reload, .reload_op = ReloadOp::NoChange,
               .step = ParseCompleteStep::ReloadUnchanged },
-        Case{ .label = "ReloadDeferPrefixShrink", .kind = ResultKind::Reload, .reload_op = ReloadOp::DeferPrefixShrink, .reload_diff_pos = 7,
-              .step = ParseCompleteStep::DeferPrefixShrink },
         Case{ .label = "ReloadReplace", .kind = ResultKind::Reload, .reload_op = ReloadOp::Replace, .reload_diff_pos = 9,
               .step = ParseCompleteStep::ApplyReload },
         Case{ .label = "ReloadStillGrowingRetries", .kind = ResultKind::Reload, .reload_op = ReloadOp::StillGrowing,
@@ -166,14 +163,13 @@ TEST(ReloadBaseFor, OnlyForTheShownFile)
 {
     const Document current = Document::FromMarkdown(std::string(kText), kPath);
     for (const bool accept : { false, true }) {
-        const auto base = ReloadBaseFor(current, kPath, accept, !accept);
+        const auto base = ReloadBaseFor(current, kPath, accept);
         EXPECT_EQ(base.data, current.ShareData());
-        EXPECT_EQ(base.accept_prefix_shrink, accept);
-        EXPECT_EQ(base.accept_growing, !accept);
+        EXPECT_EQ(base.accept_growing, accept);
     }
-    EXPECT_EQ(ReloadBaseFor(current, kPathOtherCase, false, false).data, current.ShareData()) << "パスの大小は区別しない";
-    EXPECT_EQ(ReloadBaseFor(current, kOtherPath, false, false).data, nullptr);
-    EXPECT_EQ(ReloadBaseFor(Document{}, kPath, false, false).data, nullptr) << "文書が無い (起動直後)";
+    EXPECT_EQ(ReloadBaseFor(current, kPathOtherCase, false).data, current.ShareData()) << "パスの大小は区別しない";
+    EXPECT_EQ(ReloadBaseFor(current, kOtherPath, false).data, nullptr);
+    EXPECT_EQ(ReloadBaseFor(Document{}, kPath, false).data, nullptr) << "文書が無い (起動直後)";
 }
 
 namespace {
@@ -183,10 +179,6 @@ using RS = ReloadScheduler;
 
 constexpr UINT kDebounceMs = app_timer::FILE_RELOAD_DEBOUNCE_MS;
 constexpr UINT kRetryMs = app_timer::FILE_RELOAD_RETRY_MS;
-constexpr UINT kLockedMs = app_timer::FILE_RELOAD_LOCKED_RETRY_MS;
-constexpr UINT kGrowingMs = app_timer::FILE_RELOAD_GROWING_MS;
-constexpr UINT kGapFirstMs = app_timer::FILE_RELOAD_GAP_FIRST_MS;
-constexpr UINT kGapMs = app_timer::FILE_RELOAD_GAP_MS;
 
 template <class T>
 bool In(const ReloadScheduler& s)
@@ -200,18 +192,6 @@ ReloadScheduler StartedReload()
     ReloadScheduler s;
     (void)s.OnFileChanged();
     EXPECT_TRUE(s.OnTimer(false).start_reload);
-    return s;
-}
-
-// 書き続けられているファイルを追い始め、読めたところまでで差し替える読み直しの最中。
-ReloadScheduler FollowingReload()
-{
-    auto s = StartedReload();
-    for (int i = 0; i < ReloadScheduler::kGrowingRetriesBeforeFollow; ++i) {
-        (void)s.OnLoadFinished(ParseCompleteStep::RetryGrowing, false);
-        EXPECT_TRUE(s.OnTimer(false).start_reload);
-    }
-    EXPECT_TRUE(s.AcceptGrowing());
     return s;
 }
 
@@ -263,138 +243,52 @@ TEST(ReloadScheduler, RetryAfterShortInterval)
     EXPECT_TRUE(In<RS::Idle>(s));
 }
 
-TEST(ReloadScheduler, LockedFileNotifiesOnceThenWaitsLonger)
+// 共有を許さずに開かれている間は、諦めずに変更の通知と同じ間隔で読み直し、開けたら差し替える。
+TEST(ReloadScheduler, LockedFileIsRetriedUntilOpened)
 {
     auto s = StartedReload();
-    for (int i = 1; i < RS::kLockedRetriesBeforeNotice; ++i) {
-        const auto cmd = s.OnLoadFinished(Step::RetryLocked, false);
-        ASSERT_FALSE(cmd.notify_locked) << i;
-        ASSERT_EQ(cmd.set_timer_ms, kRetryMs) << i;
-        ASSERT_TRUE(s.OnTimer(false).start_reload);
+    for (int i = 0; i < 100; ++i) {
+        ASSERT_EQ(s.OnLoadFinished(Step::RetryLocked, false).set_timer_ms, kDebounceMs) << i;
+        ASSERT_TRUE(s.OnTimer(false).start_reload) << i;
     }
-    auto cmd = s.OnLoadFinished(Step::RetryLocked, false);
-    EXPECT_TRUE(cmd.notify_locked);
-    EXPECT_EQ(cmd.set_timer_ms, kLockedMs);
-    ASSERT_TRUE(s.OnTimer(false).start_reload);
-    cmd = s.OnLoadFinished(Step::RetryLocked, false);
-    EXPECT_FALSE(cmd.notify_locked);
-    EXPECT_EQ(cmd.set_timer_ms, kLockedMs);
+    EXPECT_TRUE(s.OnLoadFinished(Step::ApplyReload, false).apply_result);
+    EXPECT_TRUE(In<RS::Idle>(s));
 }
 
-// 開けても書き込みの途中だったら、開けなかった回数は数え直す。
-TEST(ReloadScheduler, LockedCountRestartsAfterOtherResult)
+// 読み終えるたびに伸びているファイルは、短い間隔で数回読み直しても揃わなければ、次の読み直しで読めたところまでで差し替える。
+// 差し替えた後は普段の通知の待ちに戻り、書き込みが続いていればまた短い間隔の読み直しから始める。
+TEST(ReloadScheduler, GrowingFileIsReplacedWithWhatWasRead)
 {
     auto s = StartedReload();
-    for (int i = 1; i < RS::kLockedRetriesBeforeNotice; ++i) {
-        (void)s.OnLoadFinished(Step::RetryLocked, false);
-        (void)s.OnTimer(false);
-    }
-    (void)s.OnLoadFinished(Step::Retry, false);
-    (void)s.OnTimer(false);
-    EXPECT_FALSE(s.OnLoadFinished(Step::RetryLocked, false).notify_locked);
-}
-
-// 読み終えるたびに伸びているファイルは、短い間隔で数回読み直しても揃わなければ、間隔を空けて読めたところまでで差し替える。
-// 差し替えた後も書き込みが続く間は、その間隔のまま読めたところまでで追い、書き込みが止まれば普段の読み直しに戻る。
-TEST(ReloadScheduler, GrowingFileIsFollowedAtLongerInterval)
-{
-    auto s = StartedReload();
-    for (int i = 1; i < RS::kGrowingRetriesBeforeFollow; ++i) {
+    for (int i = 0; i < RS::kGrowingRetriesBeforeAccept; ++i) {
+        ASSERT_FALSE(s.AcceptGrowing()) << i;
         ASSERT_EQ(s.OnLoadFinished(Step::RetryGrowing, false).set_timer_ms, kRetryMs) << i;
         ASSERT_TRUE(s.OnTimer(false).start_reload);
-        ASSERT_FALSE(s.AcceptGrowing()) << i;
     }
-    EXPECT_EQ(s.OnLoadFinished(Step::RetryGrowing, false).set_timer_ms, kGrowingMs);
-    ASSERT_TRUE(s.OnTimer(false).start_reload);
     EXPECT_TRUE(s.AcceptGrowing());
 
-    // 読んでいる間にも書き込まれた。差し替えて、短い読み直しを挟まずに間隔を空けて次を読む。
+    // 読んでいる間にも書き込まれた。差し替えて、変更の通知と同じく待ってから読み直す。
     (void)s.OnFileChanged();
-    auto cmd = s.OnLoadFinished(Step::ApplyReload, false);
+    const auto cmd = s.OnLoadFinished(Step::ApplyReload, false);
     EXPECT_TRUE(cmd.apply_result);
-    EXPECT_EQ(cmd.set_timer_ms, kGrowingMs);
-    EXPECT_EQ(s.OnFileChanged().set_timer_ms, 0u) << "待つ間の変更で縮めない";
+    EXPECT_EQ(cmd.set_timer_ms, kDebounceMs);
     ASSERT_TRUE(s.OnTimer(false).start_reload);
-    EXPECT_TRUE(s.AcceptGrowing());
-
-    // 書き込みが止まった。窓の間だけ次を待ち、来なければ普段に戻る。次の変更は通知から待ち、また短い間隔の読み直しから始める。
-    cmd = s.OnLoadFinished(Step::ApplyReload, false);
-    EXPECT_TRUE(cmd.apply_result);
-    EXPECT_EQ(cmd.set_timer_ms, kGapMs);
-    EXPECT_TRUE(s.OnTimer(false).kill_timer);
-    EXPECT_TRUE(In<RS::Idle>(s));
-    (void)s.OnFileChanged();
-    ASSERT_TRUE(s.OnTimer(false).start_reload);
-    EXPECT_FALSE(s.AcceptGrowing());
+    EXPECT_FALSE(s.AcceptGrowing()) << "数え直す";
 }
 
-// 追っている間に読んでいる間の書き込みが途切れても、窓の間に次が来れば追い続ける。窓は書き込みが続くのを確かめるまで短く、
-// 確かめた後は長い。差し替えずに終わった読み直し (変わっていなかった) も同じく窓で待つ。
-TEST(ReloadScheduler, FollowingWaitsForNextWriteInWindow)
+// 読めたところまでで差し替える読み直しの結果をドラッグのために捨てても、ドラッグの後も読めたところまでで差し替える。
+TEST(ReloadScheduler, AcceptingGrowthSurvivesSelectionDrag)
 {
-    auto s = FollowingReload();
-    auto cmd = s.OnLoadFinished(Step::ApplyReload, false);
-    EXPECT_TRUE(cmd.apply_result);
-    EXPECT_EQ(cmd.set_timer_ms, kGapFirstMs);
-    EXPECT_EQ(s.OnFileChanged().set_timer_ms, kGrowingMs) << "窓の間に来たので、間隔を空けて追い続ける";
-    ASSERT_TRUE(s.OnTimer(false).start_reload);
-    EXPECT_TRUE(s.AcceptGrowing());
-
-    EXPECT_EQ(s.OnLoadFinished(Step::ReloadUnchanged, false).set_timer_ms, kGapMs);
-    EXPECT_EQ(s.OnFileChanged().set_timer_ms, kGrowingMs);
-    ASSERT_TRUE(s.OnTimer(false).start_reload);
-    EXPECT_TRUE(s.AcceptGrowing());
-
-    EXPECT_EQ(s.OnLoadFinished(Step::ApplyReload, false).set_timer_ms, kGapMs);
-    EXPECT_TRUE(s.OnTimer(false).kill_timer);
-    EXPECT_TRUE(In<RS::Idle>(s));
-}
-
-// 大きなファイルを追い続けても読み直しに時間を取られすぎないよう、追う間隔は前の読み直しにかかった時間に比例して伸ばす。
-TEST(ReloadScheduler, FollowIntervalGrowsWithReadTime)
-{
-    auto s = FollowingReload();
-    (void)s.OnFileChanged();
-    EXPECT_EQ(s.OnLoadFinished(Step::ApplyReload, false, 100).set_timer_ms, kGrowingMs) << "短い読み直しは下限の間隔";
-    ASSERT_TRUE(s.OnTimer(false).start_reload);
-    (void)s.OnFileChanged();
-    EXPECT_EQ(s.OnLoadFinished(Step::ApplyReload, false, 600).set_timer_ms, 600 * RS::kGrowingIntervalPerReadTime);
-    ASSERT_TRUE(s.OnTimer(false).start_reload);
-
-    // 窓の間に来た書き込みも、前の読み直しにかかった時間で間を空ける。
-    EXPECT_EQ(s.OnLoadFinished(Step::ApplyReload, false, 700).set_timer_ms, kGapMs);
-    EXPECT_EQ(s.OnFileChanged().set_timer_ms, 700 * RS::kGrowingIntervalPerReadTime);
-}
-
-// 追っている読み直しの結果をドラッグのために捨てても、ドラッグの後は追ったまま (読めたところまでで差し替えて) 読み直す。
-TEST(ReloadScheduler, FollowingSurvivesSelectionDrag)
-{
-    auto s = FollowingReload();
+    auto s = StartedReload();
+    for (int i = 0; i < RS::kGrowingRetriesBeforeAccept; ++i) {
+        (void)s.OnLoadFinished(Step::RetryGrowing, false);
+        ASSERT_TRUE(s.OnTimer(false).start_reload);
+    }
     const auto cmd = s.OnLoadFinished(Step::ApplyReload, true);
     EXPECT_FALSE(cmd.apply_result);
     EXPECT_EQ(cmd.set_timer_ms, kRetryMs);
     ASSERT_TRUE(s.OnTimer(false).start_reload);
     EXPECT_TRUE(s.AcceptGrowing());
-}
-
-// 最初の窓で次の書き込みが来なければ、すぐに普段に戻る。
-TEST(ReloadScheduler, FollowingEndsWhenFirstWindowPassesWithoutWrite)
-{
-    auto s = FollowingReload();
-    EXPECT_EQ(s.OnLoadFinished(Step::ApplyReload, false).set_timer_ms, kGapFirstMs);
-    EXPECT_TRUE(s.OnTimer(true).kill_timer) << "選択のドラッグ中でも読み直しは無いので待たない";
-    EXPECT_TRUE(In<RS::Idle>(s));
-}
-
-// 窓で待っている間は読んだ後に変わっていないので、別の文書の読み込みが差し替えずに終わっても読み直さない。
-TEST(ReloadScheduler, WriteGapHasNothingToRereadAfterOtherLoad)
-{
-    auto s = FollowingReload();
-    (void)s.OnLoadFinished(Step::ApplyReload, false);
-    (void)s.OnLoadStarted(false);
-    const auto cmd = s.OnOtherLoadCancelled();
-    EXPECT_EQ(cmd.set_timer_ms, 0u);
-    EXPECT_TRUE(In<RS::Idle>(s));
 }
 
 // 保存の途中を読んだだけなら (伸びていた回数が上限未満)、差し替えた後に数を持ち越さない。
@@ -406,42 +300,11 @@ TEST(ReloadScheduler, GrowingCountEndsWithReload)
     (void)s.OnFileChanged();
     EXPECT_EQ(s.OnLoadFinished(Step::ApplyReload, false).set_timer_ms, kDebounceMs);
     ASSERT_TRUE(s.OnTimer(false).start_reload);
-    for (int i = 1; i < RS::kGrowingRetriesBeforeFollow; ++i) {
+    for (int i = 1; i < RS::kGrowingRetriesBeforeAccept; ++i) {
         ASSERT_EQ(s.OnLoadFinished(Step::RetryGrowing, false).set_timer_ms, kRetryMs) << i;
         ASSERT_TRUE(s.OnTimer(false).start_reload);
     }
     EXPECT_FALSE(s.AcceptGrowing());
-}
-
-// 末尾を削っただけの保存は上限まで defer し、超えたら縮んだ内容を受け入れる。
-TEST(ReloadScheduler, PrefixShrinkAcceptedAfterLimit)
-{
-    auto s = StartedReload();
-    for (int i = 0; i < RS::kMaxPrefixShrinkDefers; ++i) {
-        ASSERT_FALSE(s.AcceptPrefixShrink()) << i;
-        ASSERT_EQ(s.OnLoadFinished(Step::DeferPrefixShrink, false).set_timer_ms, kRetryMs);
-        ASSERT_TRUE(s.OnTimer(false).start_reload);
-    }
-    EXPECT_TRUE(s.AcceptPrefixShrink());
-    (void)s.OnLoadFinished(Step::ApplyReload, false);
-    EXPECT_FALSE(s.AcceptPrefixShrink());
-}
-
-// 読み直しを終えたら (失敗を含む)、次の変更の読み直しに defer の回数を持ち越さない。
-TEST(ReloadScheduler, PrefixShrinkCountEndsWithReload)
-{
-    for (const Step end : { Step::Fail, Step::ReloadUnchanged, Step::ApplyReload }) {
-        auto s = StartedReload();
-        for (int i = 0; i < RS::kMaxPrefixShrinkDefers; ++i) {
-            (void)s.OnLoadFinished(Step::DeferPrefixShrink, false);
-            (void)s.OnTimer(false);
-        }
-        ASSERT_TRUE(s.AcceptPrefixShrink());
-        (void)s.OnLoadFinished(end, false);
-        (void)s.OnFileChanged();
-        ASSERT_TRUE(s.OnTimer(false).start_reload);
-        EXPECT_FALSE(s.AcceptPrefixShrink());
-    }
 }
 
 // テキスト選択のドラッグ中は差し替えず、終わるまで短い間隔で待つ。
@@ -561,7 +424,7 @@ TEST(ReloadScheduler, DocumentReplacedStopsWaiting)
 TEST(ReloadScheduler, TimerAndLoadFollowStateUnderRandomEvents)
 {
     static constexpr Step kOtherResults[] = { Step::Fail, Step::ReplaceWithResult };
-    static constexpr Step kReloadResults[] = { Step::Fail, Step::Retry, Step::RetryGrowing, Step::RetryLocked, Step::ReloadUnchanged, Step::DeferPrefixShrink, Step::ApplyReload };
+    static constexpr Step kReloadResults[] = { Step::Fail, Step::Retry, Step::RetryGrowing, Step::RetryLocked, Step::ReloadUnchanged, Step::ApplyReload };
     std::mt19937 rng(12345);
     for (int run = 0; run < 200; ++run) {
         ReloadScheduler s;
@@ -603,7 +466,7 @@ TEST(ReloadScheduler, TimerAndLoadFollowStateUnderRandomEvents)
                     continue;
                 }
                 const Step step = s.IsLoadingOther() ? kOtherResults[rng() % std::size(kOtherResults)] : kReloadResults[rng() % std::size(kReloadResults)];
-                cmd = s.OnLoadFinished(step, selecting, static_cast<UINT>(rng() % 800));
+                cmd = s.OnLoadFinished(step, selecting);
                 loading = false;
                 break;
             }
@@ -619,12 +482,7 @@ TEST(ReloadScheduler, TimerAndLoadFollowStateUnderRandomEvents)
                 loading = true;
             }
             const auto* w = std::get_if<RS::Waiting>(&s.GetState());
-            const UINT expected = !w                              ? 0u
-                                  : w->wait == RS::Wait::Debounce ? kDebounceMs
-                                  : w->wait == RS::Wait::Retry    ? kRetryMs
-                                  : w->wait == RS::Wait::Growing  ? std::max(kGrowingMs, RS::kGrowingIntervalPerReadTime * w->attempts.read_ms)
-                                  : w->wait == RS::Wait::WriteGap ? (w->attempts.writes_confirmed ? kGapMs : kGapFirstMs)
-                                                                  : kLockedMs;
+            const UINT expected = !w ? 0u : (w->wait == RS::Wait::Debounce ? kDebounceMs : kRetryMs);
             ASSERT_EQ(armed, expected) << "run " << run << " event " << i;
             ASSERT_EQ(loading, In<RS::Reloading>(s) || In<RS::LoadingOther>(s)) << "run " << run << " event " << i;
         }
