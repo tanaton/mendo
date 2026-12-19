@@ -59,13 +59,14 @@ private:
 // 減らすほうを選んだ。
 class GlyphRunBatch {
 public:
-    bool Add(float x, float y, DWRITE_MEASURING_MODE mode, const DWRITE_GLYPH_RUN& run, ID2D1Brush* brush)
+    // まとめられないラン (右から左・縦・送り幅なし) は、貯めずにその場で描く。
+    void Add(ID2D1RenderTarget* rt, float x, float y, DWRITE_MEASURING_MODE mode, const DWRITE_GLYPH_RUN& run, ID2D1Brush* brush)
     {
         if ((run.bidiLevel & 1) != 0 || run.isSideways || !run.glyphAdvances || run.glyphCount == 0) {
-            return false;
+            rt->DrawGlyphRun(D2D1::Point2F(x, y), &run, brush, mode);
+            return;
         }
         glyphs_.Add(x, y, run, brush, mode);
-        return true;
     }
 
     // 貯めたランを描き、続けて貯めた線 (下線・取り消し線) を描く (今までどおり線が字形の上に重なる)。
@@ -124,10 +125,7 @@ public:
         }
         const bool split = !cmd_.syntax_tokens.empty() || std::isfinite(cmd_.cull_left);
         if (!split || !desc || !desc->clusterMap || effect) {
-            ID2D1Brush* const brush = BrushOr(BrushEffect::IdOf(effect));
-            if (!batch_.Add(x, y, mode, *run, brush)) {
-                rt_->DrawGlyphRun(D2D1::Point2F(x, y), run, brush, mode);
-            }
+            batch_.Add(rt_, x, y, mode, *run, BrushOr(BrushEffect::IdOf(effect)));
             return S_OK;
         }
         DrawGlyphRunParts(x, y, mode, *run, *desc);
@@ -253,9 +251,7 @@ private:
             part.glyphIndices = run.glyphIndices + first;
             part.glyphAdvances = run.glyphAdvances + first;
             part.glyphOffsets = run.glyphOffsets ? run.glyphOffsets + first : nullptr;
-            if (!batch_.Add(first_x, y, mode, part, brush)) {
-                rt_->DrawGlyphRun(D2D1::Point2F(first_x, y), &part, brush, mode);
-            }
+            batch_.Add(rt_, first_x, y, mode, part, brush);
         };
         const auto tokens = cmd_.syntax_tokens;
         // トークンは重ならず start 昇順なので、終端も昇順に並ぶ。
