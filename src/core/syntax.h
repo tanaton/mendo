@@ -1,5 +1,4 @@
 #pragma once
-#include <optional>
 #include <span>
 #include <string_view>
 #include <vector>
@@ -53,8 +52,7 @@ constexpr bool IsDiagramLanguage(SyntaxLanguage lang) noexcept
     return lang == SyntaxLanguage::Mermaid;
 }
 
-// トークンが行をまたがず、行から行へ持ち越す状態も無い言語。行の頭からなら、前を読まずに先頭と同じように解析できる
-// (状態を持つのは、長い 1 行を途中で区切った続きだけ)。
+// トークンが行をまたがず、行から行へ持ち越す状態も無い言語。行の頭からなら、前を読まずに先頭と同じように解析できる。
 constexpr bool IsLineLocalLanguage(SyntaxLanguage lang) noexcept
 {
     return lang == SyntaxLanguage::Ini;
@@ -85,9 +83,6 @@ struct SyntaxToken {
 // 符号は言語ごとで、Node が続くトークンと一緒に持てるよう kSyntaxLexStateBits に収める。0 はコードの先頭の状態。
 using SyntaxLexState = uint32_t;
 inline constexpr int kSyntaxLexStateBits = 24;
-// 状態を持たない lexer の言語のうち、行の頭でだけ効くトークン (C 系・C#・Swift の #、cmd の rem と ::、Ruby の =begin、MATLAB の %{) を
-// 持つ言語に渡す、行の途中から解析を始める状態。渡さなければ行の頭から始める。
-inline constexpr SyntaxLexState kSyntaxMidLine = 1;
 
 // 解析の途中の状態の記録。区切ったコードの並びを窓ごとに前から解析するとき (AnnotateCodeChunkLeads) にだけ渡し、
 // 継ぎ目での状態と、次の窓を始められる位置を取り出す。位置は解析したテキストの先頭から数える。状態が変わるたびに残すと
@@ -103,12 +98,9 @@ public:
     // wanted は状態を知りたい位置 (昇順)。位置 0 の状態は entry。
     void Reset(SyntaxLexState entry, size_t text_size, std::span<const size_t> wanted);
     // どのトークンの頭からでも状態なしで始め直せる言語 (LexerConfig の言語と、状態を持たない専用 lexer) の解析だった。
-    // line_head なら行の頭でだけ効くトークンを持つ言語で、行の途中から始め直すときは kSyntaxMidLine を渡す。位置ごとの状態は
-    // 残さないので、行の途中かは呼び出し側が前の文字から EndsAtLineHead で求める。
-    void SetStateless(bool line_head = false) noexcept
+    void SetStateless() noexcept
     {
         stateless_ = true;
-        line_head_ = line_head;
     }
 
     // --- lexer が呼ぶ。pos は昇順 ---
@@ -131,9 +123,6 @@ public:
     // 先読みが scanned_size (読んでいるテキストの長さ) に届き、pos (そこでの状態が state) から後ろの結果が続きを読むまで
     // 決まらない。テキストの一部だけを読む入れ子の lexer の末尾は、テキストの末尾ではないので数えない。
     void SetUnsettled(size_t pos, SyntaxLexState state, size_t scanned_size) noexcept;
-    // 改行が無いままテキストが尽きた行の頭が pos (そこでの状態が state)。続きが次の窓にあるかもしれないので、SetUnsettled と
-    // 同じく pos から後ろは決まらない。行の途中から続ける状態を残す lexer だけが呼ぶ (UnsettledAtLineHead)。
-    void SetUnsettledLine(size_t pos, SyntaxLexState state, size_t scanned_size) noexcept;
 
     // --- 結果 ---
 
@@ -145,17 +134,6 @@ public:
     Point SettledEnd() const noexcept
     {
         return settled_end_;
-    }
-
-    // SettledEnd が、改行が無いままテキストが尽きた行の頭。行の中の知りたい位置には、行の途中から続ける状態が残っている。
-    bool UnsettledAtLineHead() const noexcept
-    {
-        return unsettled_line_;
-    }
-    // SetStateless(true) だった。始め直す位置が行の途中なら kSyntaxMidLine を渡す。
-    bool NeedsLineHeadState() const noexcept
-    {
-        return line_head_;
     }
 
     // 入れ子の lexer (HTML の <style> の中の CSS) が残す状態に重ねる、外側の lexer の状態。
@@ -172,9 +150,7 @@ private:
     Point entry_;
     Point settled_end_;
     bool unsettled_ = false;
-    bool unsettled_line_ = false;
     bool stateless_ = false;
-    bool line_head_ = false;
 };
 
 SyntaxLanguage DetectLanguage(std::string_view info_string) noexcept;
@@ -185,10 +161,6 @@ std::vector<SyntaxToken> Tokenize(std::string_view text, SyntaxLanguage language
 // state は begin での状態で、begin はトークンの外にあること。trace があれば、Reset で渡した位置での状態を残す (呼ぶ前に Reset する)。
 void AppendTokens(std::string_view text, SyntaxLanguage language, std::vector<SyntaxToken>& tokens, size_t begin = 0, SyntaxLexState state = 0,
                   SyntaxStateTrace* trace = nullptr);
-
-// text の後ろから language の解析を続けるとき、そこが行の頭か。text の最後の改行から後ろが、行の頭を崩さない文字 (空白。cmd は
-// エコーを抑える @ も) だけなら行の頭。改行に届かずに text が尽きたら nullopt (前のテキストで決まる)。
-std::optional<bool> EndsAtLineHead(SyntaxLanguage language, std::string_view text) noexcept;
 
 // text に、行をまたぎうるトークン (ブロックコメント・複数行の文字列・行末の \ で続く文字列や行) を始める並びがあるか。
 // 無ければ、どの行の頭から状態なしで始めても、先頭から解析したのと同じトークンになる。行や入れ子の状態を持つ専用 lexer の

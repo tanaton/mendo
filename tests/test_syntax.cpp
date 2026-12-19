@@ -809,11 +809,9 @@ namespace {
 using ExpectedToken = std::pair<std::string_view, SyntaxTokenType>;
 
 // 個数や最初の 1 個だけでは、閉じ損ねた文字列やコメントが後続を飲み込む退行を見逃すため列全体を比べる。
-// state はコードの頭での状態 (行の途中から始める kSyntaxMidLine など)。
-void ExpectTokenSequence(std::string_view code, SyntaxLanguage lang, std::initializer_list<ExpectedToken> expected, SyntaxLexState state = 0)
+void ExpectTokenSequence(std::string_view code, SyntaxLanguage lang, std::initializer_list<ExpectedToken> expected)
 {
-    std::vector<SyntaxToken> tokens;
-    AppendTokens(code, lang, tokens, 0, state);
+    const auto tokens = Tokenize(code, lang);
     AssertTokensWellFormed(tokens, code.size());
     std::vector<ExpectedToken> actual;
     for (const auto& t : tokens) {
@@ -1780,7 +1778,7 @@ TEST(SyntaxSequence, MatlabSyntax)
                           { "\"w\"", String } });
     ExpectTokenSequence("'abc\nx = 1", Matlab, { { "'abc", String }, { "1", Number } });
     // % と Octave の # は行末まで。行に単独の %{ (#{) は入れ子にできるブロックコメントで、%} (#}) も行に単独のときだけ閉じる。
-    // 行の途中から読み始めた %{ はその行だけのコメント。行を続ける ... の後ろは行末までコメント。
+    // 行を続ける ... の後ろは行末までコメント。
     ExpectTokenSequence("x = 1 % c 'q\n# o\ny = \"%s\" # d", Matlab,
                         { { "1", Number }, { "% c 'q", Comment }, { "# o", Comment }, { "\"%s\"", String }, { "# d", Comment } });
     ExpectTokenSequence("%{\na = 1\n  %{  \n  b\n  %} x\n  %}\nc\n%}\t\nd = 2", Matlab,
@@ -1788,7 +1786,6 @@ TEST(SyntaxSequence, MatlabSyntax)
     ExpectTokenSequence("%{ x\ne = 1\nf %{\ng = 2\n%}\nh = 3", Matlab,
                         { { "%{ x", Comment }, { "1", Number }, { "%{", Comment }, { "2", Number }, { "%}", Comment }, { "3", Number } });
     ExpectTokenSequence("#{\na\n#}\nb = 4", Matlab, { { "#{\na\n#}", Comment }, { "4", Number } });
-    ExpectTokenSequence("%{\nx = 1\n%}", Matlab, { { "%{", Comment }, { "1", Number }, { "%}", Comment } }, kSyntaxMidLine);
     ExpectTokenSequence("z = f(1, ...  rest 'x\n  2) + g(...\n3) + .5 + a.b", Matlab,
                         { { "f", Function }, { "1", Number }, { "rest 'x", Comment }, { "2", Number }, { "g", Function }, { "3", Number },
                           { ".5", Number } });
@@ -1835,44 +1832,4 @@ TEST(SyntaxSequence, QuoteEscapesAndLineEnds)
     ExpectTokenSequence("RUN echo \"a\\\"b\" 'c' # d", Dockerfile,
                         { { "RUN", Keyword }, { "echo", Type }, { "\"a\\\"b\"", String }, { "'c'", String }, { "# d", Comment } });
     ExpectTokenSequence("(f \"a\\\"b\" \"c\nd\" e)", CommonLisp, { { "f", Function }, { "\"a\\\"b\"", String }, { "\"c\nd\"", String } });
-}
-
-// 区切ったコードの続きを読み始める所が行の頭か。改行から後ろが空白だけなら行の頭で、cmd だけはエコーを抑える @ も行の頭を崩さない。
-// 改行が無ければ前のテキストで決まる。
-TEST(EndsAtLineHead, BlanksAfterNewlineKeepLineHead)
-{
-    using enum SyntaxLanguage;
-    EXPECT_EQ(EndsAtLineHead(Cpp, "int a;\n  \t"), true);
-    EXPECT_EQ(EndsAtLineHead(Cpp, "int a;\n  b "), false);
-    EXPECT_EQ(EndsAtLineHead(Cpp, "  "), std::nullopt);
-    EXPECT_EQ(EndsAtLineHead(Cpp, ""), std::nullopt);
-    EXPECT_EQ(EndsAtLineHead(Cmd, "echo\n @@ "), true);
-    EXPECT_EQ(EndsAtLineHead(Cpp, "x\n @"), false);
-}
-
-// 行の途中から始める状態 (kSyntaxMidLine) を渡すと、行の頭でだけ効くトークンにしない。
-TEST(EndsAtLineHead, MidLineStateSkipsLineHeadTokens)
-{
-    using enum SyntaxLanguage;
-    const std::pair<SyntaxLanguage, std::string_view> cases[] = {
-        { Cpp, "#define X 1" },
-        { CSharp, "#region r" },
-        { Swift, "#if DEBUG" },
-        { Cmd, "rem note" },
-        { Cmd, ":: note" },
-        { Ruby, "=begin\nnote\n=end" },
-    };
-    const auto starts_with_line_head_token = [](std::span<const SyntaxToken> tokens) {
-        return !tokens.empty() && tokens.front().start == 0 &&
-               (tokens.front().type == SyntaxTokenType::Comment || tokens.front().type == SyntaxTokenType::Preprocessor);
-    };
-    for (const auto& [language, text] : cases) {
-        SCOPED_TRACE(text);
-        std::vector<SyntaxToken> head;
-        AppendTokens(text, language, head, 0, 0);
-        EXPECT_TRUE(starts_with_line_head_token(head));
-        std::vector<SyntaxToken> mid;
-        AppendTokens(text, language, mid, 0, kSyntaxMidLine);
-        EXPECT_FALSE(starts_with_line_head_token(mid));
-    }
 }

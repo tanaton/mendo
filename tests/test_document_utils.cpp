@@ -1880,44 +1880,24 @@ TEST(ChunkCopy, IniLongLineCarriesStringAcrossChunks)
     ExpectChunkTokensMatchRunTokenizedAtOnce(nodes);
 }
 
-// 行の頭で色が決まる言語でも、長い 1 行を途中で区切った続きのノードは行の頭として読まない。継ぎ目がどの語の頭にも来るよう、
-// 行の前に足す空白の数をずらして確かめる。
-TEST(ChunkCopy, LongLineSplitMidLineIsNotReadAsLineStart)
+// 1 行が窓 (8 ノード) より長くても、継ぎ目をまたぐトークンは続きのノードに引き継ぐ。窓の端に届いたトークンは、行の頭から
+// 窓を広げて読み直す。
+TEST(ChunkCopy, TokenInLineLongerThanWindowCarriesAcrossChunks)
 {
-    const auto repeat = [](std::string_view item, size_t count) { return RepeatTo(item, item.size() * count); };
+    const std::string body(400000, 'a');
+    ExpectStatefulChunksMatch("diff", "@@ -1 +1 @@\n+" + body + "\n-b\n");
+    ExpectStatefulChunksMatch("yaml", "key: \"" + body + "\"\nn: 1\n");
+    ExpectStatefulChunksMatch("ini", "key = \"" + body + "\"\nn = 1\n");
+}
+
+// MATLAB の ' は、空白の直後の継ぎ目から読んでも文字列と転置を取り違えない。継ぎ目がどの語の頭にも来るよう、行の前に足す
+// 空白の数をずらして確かめる。
+TEST(ChunkCopy, MatlabQuoteMatchesAcrossLongLineSplits)
+{
     for (size_t shift = 0; shift < 6; ++shift) {
         SCOPED_TRACE(shift);
-        const std::string pad(shift, ' ');
-        // 文脈の行の続きが + や - で始まっても、追加行・削除行にしない。次の行のヘッダの判定も持ち越す。
-        ExpectStatefulChunksMatch("diff", "@@ -1 +1 @@\n " + pad + repeat("+a -b ", 60000) + "\n-removed\n+added\n " + pad + repeat("- + ", 40000) +
-                                              "\n--- a/x\n+++ b/x\n@@ -1 +1 @@\n+x\n");
-        // フローの並びの続きを、行の頭のキーや 1 つのスカラーとして読まない。
-        ExpectStatefulChunksMatch("yaml", "list: [" + pad + repeat("1, true, \"s\", ", 30000) + "x]\nmap: {" + pad + repeat("k: 2, ", 50000) +
-                                              "z: 1}\nkey: value\ntext: |\n  body: 1\nafter: 2\n");
-        // 式の中の語をコマンドとして読まない。
-        ExpectStatefulChunksMatch("vim", "let g:a = 1\nlet g:l = [" + pad + repeat("echo, set, \"s\", ", 25000) + "1]\nlet g:b = 2 \" comment\n" +
-                                             "call F(" + pad + repeat("let, 2, ", 40000) + "3)\nlua << EOF\nlocal t = 1 -- c\nEOF\nlet g:c = 3\n");
-        // 引数の中の語を命令として読まない。
-        ExpectStatefulChunksMatch("dockerfile", "FROM alpine AS build\nRUN echo " + pad + repeat("copy run \"s\" ", 30000) + "end\nCOPY a b\nRUN echo " + pad +
-                                                    repeat("env from ", 40000) + "&& \\\n    true\nENV A=1\n");
-        // [section] や引用符の値の後ろ、値やコメントの続きにある '=' や ':' でキーを始めない。値とコメントに空白を入れないのは、
-        // 行の途中で終わるノードが末尾の空白をトークンから外すため (見た目は変わらない)。
-        ExpectStatefulChunksMatch("ini", "[s] " + pad + repeat("a = 1 ", 40000) + "\nk = \"v\" " + pad + repeat("b: 2 ", 40000) + "\n; " + pad +
-                                             repeat("c=3;", 40000) + "\nname = value\nlong = " + pad + repeat("x=1:2,", 50000) + "\nlast = 2\n");
-        // 値の中の ':' や '=' でルールや代入を始めない。レシピの続きはレシピのまま読む。
-        ExpectStatefulChunksMatch("make", "SRCS = " + pad + repeat("a.c name: $(X) k=v ", 20000) + "\nall: dep\n    echo " + pad +
-                                              repeat("x: y=1 $@ \"s\" ", 25000) + "\n    rm -f $@\nX = 1\ntarget: " + pad + repeat("dep: d2 ", 40000) +
-                                              "\n    echo done\n");
-        // 状態を持たない lexer の言語でも、行の頭でだけ効くトークン (# のプリプロセッサ、cmd の rem と ::、Ruby の =begin、MATLAB の
-        // %{) を続きのノードの頭で読まない。継ぎ目をまたぐコメントの直後も行の途中のまま読む。
-        ExpectStatefulChunksMatch("cmd", "echo " + pad + repeat("rem :: @rem x ", 40000) + "\nrem real\n@:: label\n");
-        ExpectStatefulChunksMatch("cpp", "int a = " + pad + repeat("b # c ", 80000) + ";\n#define X 1\n");
-        ExpectStatefulChunksMatch("cpp", "f(" + pad + repeat("/* c */ #x ", 40000) + ");\n#if 1\n#endif\n");
-        ExpectStatefulChunksMatch("csharp", "var a = " + pad + repeat("b #c ", 80000) + ";\n#region r\n");
-        ExpectStatefulChunksMatch("swift", "let a = " + pad + repeat("b #c ", 80000) + "\n#if DEBUG\n#endif\n");
-        ExpectStatefulChunksMatch("ruby", "x = " + pad + repeat("=begin y ", 50000) + "\n=begin\nc\n=end\n");
-        // MATLAB の ' は、空白の直後の継ぎ目から読んでも文字列と転置を取り違えない。
-        ExpectStatefulChunksMatch("matlab", "y = [" + pad + repeat("a' 'b''c' x.' \"d\"' ", 40000) + "]; %{\nz = 1\n%{\nc\n%}\n");
+        const std::string_view unit = "a' 'b''c' x.' \"d\"' ";
+        ExpectStatefulChunksMatch("matlab", "y = [" + std::string(shift, ' ') + RepeatTo(unit, unit.size() * 40000) + "];\nz = 1\n");
     }
 }
 

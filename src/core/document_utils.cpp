@@ -371,27 +371,13 @@ void AnnotateCodeChunkLeads(std::span<Node> run)
         pos += run[j].GetText().size();
     }
     const auto run_end = [&](size_t k) noexcept { return begins[k] + run[k].GetText().size(); };
-    const auto at_line_head = [&](size_t pos) {
-        size_t k = static_cast<size_t>(std::ranges::upper_bound(begins, pos) - begins.begin()) - 1;
-        std::string_view before = run[k].GetText().substr(0, pos - begins[k]);
-        for (;;) {
-            if (const auto head = EndsAtLineHead(language, before)) {
-                return *head;
-            }
-            // ノードの頭まで行の頭を崩す文字が無かった。前のノードとの間で改行していたか、並びの先頭なら行の頭。
-            if (k == 0 || run[k].newline_before_chunk()) {
-                return true;
-            }
-            before = run[--k].GetText();
-        }
-    };
 
     // 窓ごとに、つないだテキストの全トークンを作って継ぎ目をまたぐトークンを探す。巨大なコードを開くときだけなので worker に
     // 配らず、言語ごとの専用の経路も持たない (遅くなるが巨大なコードは稀なので)。
+    // 長い 1 行を途中で区切った継ぎ目では、行の途中の状態を持たない (1 行が 1 ノードに収まらない稀なコードだけなので、続きの
+    // 頭の色付けが 1 度に読んだときと変わるのを受け入れた)。続きのノードは、行単位の lexer ならその行を読み終えた後の状態で、
+    // 行の頭として読む。窓の端が行の途中なら、次の窓もそこから行の頭として読む。
     constexpr size_t kWindowNodes = 8;
-    // 改行の無いまま窓の端に届いた行は、頭からこれだけ読めば行の頭の読み方が決まったものとして、行の途中から次の窓を読む
-    // (頭から読み直すと、窓より長い 1 行を何度も読む)。これより後ろにだけ区切りのある行は、頭の色付けが変わりうる。
-    constexpr size_t kLineHeadBytes = 64 * 1024;
     std::string seg;
     // 状態を知りたい位置 (seg の中の継ぎ目と最後の行の頭)
     std::vector<size_t> wanted;
@@ -421,9 +407,6 @@ void AnnotateCodeChunkLeads(std::span<Node> run)
         trace.Reset(restart_state, seg.size(), wanted);
         tokens.clear();
         AppendTokens(seg, language, tokens, 0, restart_state, &trace);
-        const auto resume_state = [&](size_t pos, SyntaxLexState traced) {
-            return trace.NeedsLineHeadState() && !at_line_head(pos) ? kSyntaxMidLine : traced;
-        };
 
         SyntaxStateTrace::Point stop = trace.SettledEnd();
         if (last == n) {
@@ -432,26 +415,6 @@ void AnnotateCodeChunkLeads(std::span<Node> run)
         else if (!tokens.empty() && restart + tokens.back().start + tokens.back().length == end) {
             if (const auto again = trace.RestartFor(tokens.back().start); again.pos < stop.pos) {
                 stop = again;
-            }
-        }
-        if (last != n && trace.UnsettledAtLineHead() && stop.pos == trace.SettledEnd().pos && seg.size() - stop.pos >= kLineHeadBytes) {
-            // 末尾のトークンは窓の先まで続くかもしれないので、その頭より手前の継ぎ目から。継ぎ目をまたぐトークンがあればその後ろから。
-            const size_t latest = tokens.empty() ? seg.size() : tokens.back().start;
-            for (size_t k = last; k-- > next;) {
-                const size_t b = begins[k] - restart;
-                if (b <= stop.pos) {
-                    break;
-                }
-                // 状態を残した位置は継ぎ目かその後ろ。
-                const auto point = trace.For(b);
-                size_t candidate = point.pos;
-                if (const auto after = std::ranges::upper_bound(tokens, b, {}, &SyntaxToken::start); after != tokens.begin()) {
-                    candidate = std::max(candidate, size_t{ std::prev(after)->start } + std::prev(after)->length);
-                }
-                if (candidate <= latest) {
-                    stop = { candidate, point.state };
-                    break;
-                }
             }
         }
         const size_t limit = restart + stop.pos;
@@ -468,11 +431,11 @@ void AnnotateCodeChunkLeads(std::span<Node> run)
                 resume = std::min(restart + tokens[t].start + tokens[t].length, run_end(next));
                 lead_type = tokens[t].type;
             }
-            run[next].set_code_lead(static_cast<uint32_t>(resume - b), lead_type, resume_state(resume, trace.For(b - restart).state));
+            run[next].set_code_lead(static_cast<uint32_t>(resume - b), lead_type, trace.For(b - restart).state);
         }
         // 1 つのトークンが窓を越えて解析を始める位置が進まないときは、終わりが見つかるまで窓を広げる。
         window = limit == restart ? window * 2 : kWindowNodes;
-        restart_state = resume_state(limit, stop.state);
+        restart_state = stop.state;
         restart = limit;
     }
 }
