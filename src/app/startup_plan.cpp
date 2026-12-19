@@ -14,15 +14,6 @@ bool IsIgnoredCwd(const StartupContext& ctx)
     });
 }
 
-// 表記の違う同じファイルでありうるか。開かずに分かる範囲で絞り、ありうるときだけ呼び出し側に開いて確かめさせる。
-// ファイル名が違えば別のファイルとみなす (8.3 短縮名は ~ を含むので確かめる)。名前の違うハードリンクは見逃す。
-bool MaybeSameFile(std::wstring_view a, std::wstring_view b) noexcept
-{
-    const auto name_a = path_util::FilenameView(a);
-    const auto name_b = path_util::FilenameView(b);
-    return path_util::iequal(name_a, name_b) || name_a.contains(L'~') || name_b.contains(L'~');
-}
-
 // スタートメニュー等からの起動では cwd がユーザーの作業場所と無関係なので、前回ファイルのフォルダを優先する。
 std::wstring PaneDirectoryFromCwd(const StartupContext& ctx)
 {
@@ -77,10 +68,9 @@ StartupPlan DecideStartupPlan(const StartupContext& ctx)
             plan.scroll = startup_scroll::Anchor{ std::wstring{ ctx.anchor } };
         }
         else if (path_util::iequal(ctx.arg_path, ctx.last_file)) {
+            // 大小の違いだけなら同じファイル。表記の違う同じファイル (8.3 短縮名・リンク・subst) は、開いて確かめずに
+            // 別のファイルとみなす。
             plan.scroll = startup_scroll::Restore{};
-        }
-        else if (!ctx.last_file.empty() && MaybeSameFile(ctx.arg_path, ctx.last_file)) {
-            plan.scroll = startup_scroll::RestoreIfSameFile{};
         }
         return plan;
     case StartupArgKind::Directory:

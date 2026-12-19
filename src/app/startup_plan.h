@@ -48,11 +48,6 @@ struct None {
 struct Restore {
     bool operator==(const Restore&) const = default;
 };
-// 引数のファイルが前回のファイルと表記違いの同一ファイルかもしれない (スラッシュ違いなど)。同じなら戻す。
-// 確かめるには 2 ファイルを開くので、呼び出し側がプリロードを始めてから調べる。
-struct RestoreIfSameFile {
-    bool operator==(const RestoreIfSameFile&) const = default;
-};
 // この見出しへ飛ぶ。前回のスクロール位置は戻さない。
 struct Anchor {
     std::wstring name;
@@ -61,7 +56,7 @@ struct Anchor {
 
 } // namespace startup_scroll
 
-using StartupScroll = std::variant<startup_scroll::None, startup_scroll::Restore, startup_scroll::RestoreIfSameFile, startup_scroll::Anchor>;
+using StartupScroll = std::variant<startup_scroll::None, startup_scroll::Restore, startup_scroll::Anchor>;
 
 struct StartupPlan {
     // 空ならヘルプを表示する。

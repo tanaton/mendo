@@ -3229,7 +3229,7 @@ flowchart TD
     WIN --> PCHK{document_path<br>あり？}
     PCHK -->|Yes| PRELOAD[StartPreloadAsync<br>共有 scheduler で読み込み + パース + 推定]
     PCHK -->|No| PREP
-    PRELOAD --> PREP[scroll が Restore か、RestoreIfSameFile で同一ファイルなら RestoreScrollPosition<br>Anchor なら SetInitialAnchor<br>ペインのフォルダがあれば SetInitialDirectory]
+    PRELOAD --> PREP[scroll が Restore なら RestoreScrollPosition<br>Anchor なら SetInitialAnchor<br>ペインのフォルダがあれば SetInitialDirectory]
     PREP --> COM[CoInitializeEx<br>COINIT_APARTMENTTHREADED + COINIT_DISABLE_OLE1DDE]
     COM --> CREATE[Win32Window::Create]
 
@@ -3258,7 +3258,7 @@ flowchart TD
     EXIT --> END[終了]
 ```
 
-`DecideStartupPlan` は、ファイル引数ならそのファイル、フォルダ引数・引数なしなら前回ファイルを `document_path` にし、実在しないパスの引数では前回ファイルを復元せずヘルプを出す。ファイルペインのフォルダは、ファイル引数ならその親、フォルダ引数ならそのフォルダ、それ以外は cwd（cwd がシステムフォルダや exe のフォルダなら前回ファイルのフォルダ）にする。開いた文書でのスクロールは `StartupPlan::scroll`（`None` / `Restore` / `RestoreIfSameFile` / `Anchor` の variant）で決める。ファイル引数に `--anchor` があればその見出しへ飛び（`Anchor`）、前回ファイルと同じ表記（大文字小文字は区別しない）ならスクロール位置を復元する（`Restore`）。表記が違ってもファイル名が同じ（か 8.3 短縮名の `~` を含む）なら同一ファイルかもしれないので `RestoreIfSameFile` にし、2 ファイルを開く `std::filesystem::equivalent` での確認はプリロードを始めた後に `wWinMain` が行う。描画デバイスの作成（`CreateRenderDevice`）は起動時の読み込みの取り込みより後に置き、デバイスを待つ間に終わった読み込みや画像デコードは最初のフレームに入れる。ファイルペインの列挙完了とインライン数式の描画の依頼もデバイスに依存しないので、デバイスの作成を待つ前に取り込む（`Win32Window::TakeStartupMessages`）。
+`DecideStartupPlan` は、ファイル引数ならそのファイル、フォルダ引数・引数なしなら前回ファイルを `document_path` にし、実在しないパスの引数では前回ファイルを復元せずヘルプを出す。ファイルペインのフォルダは、ファイル引数ならその親、フォルダ引数ならそのフォルダ、それ以外は cwd（cwd がシステムフォルダや exe のフォルダなら前回ファイルのフォルダ）にする。開いた文書でのスクロールは `StartupPlan::scroll`（`None` / `Restore` / `Anchor` の variant）で決める。ファイル引数に `--anchor` があればその見出しへ飛び（`Anchor`）、前回ファイルと同じ表記（大文字小文字は区別しない）ならスクロール位置を復元する（`Restore`）。表記の違う同じファイル（8.3 短縮名・リンク・subst）は、開いて確かめずに別のファイルとみなす。描画デバイスの作成（`CreateRenderDevice`）は起動時の読み込みの取り込みより後に置き、デバイスを待つ間に終わった読み込みや画像デコードは最初のフレームに入れる。ファイルペインの列挙完了とインライン数式の描画の依頼もデバイスに依存しないので、デバイスの作成を待つ前に取り込む（`Win32Window::TakeStartupMessages`）。
 
 ### 5.2 ファイル読み込みから描画まで
 
