@@ -39,8 +39,8 @@ IN THE SOFTWARE.
 
 - **Description**: Diagramming and charting library that renders Markdown-like text to SVG
 - **Website**: https://mermaid.js.org/
-- **License**: MIT (library). The bundled third-party code is listed in mermaid's THIRD_PARTY_NOTICES below.
-- **Included in**: `third_party/mermaid/` (IIFE build: `mermaid.min.js`, embedded in binary)
+- **License**: MIT (library and every `@mermaid-js` package). The bundled third-party code is listed in the notices below.
+- **Included in**: `third_party/mermaid/` (`mermaid.min.js`: `mermaid/slim` and every diagram package without ASCII output, bundled into one IIFE by `scripts/update_js_libs.ps1`; embedded in binary)
 
 ```
 The MIT License (MIT)
@@ -66,20 +66,91 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 ```
 
-mermaid's THIRD_PARTY_NOTICES (code bundled into `mermaid.min.js`):
+Third-party notices of the mermaid packages bundled into `mermaid.min.js` (`third_party/mermaid/THIRD_PARTY_NOTICES`):
 
 ```
-Third-party notices for mermaid
-===============================
+Third-party notices for @mermaid-js/core
+========================================
+
+@braintree/sanitize-url
+-----------------------
+
+The control-character, entity and escape stripping in the file below is a port of
+@braintree/sanitize-url (https://github.com/braintree/sanitize-url). @braintree/sanitize-url is
+used under the MIT License:
+
+  src/svg/url.ts
+
+MIT License
+
+Copyright (c) 2017 Braintree
+
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the "Software"), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in all
+copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+SOFTWARE.
+
+mermaid-ascii
+-------------
+
+The text-grid kit below is ported from mermaid-ascii
+(https://github.com/AlexanderGrooff/mermaid-ascii) at commit 5a9df15: its canvas, glyph tables,
+junction merging and cell-text drawing (pkg/graph/draw.go, pkg/graph/arrow.go). Its placement,
+router and parser are not ported. Each file's header says what it took and what changed.
+mermaid-ascii is used under the MIT License:
+
+  src/ascii/canvas.ts
+  src/ascii/draw.ts
+  src/ascii/glyphs.ts
+  src/ascii/measurer.ts
+
+MIT License
+
+Copyright (c) 2023 Alexander Grooff
+
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the "Software"), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in all
+copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+SOFTWARE.
+
+Third-party notices for @mermaid-js/diagram-sankey
+==================================================
 
 d3-sankey
 ---------
 
-The CDN build (dist/mermaid.min.js, dist/mermaid.esm.min.mjs and its chunks) bundles
-@mermaid-js/diagram-sankey without its legal comments. That package's layout/d3-sankey.ts
-re-implements, step for step, d3-sankey's `sankey` layout and its four node aligns
-(https://github.com/d3/d3-sankey, release 0.12.3). d3-sankey is used under the
-BSD 3-Clause License:
+The file below re-implements, step for step, d3-sankey's `sankey` layout and its four node
+aligns, `sankeyLeft`, `sankeyRight`, `sankeyCenter` and `sankeyJustify`
+(https://github.com/d3/d3-sankey, release 0.12.3, as mermaid@12.2.0 resolves it). Its header
+says what changed. d3-sankey is used under the BSD 3-Clause License:
+
+  src/layout/d3-sankey.ts
 
 Copyright 2015, Mike Bostock
 All rights reserved.
@@ -112,9 +183,11 @@ SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 d3-array
 --------
 
-The same bundled file copies d3-array's `sum`, `min` and `max` with their semantics
-(https://github.com/d3/d3-array, release 2.12.1). d3-array is used under the
-BSD 3-Clause License:
+The same file copies d3-array's `sum`, `min` and `max` with their semantics
+(https://github.com/d3/d3-array, release 2.12.1, as d3-sankey 0.12.3 resolves it). d3-array is
+used under the BSD 3-Clause License:
+
+  src/layout/d3-sankey.ts
 
 Copyright 2010-2020 Mike Bostock
 All rights reserved.
@@ -147,9 +220,12 @@ SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 d3-shape
 --------
 
-The bundled @mermaid-js/diagram-sankey's layout/layout.ts re-implements d3-shape's
-`linkHorizontal` (https://github.com/d3/d3-shape, release 1.3.7). d3-shape is used under the
-BSD 3-Clause License:
+The file below re-implements d3-sankey's `sankeyLinkHorizontal`, which is d3-shape's
+`linkHorizontal` (its `curveHorizontal` cubic) from the source's right edge to the target's
+left edge (https://github.com/d3/d3-shape, release 1.3.7, as d3-sankey 0.12.3 resolves it).
+d3-shape is used under the BSD 3-Clause License:
+
+  src/layout/layout.ts
 
 Copyright 2010-2015 Mike Bostock
 All rights reserved.
@@ -179,14 +255,20 @@ ANY THEORY OF LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY, OR TORT
 (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE OF THIS
 SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 
+Third-party notices for @mermaid-js/diagram-treemap
+===================================================
+
 d3-hierarchy
 ------------
 
-The CDN build also bundles @mermaid-js/diagram-treemap without its legal comments. That
-package's layout/tiles.ts and sum.ts re-implement, step for step, d3-hierarchy's `hierarchy`,
-`sum`, `sort` and `treemap` with `treemapSquarify`, `treemapDice`, `treemapSlice` and
-`treemapRound` (https://github.com/d3/d3-hierarchy, release 3.1.2). d3-hierarchy is used under
-the ISC License:
+The files below re-implement, step for step, d3-hierarchy's `hierarchy`, `sum`, `sort` and
+`treemap` with `treemapSquarify`, `treemapDice`, `treemapSlice` and `treemapRound`
+(https://github.com/d3/d3-hierarchy, release 3.1.2, as mermaid@12.2.0 resolves it); `sum.ts`
+holds the step of `sum` at one node, which hover shares. Their headers say what changed.
+d3-hierarchy is used under the ISC License:
+
+  src/layout/tiles.ts
+  src/sum.ts
 
 ISC License
 
@@ -207,9 +289,11 @@ THIS SOFTWARE.
 d3-format
 ---------
 
-The same package's format/d3-format.ts re-implements d3-format's `format` in its default
-locale (https://github.com/d3/d3-format, release 3.1.2). d3-format is used under the ISC
-License:
+The file below re-implements d3-format's `format` in its default locale
+(https://github.com/d3/d3-format, release 3.1.2, as mermaid@12.2.0 resolves it). d3-format is
+used under the ISC License:
+
+  src/format/d3-format.ts
 
 ISC License
 
@@ -227,14 +311,26 @@ OF USE, DATA OR PROFITS, WHETHER IN AN ACTION OF CONTRACT, NEGLIGENCE OR OTHER
 TORTIOUS ACTION, ARISING OUT OF OR IN CONNECTION WITH THE USE OR PERFORMANCE OF
 THIS SOFTWARE.
 
+Third-party notices for @mermaid-js/diagram-venn
+================================================
+
+This package's own code is MIT-licensed (see LICENSE). The files below are ported from the
+packages that follow, whose licenses are reproduced here.
+
 venn.js
 -------
 
-The CDN build also bundles @mermaid-js/diagram-venn without its legal comments. That
-package's solver (solver/circles.ts, fmin.ts, index.ts, normalize.ts, regions.ts and solve.ts)
-is ported from venn.js's area-proportional circle layout, circle intersection areas, solution
-normalising and scaling, text centres and region paths (https://github.com/upsetjs/venn.js,
-release 2.0.0). venn.js is used under the MIT License:
+venn.js 2.0.0 (https://github.com/upsetjs/venn.js): the area-proportional circle layout
+(`venn`, the greedy and constrained MDS starts, `addMissingAreas`, `lossFunction`), the circle
+intersection areas, `normalizeSolution`, `scaleSolution`, `computeTextCentres` and
+`intersectionAreaPath`, and the optimisers it bundles from fmin (below).
+
+  src/solver/circles.ts
+  src/solver/fmin.ts
+  src/solver/index.ts
+  src/solver/normalize.ts
+  src/solver/regions.ts
+  src/solver/solve.ts
 
 MIT License
 
@@ -262,10 +358,10 @@ SOFTWARE.
 fmin
 ----
 
-The same package's solver/fmin.ts is ported from fmin's `bisect`, `nelderMead` and
-`conjugateGradient` with its Wolfe line search, as venn.js 2.0.0 bundles them
-(https://github.com/benfred/fmin, release 0.0.4). fmin is used under the
-BSD 3-Clause License:
+fmin 0.0.4 (https://github.com/benfred/fmin), as venn.js 2.0.0 bundles it: `bisect`,
+`nelderMead`, `conjugateGradient` with its Wolfe line search, and the vector helpers.
+
+  src/solver/fmin.ts
 
 BSD 3-Clause License
 
@@ -297,10 +393,38 @@ ANY THEORY OF LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY, OR TORT
 (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE OF THIS
 SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 
+Third-party notices for @mermaid-js/diagram-zenuml
+===================================================
+
 ZenUML Core
 -----------
 
 Adapted from https://github.com/mermaid-js/zenuml-core for Mermaid’s native renderer.
+
+  src/layout/core-comment.ts
+  src/layout/core-compatibility.ts
+  src/layout/core-frame.ts
+  src/layout/core-group.ts
+  src/layout/core-participant.ts
+  src/layout/core-return-debt.ts
+  src/layout/core-return.ts
+  src/layout/core-right-edge.ts
+  src/layout/core-vertical.ts
+  src/layout/frame-tab.ts
+  src/layout/measure.ts
+  src/layout/span-positions.ts
+  src/render/core-divider.ts
+  src/render/core-group.ts
+  src/render/core-msg.ts
+  src/render/core-return.ts
+  src/render/fragment-header.ts
+  src/render/frame-tab.ts
+  src/render/group-ink.ts
+  src/render/icons/fragment.ts
+  src/render/icons/participants.ts
+  src/render/icons/reserved.ts
+  src/render/icons/return.ts
+  src/render/icons/robustness.ts
 
 MIT License
 
