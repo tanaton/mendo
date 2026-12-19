@@ -1,6 +1,5 @@
 #include "file_io.h"
 #include <commdlg.h>
-#include <format>
 #include <new>
 
 std::expected<OpenedFile, FileLoadError> OpenFileForReadShared(const wchar_t* path, LONGLONG max_size) noexcept
@@ -51,37 +50,14 @@ bool IsFileLargerThan(const wchar_t* path, size_t reference_size) noexcept
     return size > static_cast<uint64_t>(reference_size) + kTolerance;
 }
 
-bool AtomicWriteUserFile(const std::filesystem::path& path, const void* data, size_t size)
+bool WriteFileBytes(const std::filesystem::path& path, const void* data, size_t size)
 {
     if (size > std::numeric_limits<DWORD>::max()) {
         return false;
     }
-    constexpr DWORD kMaxAttempts = 16;
-    std::filesystem::path tmp_path;
-    UniqueHandle hFile;
-    for (DWORD attempt = 0; attempt < kMaxAttempts && !hFile; ++attempt) {
-        tmp_path = path;
-        tmp_path += std::format(L".{}-{}.tmp", GetCurrentProcessId(), attempt);
-        // CREATE_NEW なので、同じ名前のファイルがあれば触らずに次の名前を試す。
-        hFile.reset(CreateFileW(tmp_path.c_str(), GENERIC_WRITE, 0, nullptr, CREATE_NEW, FILE_ATTRIBUTE_NORMAL, nullptr));
-        if (!hFile && GetLastError() != ERROR_FILE_EXISTS) {
-            return false;
-        }
-    }
-    if (!hFile) {
-        return false;
-    }
-    // データブロックを FlushFileBuffers でディスクへコミットしてから write-through で rename する。rename の
-    // メタデータだけが先にディスクへコミットされると、電源断で対象ファイルが 0 バイトになり旧内容を戻せない。
+    const UniqueHandle hFile(CreateFileW(path.c_str(), GENERIC_WRITE, 0, nullptr, CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, nullptr));
     DWORD bytes_written = 0;
-    const bool written = WriteFile(hFile.get(), data, static_cast<DWORD>(size), &bytes_written, nullptr) &&
-                         bytes_written == static_cast<DWORD>(size) && FlushFileBuffers(hFile.get());
-    hFile.reset();
-    if (written && MoveFileExW(tmp_path.c_str(), path.c_str(), MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH)) {
-        return true;
-    }
-    DeleteFileW(tmp_path.c_str());
-    return false;
+    return hFile && WriteFile(hFile.get(), data, static_cast<DWORD>(size), &bytes_written, nullptr) && bytes_written == static_cast<DWORD>(size);
 }
 
 namespace {

@@ -36,8 +36,8 @@ bool SavePng(IWICImagingFactory* wic, IWICBitmapSource* source, const std::files
     if (!data) {
         return false;
     }
-    // 既存ファイルの上書きを選んでも失敗時に原本を壊さないよう、tmp+rename のアトミック書き込みを使う。
-    const bool ok = AtomicWriteUserFile(path, data, size);
+    // 書き出す図は何度でも作り直せるので、上書きを選んだファイルにも直に書く (失敗したときの元の内容は守らない)。
+    const bool ok = WriteFileBytes(path, data, size);
     GlobalUnlock(mem);
     return ok;
 }

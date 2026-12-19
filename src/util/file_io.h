@@ -199,11 +199,8 @@ struct OpenedFile {
 // BOM の 3 バイトのずれ等を吸収するため 16 バイトの許容範囲を持たせる。
 bool IsFileLargerThan(const wchar_t* path, size_t reference_size) noexcept;
 
-// 利用者が選んだ保存先を、一時ファイルへ書いてから MoveFileExW(REPLACE_EXISTING) で原子的に置き換え、成功したかを返す。
-// false なら原本は変わっていない。CREATE_ALWAYS は原本を切り詰めてから失敗しうるので直書きしない。
-// 一時ファイルは既存のファイルと重ならない名前で新しく作る。固定の名前 (`<path>.tmp`) では、同じ名前の利用者のファイルを
-// 切り詰めたうえ置き換えで消してしまう。
-bool AtomicWriteUserFile(const std::filesystem::path& path, const void* data, size_t size);
+// path に data を書き、成功したかを返す。既存のファイルは切り詰めて上書きするので、途中で失敗すると元の内容は残らない。
+bool WriteFileBytes(const std::filesystem::path& path, const void* data, size_t size);
 
 // ファイル選択ダイアログ。`<commdlg.h>` は file_io.cpp だけが読む。
 namespace file_dialog {
