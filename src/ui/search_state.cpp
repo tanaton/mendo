@@ -18,7 +18,8 @@ void SearchState::BeginSearch(std::string_view query)
     const bool fold = !case_sensitive_ && ascii_util::HasAsciiLetter(query);
     next_node_ = 0;
     skip_node_ = -1;
-    active_ = { fold ? ascii_util::ToLowerAsciiCopy(query) : std::string{ query }, fold };
+    query_ = fold ? ascii_util::ToLowerAsciiCopy(query) : std::string{ query };
+    fold_ = fold;
     searching_ = true;
 }
 
@@ -30,7 +31,6 @@ bool SearchState::ContinueSearch(std::span<const Node> nodes, std::chrono::stead
     // 時計を毎ノード読むと小さいノードの多い文書で検索より重くなるので、走査量でまとめて確かめる。
     constexpr size_t kBytesPerClockCheck = 256 * 1024;
     constexpr size_t kNodesPerClockCheck = 256;
-    const std::string_view query = active_.text;
     const size_t end = nodes.size();
     size_t scanned_bytes = 0;
     size_t scanned_nodes = 0;
@@ -38,14 +38,14 @@ bool SearchState::ContinueSearch(std::span<const Node> nodes, std::chrono::stead
         const int i = static_cast<int>(next_node_++);
         const auto& node = nodes[i];
         if (node.has_table()) {
-            FindTableMatches(*node.table_data(), query, active_.fold, i);
+            FindTableMatches(*node.table_data(), query_, fold_, i);
             scanned_bytes += node.table_data()->concat_text.size();
         }
         else if (const auto& text = node.GetText(); !text.empty() && node.type != NodeType::Diagram) {
             // 検索欄は 1 行なので、改行を挟む継ぎ目はまたがない。
             const bool joined = JoinsNextInline(nodes, static_cast<size_t>(i));
             const size_t from = i == skip_node_ ? skip_bytes_ : 0;
-            skip_bytes_ = FindTextMatches(text, joined ? nodes[i + 1].GetText() : std::string_view{}, from, query, active_.fold, i);
+            skip_bytes_ = FindTextMatches(text, joined ? nodes[i + 1].GetText() : std::string_view{}, from, query_, fold_, i);
             skip_node_ = i + 1;
             scanned_bytes += text.size();
         }

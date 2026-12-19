@@ -141,16 +141,12 @@ private:
         has_result_ = false;
     }
 
-    // 検索に使うクエリ (fold 時は ASCII 小文字化済み) と比べ方。
-    struct QueryKey {
-        std::string text;
-        bool fold = false;
-    };
-
     // 上限を超えたかを知るため 1 件多く集め、終えたら上限の件数に戻す。ちょうど上限の件数を打ち切りと見せない。
     static constexpr size_t kCollectLimit = MAX_MATCHES + 1;
 
-    QueryKey active_;
+    // 検索に使うクエリ (fold 時は ASCII 小文字化済み) と比べ方。
+    std::string query_;
+    bool fold_ = false;
     bool searching_ = false;
     // 継ぎ目をまたいだマッチが使った、ノード skip_node_ の先頭のバイト数。
     int skip_node_ = -1;
