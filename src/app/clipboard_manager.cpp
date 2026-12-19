@@ -5,7 +5,6 @@
 #include "file_io.h"
 #include "i18n.h"
 #include "selection_html.h"
-#include "string_convert.h"
 #include "wic_util.h"
 #include <objidl.h>
 
@@ -59,15 +58,6 @@ void ClipboardManager::CopySelection(const Document& doc, const TextSelection& s
     if (!WriteClipboardHtml(hwnd_, formatted ? ExtractSelectedTextAsHtml(nodes, selection, dark) : std::string{}, ExtractSelectedText(nodes, selection))) {
         show_toast_(i18n::S().toast_copy_failed);
     }
-}
-
-bool ClipboardManager::CopyPlainText(std::wstring_view text) const
-{
-    if (!WriteClipboardHtml(hwnd_, {}, string_convert::WideToUtf8(text))) {
-        show_toast_(i18n::S().toast_copy_failed);
-        return false;
-    }
-    return true;
 }
 
 void ClipboardManager::CopyCodeBlock(const Document& doc, int node_index, bool dark) const

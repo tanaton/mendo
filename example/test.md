@@ -177,7 +177,6 @@ private:
     static LRESULT CALLBACK SearchEditProc(HWND, UINT, WPARAM, LPARAM, UINT_PTR, DWORD_PTR);
     LRESULT OnSearchEditKeyDown(HWND edit, UINT msg, WPARAM wParam, LPARAM lParam);
     void OnSearchEditChanged();
-    void CopySearchEditSelection(HWND edit, bool cut);   // 欄の選択のコピー・切り取り。EDIT に任せず開き直して書く
     bool EnsureSearchEdit();
     void RepositionSearchEdit();   // 開くとき・WM_SIZE・IME の変換開始で置き直す
     void SyncSearchCaretFromEdit(std::optional<bool> backward = std::nullopt);   // 向きが分からなければ reducer に推定させる
@@ -2339,7 +2338,7 @@ public:
 
 #### 3.21.2 検索バー（UI制御）
 
-検索バーの UI 状態（キャレット、選択範囲、IME 組成文字列、入力欄の UTF-16 クエリ）は `SearchGroup`（`app_state.h`）がデータとして持ち、変えるのは reducer だけ（`reducer.cpp` の検索バーの関数群）。再描画・フォーカス・ビープは `effect::InvalidateWindow` / `SearchFocus` / `SearchUnfocus` / `Beep` として積み、`App::Execute` に任せる。表示中は常に入力欄がフォーカスを持つ。そのため本文を選んでもコピーのキー（`Ctrl+C`・`Ctrl+Insert`）は入力欄に届く。`HandleSearchEditKeyDown` は欄に選択が無ければ本文のコピーに回し、本文を選ぶと `Reduce` が前後の本文の選択を比べて欄の選択を畳む（`SearchFocus` でキャレットだけ残す）ので、後から選んだほうがコピーされる。欄の選択のコピーと切り取り（`Ctrl+C`・`Ctrl+X` の `WM_CHAR` と、`Ctrl+Insert`・`Shift+Delete` の `WM_COPY`・`WM_CUT`）は EDIT に任せず、`Win32Window::CopySearchEditSelection` が `ClipboardManager::CopyPlainText` で書く。EDIT はほかのプロセスがクリップボードを開いていると黙って失敗するので、本文のコピーと同じく開き直して書き、書けなければ知らせる。切り取りは書けたときだけ消す。ホバーは `ViewState::hover.search_bar`（`BuildSearchBarRenderState` が `SearchBarRenderState::hovered` に詰める）、入力欄のドラッグ選択は `ViewState::drag`（`left_drag::SearchInput`、起点は `anchor`）が持つ（3.3）。
+検索バーの UI 状態（キャレット、選択範囲、IME 組成文字列、入力欄の UTF-16 クエリ）は `SearchGroup`（`app_state.h`）がデータとして持ち、変えるのは reducer だけ（`reducer.cpp` の検索バーの関数群）。再描画・フォーカス・ビープは `effect::InvalidateWindow` / `SearchFocus` / `SearchUnfocus` / `Beep` として積み、`App::Execute` に任せる。表示中は常に入力欄がフォーカスを持つ。そのため本文を選んでもコピーのキー（`Ctrl+C`・`Ctrl+Insert`）は入力欄に届く。`HandleSearchEditKeyDown` は欄に選択が無ければ本文のコピーに回し、本文を選ぶと `Reduce` が前後の本文の選択を比べて欄の選択を畳む（`SearchFocus` でキャレットだけ残す）ので、後から選んだほうがコピーされる。欄の選択のコピーと切り取り（`Ctrl+C`・`Ctrl+X` の `WM_CHAR` と、`Ctrl+Insert`・`Shift+Delete` の `WM_COPY`・`WM_CUT`）は EDIT に任せる。ほかのプロセスがクリップボードを開いていると EDIT は黙って失敗するが、押し直せば済むので、本文のコピーのように開き直して書き、書けなければ知らせる横取りはしない。ホバーは `ViewState::hover.search_bar`（`BuildSearchBarRenderState` が `SearchBarRenderState::hovered` に詰める）、入力欄のドラッグ選択は `ViewState::drag`（`left_drag::SearchInput`、起点は `anchor`）が持つ（3.3）。
 
 マッチへスクロールするときの MD ペイン高さとスクロール上限は `AppState` から求める（`MdScrollInfo(state)` の `content_height` と `max_scroll`）。App に頼むのはマッチのノードの計測だけで、`Reduce` の引数 `NodeLayoutAccess&` で頼む（3.4.1）。タイマーは持たない。キャレットは点滅させず、フォーカス中かつウィンドウがアクティブな間は常時表示する（点滅タイマーが約 530ms ごとに全画面再描画を起こしていたため廃止した）。`SearchBarRenderState::caret_visible` は `BuildSearchBarRenderState` が `WindowState::window_active` から詰める。
 
