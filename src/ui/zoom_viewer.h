@@ -303,9 +303,9 @@ public:
     void SetDiagramNode(int node) noexcept;
     // 保存で図が変わったら、位置とボタンで変えた倍率を保って差し替える。描けなければ今の図を残す。図を出していない・同じコードなら何もしない。
     void UpdateDiagramCode(std::string_view code);
-    // 待っている図を mermaid に頼み、結果が出ていれば窓に渡す。待っていなければ何もしない。本文の図と同じ所から、本文の幅と
-    // テーマで呼ぶ (頼んでよいかの判断と、本文と同じ要求になる幅を 1 か所で決める)。
-    void RequestDiagram(MermaidRenderer& mermaid, float max_width, bool dark_mode);
+    // 待っている図を mermaid に頼み、結果が出ていれば窓に渡す。待っていなければ何もしない。本文の図と同じ所から、本文の
+    // テーマで呼ぶ (頼んでよいかの判断と、本文と同じ要求になるテーマを 1 か所で決める)。
+    void RequestDiagram(MermaidRenderer& mermaid, bool dark_mode);
 
     // Hooks::wake で頼まれた。
     void OnImageDecoded();

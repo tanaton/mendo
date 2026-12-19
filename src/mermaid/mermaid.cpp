@@ -19,33 +19,16 @@ namespace {
 // 保存・コピーの画像の 1 枚の画素数の上限。
 constexpr double MAX_EXPORT_PIXELS = 64.0 * 1024 * 1024;
 
-// 幅なしの項目を max_width で使えるならそれを、使えなければ幅つきの項目を指す。どちらも無ければ end。
-template <class Slots>
-auto FindUsable(Slots& slots, uint64_t width_free_key, uint64_t sized_key, float max_width)
-{
-    const auto it = slots.find(width_free_key);
-    if (it != slots.end() && mermaid_util::UsableAtWidth(it->second.result.width, it->second.result.any_width, max_width)) {
-        return it;
-    }
-    return slots.find(sized_key);
-}
-
 } // namespace
 
-DiagramCache::Hit DiagramCache::Find(uint64_t width_free_key, uint64_t sized_key, float max_width)
+const DiagramResult* DiagramCache::Find(uint64_t key)
 {
-    const auto it = FindUsable(slots_, width_free_key, sized_key, max_width);
+    const auto it = slots_.find(key);
     if (it == slots_.end()) {
-        return {};
+        return nullptr;
     }
     it->second.last_used = ++lru_seq_;
-    return { .key = it->first, .result = &it->second.result };
-}
-
-const DiagramResult* DiagramCache::Peek(uint64_t width_free_key, uint64_t sized_key, float max_width) const
-{
-    const auto it = FindUsable(slots_, width_free_key, sized_key, max_width);
-    return it == slots_.end() ? nullptr : &it->second.result;
+    return &it->second.result;
 }
 
 const DiagramResult* DiagramCache::Peek(uint64_t key) const
@@ -160,24 +143,24 @@ void MermaidRenderer::Shutdown()
     pass_count_ = 0;
     inflight_.clear();
     drop_gen_.fetch_add(1, std::memory_order_relaxed);
-    if (pele_) {
-        pele_->Cancel();
+    if (engine_) {
+        engine_->Cancel();
     }
     latch_.Wait();
     job_results_.TakeAll();
-    pele_.reset();
+    engine_.reset();
     renders_running_ = 0;
 }
 
-void MermaidRenderer::Init(HWND hwnd, ID2D1Factory* d2d, IWICImagingFactory* wic, IDWriteFactory* dw, TaskScheduler& bg_scheduler, PeleFactory make_pele,
-                           Hooks hooks)
+void MermaidRenderer::Init(HWND hwnd, ID2D1Factory* d2d, IWICImagingFactory* wic, IDWriteFactory* dw, TaskScheduler& bg_scheduler,
+                           EngineFactory make_engine, Hooks hooks)
 {
     hwnd_ = hwnd;
     d2d_factory_ = d2d;
     wic_factory_ = wic;
     dw_factory_ = dw;
     bg_scheduler_ = &bg_scheduler;
-    make_pele_ = std::move(make_pele);
+    make_engine_ = std::move(make_engine);
     hooks_ = std::move(hooks);
 }
 
@@ -185,8 +168,8 @@ void MermaidRenderer::TrimIdleRuntimes()
 {
     hooks_.kill_trim_timer();
     // 描いている途中のものは捨てない
-    if (pele_) {
-        pele_->Trim(bg_scheduler_);
+    if (engine_) {
+        engine_->Trim(bg_scheduler_);
     }
 }
 
@@ -201,7 +184,7 @@ void MermaidRenderer::SetRenderTarget(ID2D1RenderTarget* render_target)
 void MermaidRenderer::DropQueued()
 {
     drop_gen_.fetch_add(1, std::memory_order_relaxed);
-    // インライン数式は幅にもテーマにも依らないので、移動しても描く価値が残る。
+    // インライン数式はテーマに依らないので、移動しても描く価値が残る。
     for (const RenderRequest& r : display_waiting_) {
         inflight_.erase(std::get<DisplayTarget>(r.target).request_hash);
     }
@@ -247,25 +230,21 @@ void MermaidRenderer::DropQueuedMath()
     math_waiting_.clear();
 }
 
-bool MermaidRenderer::RequestRender(
-    const Node& node,
-    DiagramEntry& diagram_entry,
-    float max_width, bool dark_mode)
+bool MermaidRenderer::RequestRender(const Node& node, DiagramEntry& diagram_entry, bool dark_mode)
 {
-    const auto* result = FindOrRequest(node.GetText(), max_width, dark_mode);
+    const auto* result = FindOrRequest(node.GetText(), dark_mode);
     if (!result) {
         return false;
     }
-    // エラーの結果は絵を持たないので、仮表示中の旧結果より新しいコードのエラーを見せる。置き換わる結果 (前のコード・幅・テーマ) は
+    // エラーの結果は絵を持たないので、仮表示中の旧結果より新しいコードのエラーを見せる。置き換わる結果 (前のコード・テーマ) は
     // 持ち主がいなくなれば、この要求の回の終わりの ReleaseIdleDrawings でキャッシュからもコマンドリストを外す。
     diagram_entry.SetResult(*result);
     return true;
 }
 
-std::optional<mermaid_util::DiagramSize> MermaidRenderer::KnownSize(const Node& node, float max_width, bool dark_mode) const
+std::optional<mermaid_util::DiagramSize> MermaidRenderer::KnownSize(const Node& node, bool dark_mode) const
 {
-    const auto key = DisplayTarget::Of(mermaid_util::DiagramCodeHash(node.GetText()), max_width, dark_mode);
-    const auto* result = cache_.Peek(key.width_free_hash, key.request_hash, max_width);
+    const auto* result = cache_.Peek(mermaid_util::DiagramRequestHash(node.GetText(), dark_mode));
     // エラーの結果は寸法を持たない。
     if (!result || !(result->width > 0.0f)) {
         return std::nullopt;
@@ -273,23 +252,19 @@ std::optional<mermaid_util::DiagramSize> MermaidRenderer::KnownSize(const Node& 
     return mermaid_util::DiagramSize{ result->width, result->height };
 }
 
-const DiagramResult* MermaidRenderer::FindOrRequest(std::string_view code, float max_width, bool dark_mode)
+const DiagramResult* MermaidRenderer::FindOrRequest(std::string_view code, bool dark_mode)
 {
-    auto key = DisplayTarget::Of(mermaid_util::DiagramCodeHash(code), max_width, dark_mode);
-    // 幅を混ぜないキーの結果 (いまの幅の上限より狭いか、どの幅でも使えるときだけ) を先に、無ければ幅つきのキーで引く。
-    const auto [hit_key, result] = cache_.Find(key.width_free_hash, key.request_hash, max_width);
+    const uint64_t key = mermaid_util::DiagramRequestHash(code, dark_mode);
+    const auto* result = cache_.Find(key);
     if (result && (result->commands || !result->error.empty())) {
         return result;
     }
-    if (!inflight_.insert(key.request_hash).second) {
-        PromoteWaiting(key.request_hash);
+    if (!inflight_.insert(key).second) {
+        PromoteWaiting(key);
         return nullptr;
     }
-    // 覚えていた図は記録し直して、当たったキーへ置き直す。
-    key.width_free = result && hit_key == key.width_free_hash;
-    key.any_width = key.width_free && result->any_width;
     // 記録できなかったときは描き直すので、キャッシュに当たってもコードを持たせる。
-    RenderRequest req{ .code = std::string{ code }, .max_width = max_width, .dark_mode = dark_mode, .target = key };
+    RenderRequest req{ .code = std::string{ code }, .dark_mode = dark_mode, .target = DisplayTarget{ key } };
     // 画面外へ出たかデバイスが変わってコマンドリストの無い図は、文字を組んで記録し直す。
     if (result) {
         StartLayout(std::move(req), result->drawing);
@@ -304,7 +279,7 @@ template <typename Work>
 void MermaidRenderer::PostJob(RenderRequest req, JobWork kind, Work work)
 {
     // インライン数式は取り消すと頼み直す契機が無いので、移動しても描く (stale は空のまま。DropQueued でも待ちに残す)。
-    PeleEngine::StaleWhen stale;
+    MermaidEngine::StaleWhen stale;
     if (std::holds_alternative<DisplayTarget>(req.target)) {
         stale = { &drop_gen_, drop_gen_.load(std::memory_order_relaxed) };
     }
@@ -319,7 +294,7 @@ void MermaidRenderer::PostJob(RenderRequest req, JobWork kind, Work work)
 
 void MermaidRenderer::StartLayout(RenderRequest req, std::shared_ptr<const mermaid_util::DiagramDrawing> drawing)
 {
-    // 文字は worker で組む (UI では時間予算なしに積み上がる)。KaTeX も pele も動かさない。
+    // 文字は worker で組む (UI では時間予算なしに積み上がる)。KaTeX も mermaid も動かさない。
     PostJob(std::move(req), JobWork::Layout, [this, drawing = std::move(drawing)](Job&) mutable -> JobOutcome {
         JobDrawing laid_out{ .drawing = std::move(drawing) };
         laid_out.texts = LayoutDiagramTexts(dw_factory_.Get(), *laid_out.drawing, i18n::TextLocale());
@@ -361,26 +336,25 @@ void MermaidRenderer::ApplyMathResult(Job& r)
     cb(std::move(result));
 }
 
-bool MermaidRenderer::SettleDisplayError(const DisplayTarget& display, const DiagramError& error)
+bool MermaidRenderer::SettleDisplayError(uint64_t request_hash, const DiagramError& error)
 {
-    // 枠に収まらない分は描くときに省略記号で切る (placeholder_text の書式)。pele の文言は長さに上限が無いので、
+    // 枠に収まらない分は描くときに省略記号で切る (placeholder_text の書式)。mermaid の文言は長さに上限が無いので、
     // キャッシュと TextLayoutCache のキーに丸ごと持つ量だけをここで抑える。
     constexpr size_t MAX_ERROR_LEN = 1024;
-    cache_.Put(display.request_hash, { .error = { error.kind, mermaid_util::SanitizeErrorMessage(error.message, MAX_ERROR_LEN) } });
-    inflight_.erase(display.request_hash);
+    cache_.Put(request_hash, { .error = { error.kind, mermaid_util::SanitizeErrorMessage(error.message, MAX_ERROR_LEN) } });
+    inflight_.erase(request_hash);
     return true;
 }
 
 bool MermaidRenderer::ApplyDisplayResult(Job& r)
 {
     const bool rendered = r.work == JobWork::Render;
-    // r.req の中を指すので、r.req を StartRender に渡した後は使わない。
-    auto& display = std::get<DisplayTarget>(r.req.target);
+    const uint64_t key = std::get<DisplayTarget>(r.req.target).request_hash;
     // clang-format off
     return std::visit(overloaded{
         // 取り消してから戻るまでに来た同じ要求は inflight_ で断っているので、要求し直させる。
         [&](JobDropped&) {
-            inflight_.erase(display.request_hash);
+            inflight_.erase(key);
             return true;
         },
         [&](JobDrawing& d) {
@@ -393,38 +367,21 @@ bool MermaidRenderer::ApplyDisplayResult(Job& r)
                 DisposeOnWorker(*bg_scheduler_, std::move(d.texts));
             }
             if (!result.commands) {
-                // 描いたばかりの図は描き直しても記録できないので確定させる。覚えていた図は項目を捨てて描き直す。残すと、幅なしの
-                // キーの項目がエラー (幅つきのキー) より先に当たり、要求が止まらない。
+                // 描いたばかりの図は描き直しても記録できないので確定させる。覚えていた図は項目を捨てて描き直す。
                 if (rendered) {
-                    return SettleDisplayError(display, { DiagramError::Kind::Render });
+                    return SettleDisplayError(key, { DiagramError::Kind::Render });
                 }
-                cache_.Erase(display.CacheKey());
-                display.any_width = false;
+                cache_.Erase(key);
                 StartRender(std::move(r.req));
                 return false;
             }
-            if (rendered) {
-                display.width_free = mermaid_util::IsWidthFree(result.width, r.req.max_width);
-                if (!display.width_free && mermaid_util::IsFlowchartCode(r.req.code)) {
-                    // 幅の上限より広いフローチャートは、前に別の幅で描いた描画命令と同じなら幅で出力が変わらない。
-                    const auto [last, added] = last_drawn_.TryEmplaceBounded(display.width_free_hash, MAX_LAST_DRAWN);
-                    display.any_width = !added && last->request_hash != display.request_hash && last->drawing_hash == d.drawing_hash;
-                    // 前の幅の結果は、どの幅でも当たる幅なしのキーの結果と同じなので、もう引かれない。
-                    if (display.any_width) {
-                        cache_.Erase(last->request_hash);
-                    }
-                    display.width_free = display.any_width;
-                    *last = { .request_hash = display.request_hash, .drawing_hash = d.drawing_hash };
-                }
-            }
-            result.any_width = display.any_width;
             result.drawing = std::move(d.drawing);
-            cache_.Put(display.CacheKey(), std::move(result));
-            inflight_.erase(display.request_hash);
+            cache_.Put(key, std::move(result));
+            inflight_.erase(key);
             return true;
         },
         [&](const JobFailed& f) {
-            return SettleDisplayError(display, f.error);
+            return SettleDisplayError(key, f.error);
         },
         // 表示用の要求には来ない。
         [](const JobMaths&) -> bool { std::unreachable(); },
@@ -459,9 +416,9 @@ void MermaidRenderer::ProcessJobResults(std::chrono::steady_clock::time_point de
         PumpRenders();
         // 描き終えて待ちが空になったらランタイムを 1 個まで返す (すぐ次が来ると作り直すが、早く返すほうを選んだ)。
         if (renders_running_ == 0 && math_waiting_.empty() && display_waiting_.empty()) {
-            pele_->Trim(bg_scheduler_, 1);
+            engine_->Trim(bg_scheduler_, 1);
         }
-        hooks_.set_trim_timer(PELE_TRIM_MS);
+        hooks_.set_trim_timer(RUNTIME_TRIM_MS);
     }
     // まとめて 1 回だけ要求し直させる。
     if (resolved) {
@@ -469,18 +426,18 @@ void MermaidRenderer::ProcessJobResults(std::chrono::steady_clock::time_point de
     }
 }
 
-std::unique_ptr<PeleEngine> MermaidRenderer::CreateBundledPele(IDWriteFactory* dw)
+std::unique_ptr<MermaidEngine> MermaidRenderer::CreateBundledEngine(IDWriteFactory* dw)
 {
     auto fonts = std::views::iota(0u, static_cast<UINT>(std::size(kKatexFontFiles))) |
                  std::views::transform([](UINT i) { return LoadRcData(IDR_KATEX_FONT_FIRST + i); }) | std::ranges::to<std::vector>();
-    return std::make_unique<PeleEngine>(LoadRcData(IDR_PELE_JS), LoadRcData(IDR_KATEX_JS), std::move(fonts), dw, i18n::TextLocale());
+    return std::make_unique<MermaidEngine>(LoadRcData(IDR_MERMAID_JS), LoadRcData(IDR_KATEX_JS), std::move(fonts), dw, i18n::TextLocale());
 }
 
 void MermaidRenderer::StartRender(RenderRequest req)
 {
     // 最初に図か数式を描くときに作る。bg のワーカーが使うので、UI スレッドで投げる前に作る。
-    if (!pele_) {
-        pele_ = make_pele_(dw_factory_.Get());
+    if (!engine_) {
+        engine_ = make_engine_(dw_factory_.Get());
     }
     if (std::holds_alternative<MathRequest>(req.target)) {
         math_waiting_.push_back(std::move(req));
@@ -512,14 +469,14 @@ void MermaidRenderer::PumpRenders()
 
 MermaidRenderer::JobOutcome MermaidRenderer::RenderJob(Job& job)
 {
-    using Status = PeleOutcome::Status;
+    using Status = MermaidOutcome::Status;
     if (std::holds_alternative<MathRequest>(job.req.target)) {
         const auto sources = std::get<MathRequest>(job.req.target).items | std::views::transform([](const auto& item) static noexcept {
-            return PeleEngine::MathSource{ item.tex, item.font_size };
+            return MermaidEngine::MathSource{ item.tex, item.font_size };
         }) | std::ranges::to<std::vector>();
-        return JobMaths{ pele_->RenderMaths(sources) };
+        return JobMaths{ engine_->RenderMaths(sources) };
     }
-    auto out = pele_->Render(job.req.code, job.req.dark_mode, job.req.max_width, job.stale);
+    auto out = engine_->Render(job.req.code, job.req.dark_mode, job.stale);
     switch (out.status) {
     case Status::Cancelled:
         return JobDropped{};
@@ -532,8 +489,7 @@ MermaidRenderer::JobOutcome MermaidRenderer::RenderJob(Job& job)
     case Status::Drawn:
         break;
     }
-    JobDrawing drawn{ .drawing_hash = mermaid_util::DrawingHash(out.drawing) };
-    drawn.drawing = std::make_shared<const mermaid_util::DiagramDrawing>(std::move(out.drawing));
+    JobDrawing drawn{ .drawing = std::make_shared<const mermaid_util::DiagramDrawing>(std::move(out.drawing)) };
     drawn.texts = LayoutDiagramTexts(dw_factory_.Get(), *drawn.drawing, i18n::TextLocale());
     return drawn;
 }

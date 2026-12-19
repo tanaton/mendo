@@ -19,7 +19,7 @@ enum class NodeType : uint8_t {
     ListItem,
     Table,
     TaskListItem,
-    // Mermaid の図。テキストではなく描画命令 (pele の SVG から作る) で描くコードブロック。
+    // Mermaid の図。テキストではなく描画命令 (mermaid の SVG から作る) で描くコードブロック。
     Diagram
 };
 

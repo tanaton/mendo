@@ -98,7 +98,7 @@ mendo.exe [ファイルパス | フォルダパス] [--anchor 見出し]
 | 2D描画 | Direct2D (`ID2D1DeviceContext`) |
 | テキスト描画 | DirectWrite (`IDWriteTextLayout`) |
 | Markdownパーサ | [md4c](https://github.com/mity/md4c) (SAX型コールバック) |
-| Mermaidダイアグラム | [pele](https://pele.run/) + [QuickJS-ng](https://github.com/quickjs-ng/quickjs) |
+| Mermaidダイアグラム | [mermaid](https://mermaid.js.org/) + [QuickJS-ng](https://github.com/quickjs-ng/quickjs) |
 | 数学記法 | [KaTeX](https://katex.org/) + [QuickJS-ng](https://github.com/quickjs-ng/quickjs) |
 | ハッシュ | [rapidhash](https://github.com/Nicoshev/rapidhash) |
 | テスト | Google Test v1.18.0 |

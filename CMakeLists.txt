@@ -45,7 +45,7 @@ add_compile_options(
 # /OPT:REF: 未参照の関数/データを除去
 # /OPT:ICF: 同一COMDATの統合
 # /STACK: スレッドのスタックの予約を既定の 1MB から 8MB にする。QuickJS は JS の呼び出しごとに C スタックを使い、
-#   1MB (JS に 512KB) では KaTeX が分数 3 段・行列 2 段の入れ子までしか描けなかった (PeleEngine の kJsStackBytes)。
+#   1MB (JS に 512KB) では KaTeX が分数 3 段・行列 2 段の入れ子までしか描けなかった (MermaidEngine の kJsStackBytes)。
 #   JS はワーカーでも、テストとベンチの主スレッドでも走るので、スレッドごとではなく exe の既定を変える。
 #   予約だけなので、空の文書でも test.md でも commit・private WS は変わらない (使った分だけコミットされる)。
 add_link_options(
@@ -83,7 +83,7 @@ if(MENDO_USE_TRACY)
     endif()
 endif()
 
-# ---- QuickJS-ng（pele と KaTeX を動かす） ----
+# ---- QuickJS-ng（mermaid と KaTeX を動かす） ----
 # ライブラリの 4 ファイルだけを組む。SOURCE_SUBDIR を無い場所にして、同梱の CMakeLists (qjs などの実行ファイル) を読ませない。
 FetchContent_Declare(
     quickjs
@@ -112,18 +112,18 @@ target_compile_options(quickjs PRIVATE $<$<CONFIG:Debug>:/O2> $<$<CONFIG:Debug>:
 # /RTC は /O2 と一緒に使えない。
 set_target_properties(quickjs PROPERTIES MSVC_RUNTIME_CHECKS "")
 
-# pele と KaTeX はビルドの時にバイトコードにして埋め込み、実行時のコンパイルを省く。同じ quickjs で組むので版は必ず合う。
+# mermaid と KaTeX はビルドの時にバイトコードにして埋め込み、実行時のコンパイルを省く。同じ quickjs で組むので版は必ず合う。
 add_executable(mendo_js_compile src/mermaid/js_compile.cpp)
 target_link_libraries(mendo_js_compile PRIVATE quickjs)
 target_compile_options(mendo_js_compile PRIVATE /W4 /utf-8)
 set(MENDO_JS_BYTECODE_DIR "${CMAKE_BINARY_DIR}/js_bytecode")
-set(MENDO_JS_BYTECODE "${MENDO_JS_BYTECODE_DIR}/pele.qbc" "${MENDO_JS_BYTECODE_DIR}/katex.qbc")
+set(MENDO_JS_BYTECODE "${MENDO_JS_BYTECODE_DIR}/mermaid.qbc" "${MENDO_JS_BYTECODE_DIR}/katex.qbc")
 add_custom_command(
     OUTPUT ${MENDO_JS_BYTECODE}
     COMMAND ${CMAKE_COMMAND} -E make_directory "${MENDO_JS_BYTECODE_DIR}"
-    COMMAND mendo_js_compile "${CMAKE_SOURCE_DIR}/third_party/pele/pele.mjs" "${MENDO_JS_BYTECODE_DIR}/pele.qbc" module
-    COMMAND mendo_js_compile "${CMAKE_SOURCE_DIR}/third_party/katex/katex.min.js" "${MENDO_JS_BYTECODE_DIR}/katex.qbc" global
-    DEPENDS mendo_js_compile "${CMAKE_SOURCE_DIR}/third_party/pele/pele.mjs" "${CMAKE_SOURCE_DIR}/third_party/katex/katex.min.js"
+    COMMAND mendo_js_compile "${CMAKE_SOURCE_DIR}/third_party/mermaid/mermaid.min.js" "${MENDO_JS_BYTECODE_DIR}/mermaid.qbc"
+    COMMAND mendo_js_compile "${CMAKE_SOURCE_DIR}/third_party/katex/katex.min.js" "${MENDO_JS_BYTECODE_DIR}/katex.qbc"
+    DEPENDS mendo_js_compile "${CMAKE_SOURCE_DIR}/third_party/mermaid/mermaid.min.js" "${CMAKE_SOURCE_DIR}/third_party/katex/katex.min.js"
     VERBATIM
 )
 add_custom_target(mendo_js_bytecode DEPENDS ${MENDO_JS_BYTECODE})
@@ -169,7 +169,7 @@ add_library(mendo_core STATIC
     src/mermaid/mermaid.cpp
     src/mermaid/mermaid_util.cpp
     src/mermaid/diagram_raster.cpp
-    src/mermaid/pele_engine.cpp
+    src/mermaid/mermaid_engine.cpp
     src/theme/theme.cpp
     src/app/async_load_coordinator.cpp
     src/app/app_controller.cpp

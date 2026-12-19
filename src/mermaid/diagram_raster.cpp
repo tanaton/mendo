@@ -183,43 +183,10 @@ void AppendFontKey(std::wstring& key, const DiagramFont& font)
 }
 
 // ---------------------------------------------------------------------------------------------------------------
-// pele の SVG の解決。ブラウザなら getComputedStyle などで求まる値を自分で求める。
+// mermaid の SVG の解決。ブラウザなら getComputedStyle などで求まる値を自分で求める。mermaid の SVG は許可した要素と属性
+// (packages/core/src/svg/allowlist.ts) だけで書かれ、色は値で書かせる (cssVariables: false) ので、CSS の変数と計算は解かない。
 
 constexpr std::string_view kSpaces = " \t\r\n"sv;
-
-// ダークの配色。SVG のルートの style の先頭に足す。
-constexpr std::string_view kDarkVars =
-    "--pele-bg:#1e1e1e;--pele-fg:#e0e0e0;--pele-muted:#a0a0a0;--pele-line:#d0d0d0;"
-    "--pele-surface:#2b2b2b;--pele-surface-alt:#363636;--pele-border:#7a7a7a;--pele-accent:#7c9be6;"
-    "--pele-series-1:#799abe;--pele-series-2:#f8a452;--pele-series-3:#7fb978;--pele-series-4:#eb8180;"
-    "--pele-series-5:#95c9c5;--pele-series-6:#f2d76c;--pele-series-7:#c59bb9;--pele-series-8:#b69886;"sv;
-
-// ライトの配色は mermaid の既定のテーマ (theme-default) に寄せる。
-// 文字は pele のまま (mermaid のノードの文字 #131300 に近い)。surface-alt は格子や済んだ作業にも使うので pele の灰のまま。
-// 系列の色も pele のまま。mermaid の円グラフの淡い色は黒い縁取りが前提で、縁取りの無い pele では白地に埋もれる。
-constexpr std::string_view kLightVars = "--pele-line:#333;--pele-surface:#ececff;--pele-border:#9370db;--pele-accent:#8a90dd;"sv;
-
-// pele では 1 つの役割の色を、mermaid は部分ごとに変える。--pele-* はルートで --_* に解かれるので (CSS の計算値)、
-// 差し替えるのは --_* の方。どちらも pele の内部の名前なので、pele を更新したらそろっているか確かめる。
-struct ScopedVars {
-    std::string_view diagram; // ルートの class。空ならどの図でも
-    std::string_view cls;
-    std::string_view vars;
-};
-// pele は枠を不透明度 0.5 で塗るので、#ffffbd で mermaid の #ffffde になる。
-constexpr std::string_view kMermaidCluster = "--_a:#ffffbd;--_b:#aaaa33;--_m:#333;"sv;
-constexpr std::string_view kMermaidNote = "--_a:#fff5ad;--_b:#aaaa33;"sv;
-constexpr ScopedVars kLightScopedVars[]{
-    // 枠を黄色にするのは flowchart と block だけ (mermaid でも class の namespace や state の入れ子は黄色でない)。
-    { "pele-flowchart"sv, "pele-cluster"sv,     kMermaidCluster                            },
-    { "pele-block"sv,     "pele-cluster"sv,     kMermaidCluster                            },
-    // sequence の pele-note は pele-notes の中にあるが、class と state の pele-note は外にある。
-    { {},                 "pele-note"sv,        kMermaidNote                               },
-    { {},                 "pele-notes"sv,       kMermaidNote                               },
-    { {},                 "pele-edge-label"sv,  "--_bg:rgba(232,232,232,0.8);--_m:#333;"sv },
-    { {},                 "pele-edge-labels"sv, "--_m:#333;"sv                             },
-    { {},                 "pele-activations"sv, "--_s:#f4f4f4;--_b:#666;"sv                },
-};
 
 // class 属性の語を順に f に渡す。f が true を返したらやめて true を返す。
 template <class F>
@@ -270,16 +237,22 @@ bool TakeNumber(std::string_view& s, double& out) noexcept
 }
 
 // 数か百分率。百分率は percent_scale を 100% とする。
-bool ParseNumberOrPercent(std::string_view t, float percent_scale, float& out) noexcept
+bool ParseNumberOrPercent(std::string_view t, double percent_scale, double& out) noexcept
 {
-    double v = 0.0;
-    if (!TakeNumber(t, v)) {
+    if (!TakeNumber(t, out)) {
         return false;
     }
     if (t == "%") {
-        v = v / 100.0 * percent_scale;
+        out = out / 100.0 * percent_scale;
+        return true;
     }
-    else if (!t.empty()) {
+    return t.empty();
+}
+
+bool ParseNumberOrPercent(std::string_view t, float percent_scale, float& out) noexcept
+{
+    double v = 0.0;
+    if (!ParseNumberOrPercent(t, double{ percent_scale }, v)) {
         return false;
     }
     const auto f = static_cast<float>(v);
@@ -388,54 +361,14 @@ constexpr LengthUnit kLengthUnits[]{
     { "in", 96.0 },
     { "cm", 96.0 / 2.54 },
     { "mm", 96.0 / 25.4 },
+    // 根の要素の文字の大きさ。ブラウザでは図を置く html の既定の 16px になる。
+    { "rem", 16.0 },
 };
 
-// calc()・min()・max()・color-mix() の入れ子と、var() の参照をたどる深さの上限
-constexpr int kMaxFunctionNesting = 16;
-
-// 長さ。単位なしと px は CSS px。% は相手が要るので読めない扱い。pele は小さな箱の角丸に min() を使い、
-// px 以外の線の太さの縁取りを calc(<太さ> + 4px) と書く。calc() は足し算と引き算だけを読む。
-std::optional<float> ParseLength(std::string_view v, float font_size, int depth = 0)
+// 長さ。単位なしと px は CSS px。% は相手が要るので読めない扱い。
+std::optional<float> ParseLength(std::string_view v, float font_size)
 {
-    if (depth > kMaxFunctionNesting) {
-        return std::nullopt;
-    }
     v = Trim(v);
-    if (ascii_util::istarts_with(v, "calc(") && v.ends_with(')')) {
-        // 括弧の外の空白で切ると項と演算子が交互に並ぶ (CSS は + と - の前後に空白が要るので、符号や 1e-3 の - は切らない)。
-        float total = 0.0f;
-        float sign = 1.0f;
-        bool want_term = true;
-        const bool ok = ForEachTopLevel(v.substr(5, v.size() - 6), ' ', [&](std::string_view part) {
-            part = Trim(part);
-            if (part.empty()) {
-                return true;
-            }
-            if (!want_term) {
-                sign = part == "-" ? -1.0f : 1.0f;
-                want_term = true;
-                return part == "+" || part == "-";
-            }
-            const auto term = ParseLength(part, font_size, depth + 1);
-            total += sign * term.value_or(0.0f);
-            want_term = false;
-            return term.has_value();
-        });
-        return ok && !want_term && std::isfinite(total) ? std::optional{ total } : std::nullopt;
-    }
-    const bool is_min = ascii_util::istarts_with(v, "min(");
-    if ((is_min || ascii_util::istarts_with(v, "max(")) && v.ends_with(')')) {
-        std::optional<float> out;
-        const bool ok = ForEachTopLevel(v.substr(4, v.size() - 5), ',', [&](std::string_view arg) {
-            const auto x = ParseLength(arg, font_size, depth + 1);
-            if (x) {
-                out = !out ? *x : is_min ? std::min(*out, *x)
-                                         : std::max(*out, *x);
-            }
-            return x.has_value();
-        });
-        return ok ? out : std::nullopt;
-    }
     double n = 0.0;
     if (!TakeNumber(v, n)) {
         return std::nullopt;
@@ -1264,93 +1197,770 @@ std::vector<std::string_view> FunctionTokens(std::string_view s)
     return out;
 }
 
-bool ParseAlpha(std::span<const std::string_view> tokens, float& alpha) noexcept
+// CSS Color 4 の色空間。成分は仕様の基準の範囲で持つ (RGB と XYZ は 0〜1、hsl・hwb の S・L・W・B と lab・lch の L は
+// 0〜100、oklab・oklch の L は 0〜1、色相は度)。
+enum class ColorSpace : uint8_t {
+    Srgb,
+    SrgbLinear,
+    DisplayP3,
+    DisplayP3Linear,
+    A98Rgb,
+    ProPhotoRgb,
+    Rec2020,
+    XyzD50,
+    XyzD65,
+    Hsl,
+    Hwb,
+    Lab,
+    Lch,
+    Oklab,
+    Oklch,
+};
+
+// 別の空間で補間するときに、欠けた成分 (none) を引き継ぐ相手 (CSS Color 4 の analogous components)。
+enum class Analog : uint8_t {
+    None,
+    Red,
+    Green,
+    Blue,
+    Lightness,
+    Colorfulness,
+    Hue,
+    OpponentA,
+    OpponentB,
+};
+
+struct ColorSpaceInfo {
+    std::string_view name; // color() と color-mix() の in に書く名前
+    std::array<Analog, 3> analogs;
+};
+
+constexpr std::array kRgbAnalogs{ Analog::Red, Analog::Green, Analog::Blue };
+constexpr std::array kLabAnalogs{ Analog::Lightness, Analog::OpponentA, Analog::OpponentB };
+constexpr std::array kLchAnalogs{ Analog::Lightness, Analog::Colorfulness, Analog::Hue };
+
+// ColorSpace の順。
+constexpr ColorSpaceInfo kColorSpaces[]{
+    { "srgb",              kRgbAnalogs                                              },
+    { "srgb-linear",       kRgbAnalogs                                              },
+    { "display-p3",        kRgbAnalogs                                              },
+    { "display-p3-linear", kRgbAnalogs                                              },
+    { "a98-rgb",           kRgbAnalogs                                              },
+    { "prophoto-rgb",      kRgbAnalogs                                              },
+    { "rec2020",           kRgbAnalogs                                              },
+    { "xyz-d50",           kRgbAnalogs                                              },
+    { "xyz-d65",           kRgbAnalogs                                              },
+    { "hsl",               { Analog::Hue, Analog::Colorfulness, Analog::Lightness } },
+    { "hwb",               { Analog::Hue, Analog::None, Analog::None }              },
+    { "lab",               kLabAnalogs                                              },
+    { "lch",               kLchAnalogs                                              },
+    { "oklab",             kLabAnalogs                                              },
+    { "oklch",             kLchAnalogs                                              },
+};
+static_assert(std::size(kColorSpaces) == std::to_underlying(ColorSpace::Oklch) + 1);
+
+constexpr const ColorSpaceInfo& Info(ColorSpace space) noexcept
 {
-    if (tokens.empty()) {
-        alpha = 1.0f;
-        return true;
-    }
-    if (tokens[0] == "/") {
-        tokens = tokens.subspan(1);
-    }
-    if (tokens.size() != 1 || !ParseNumberOrPercent(tokens[0], 1.0f, alpha)) {
-        return false;
-    }
-    alpha = std::clamp(alpha, 0.0f, 1.0f);
-    return true;
+    return kColorSpaces[std::to_underlying(space)];
 }
 
-bool ParseRgbFunction(std::string_view args, Rgba& out)
+// 色相の成分の位置。極座標でない空間は -1。
+constexpr int HueIndex(ColorSpace space) noexcept
 {
-    const auto t = FunctionTokens(args);
-    float c[3]{};
-    if (t.size() < 3) {
-        return false;
+    const auto& analogs = Info(space).analogs;
+    const auto it = std::ranges::find(analogs, Analog::Hue);
+    return it == analogs.end() ? -1 : static_cast<int>(it - analogs.begin());
+}
+
+// name の色空間を last までから探す (color() に書けるのは XYZ まで)。xyz は xyz-d65。
+std::optional<ColorSpace> FindColorSpace(std::string_view name, ColorSpace last) noexcept
+{
+    if (ascii_util::iequal(name, "xyz")) {
+        return ColorSpace::XyzD65;
     }
-    for (int i = 0; i < 3; ++i) {
-        if (!ParseNumberOrPercent(t[i], 255.0f, c[i])) {
-            return false;
+    for (uint8_t i = 0; i <= std::to_underlying(last); ++i) {
+        if (IEquals(name, kColorSpaces[i].name)) {
+            return static_cast<ColorSpace>(i);
         }
-        c[i] = std::clamp(std::round(c[i]), 0.0f, 255.0f) / 255.0f;
     }
-    float alpha = 1.0f;
-    if (!ParseAlpha(std::span{ t }.subspan(3), alpha)) {
-        return false;
-    }
-    out = { c[0], c[1], c[2], alpha };
-    return true;
+    return std::nullopt;
 }
 
-bool ParseHslFunction(std::string_view args, Rgba& out)
+using Vec3 = std::array<double, 3>;
+using Matrix3 = std::array<Vec3, 3>;
+
+// 色。欠けた成分 (none) は値を 0 にして missing に印を付ける (補間の外では 0 として働く)。
+struct CssColor {
+    ColorSpace space = ColorSpace::Srgb;
+    Vec3 c{};
+    double alpha = 1.0;
+    uint8_t missing = 0; // bit 0〜2 が c、kMissingAlpha が alpha
+};
+constexpr uint8_t kMissingAlpha = 1 << 3;
+
+CssColor FromRgba(const Rgba& c) noexcept
 {
-    const auto t = FunctionTokens(args);
-    if (t.size() < 3) {
-        return false;
+    return {
+        .c = { c.r, c.g, c.b },
+        .alpha = c.a
+    };
+}
+
+Vec3 Multiply(const Matrix3& m, const Vec3& v) noexcept
+{
+    Vec3 out{};
+    for (size_t i = 0; i < out.size(); ++i) {
+        out[i] = m[i][0] * v[0] + m[i][1] * v[1] + m[i][2] * v[2];
     }
-    std::string_view hue = t[0];
-    double h = 0.0;
-    if (!TakeNumber(hue, h)) {
-        return false;
-    }
-    if (hue == "turn") {
-        h *= 360.0;
-    }
-    else if (hue == "rad") {
-        h *= 180.0 / std::numbers::pi;
-    }
-    else if (!hue.empty() && hue != "deg") {
-        return false;
-    }
-    float s = 0.0f;
-    float l = 0.0f;
-    float alpha = 1.0f;
-    if (!ParseNumberOrPercent(t[1], 1.0f, s) || !ParseNumberOrPercent(t[2], 1.0f, l) || !ParseAlpha(std::span{ t }.subspan(3), alpha)) {
-        return false;
-    }
-    // 単位なしの s・l は 0〜100
-    if (!t[1].ends_with('%')) {
-        s /= 100.0f;
-    }
-    if (!t[2].ends_with('%')) {
-        l /= 100.0f;
-    }
-    s = std::clamp(s, 0.0f, 1.0f);
-    l = std::clamp(l, 0.0f, 1.0f);
-    h = std::fmod(std::fmod(h, 360.0) + 360.0, 360.0);
+    return out;
+}
+
+// 以下の変換の行列と式は CSS Color 4 の見本のコード (conversions.js) のもの。XYZ は prophoto-rgb と lab が D50、ほかは D65。
+constexpr Matrix3 kLinearSrgbToXyz{
+    {
+     { 506752.0 / 1228815.0, 87881.0 / 245763.0, 12673.0 / 70218.0 },
+     { 87098.0 / 409605.0, 175762.0 / 245763.0, 12673.0 / 175545.0 },
+     { 7918.0 / 409605.0, 87881.0 / 737289.0, 1001167.0 / 1053270.0 },
+     }
+};
+constexpr Matrix3 kXyzToLinearSrgb{
+    {
+     { 12831.0 / 3959.0, -329.0 / 214.0, -1974.0 / 3959.0 },
+     { -851781.0 / 878810.0, 1648619.0 / 878810.0, 36519.0 / 878810.0 },
+     { 705.0 / 12673.0, -2585.0 / 12673.0, 705.0 / 667.0 },
+     }
+};
+constexpr Matrix3 kLinearP3ToXyz{
+    {
+     { 608311.0 / 1250200.0, 189793.0 / 714400.0, 198249.0 / 1000160.0 },
+     { 35783.0 / 156275.0, 247089.0 / 357200.0, 198249.0 / 2500400.0 },
+     { 0.0, 32229.0 / 714400.0, 5220557.0 / 5000800.0 },
+     }
+};
+constexpr Matrix3 kXyzToLinearP3{
+    {
+     { 446124.0 / 178915.0, -333277.0 / 357830.0, -72051.0 / 178915.0 },
+     { -14852.0 / 17905.0, 63121.0 / 35810.0, 423.0 / 17905.0 },
+     { 11844.0 / 330415.0, -50337.0 / 660830.0, 316169.0 / 330415.0 },
+     }
+};
+constexpr Matrix3 kLinearA98ToXyz{
+    {
+     { 573536.0 / 994567.0, 263643.0 / 1420810.0, 187206.0 / 994567.0 },
+     { 591459.0 / 1989134.0, 6239551.0 / 9945670.0, 374412.0 / 4972835.0 },
+     { 53769.0 / 1989134.0, 351524.0 / 4972835.0, 4929758.0 / 4972835.0 },
+     }
+};
+constexpr Matrix3 kXyzToLinearA98{
+    {
+     { 1829569.0 / 896150.0, -506331.0 / 896150.0, -308931.0 / 896150.0 },
+     { -851781.0 / 878810.0, 1648619.0 / 878810.0, 36519.0 / 878810.0 },
+     { 16779.0 / 1248040.0, -147721.0 / 1248040.0, 1266979.0 / 1248040.0 },
+     }
+};
+constexpr Matrix3 kLinearProPhotoToXyzD50{
+    {
+     { 0.79776664490064230, 0.13518129740053308, 0.03134773412839220 },
+     { 0.28807482881940130, 0.71183523424187300, 0.00008993693872564 },
+     { 0.0, 0.0, 0.82510460251046020 },
+     }
+};
+constexpr Matrix3 kXyzD50ToLinearProPhoto{
+    {
+     { 1.34578688164715830, -0.25557208737979464, -0.05110186497554526 },
+     { -0.54463070512490190, 1.50824774284514680, 0.02052744743642139 },
+     { 0.0, 0.0, 1.21196754563894520 },
+     }
+};
+constexpr Matrix3 kLinearRec2020ToXyz{
+    {
+     { 63426534.0 / 99577255.0, 20160776.0 / 139408157.0, 47086771.0 / 278816314.0 },
+     { 26158966.0 / 99577255.0, 472592308.0 / 697040785.0, 8267143.0 / 139408157.0 },
+     { 0.0, 19567812.0 / 697040785.0, 295819943.0 / 278816314.0 },
+     }
+};
+constexpr Matrix3 kXyzToLinearRec2020{
+    {
+     { 30757411.0 / 17917100.0, -6372589.0 / 17917100.0, -4539589.0 / 17917100.0 },
+     { -19765991.0 / 29648200.0, 47925759.0 / 29648200.0, 467509.0 / 29648200.0 },
+     { 792561.0 / 44930125.0, -1921689.0 / 44930125.0, 42328811.0 / 44930125.0 },
+     }
+};
+// 白色点を移す (Bradford)。
+constexpr Matrix3 kD65ToD50{
+    {
+     { 1.0479297925449969, 0.022946870601609652, -0.05019226628920524 },
+     { 0.02962780877005599, 0.9904344267538799, -0.017073799063418826 },
+     { -0.009243040646204504, 0.015055191490298152, 0.7518742814281371 },
+     }
+};
+constexpr Matrix3 kD50ToD65{
+    {
+     { 0.955473421488075, -0.02309845494876471, 0.06325924320057072 },
+     { -0.0283697093338637, 1.0099953980813041, 0.021041441191917323 },
+     { 0.012314014864481998, -0.020507649298898964, 1.330365926242124 },
+     }
+};
+constexpr Matrix3 kXyzToLms{
+    {
+     { 0.8190224379967030, 0.3619062600528904, -0.1288737815209879 },
+     { 0.0329836539323885, 0.9292868615863434, 0.0361446663506424 },
+     { 0.0481771893596242, 0.2642395317527308, 0.6335478284694309 },
+     }
+};
+constexpr Matrix3 kLmsToOklab{
+    {
+     { 0.2104542683093140, 0.7936177747023054, -0.0040720430116193 },
+     { 1.9779985324311684, -2.4285922420485799, 0.4505937096174110 },
+     { 0.0259040424655478, 0.7827717124575296, -0.8086757549230774 },
+     }
+};
+constexpr Matrix3 kOklabToLms{
+    {
+     { 1.0, 0.3963377773761749, 0.2158037573099136 },
+     { 1.0, -0.1055613458156586, -0.0638541728258133 },
+     { 1.0, -0.0894841775298119, -1.2914855480194092 },
+     }
+};
+constexpr Matrix3 kLmsToXyz{
+    {
+     { 1.2268798758459243, -0.5578149944602171, 0.2813910456659647 },
+     { -0.0405757452148008, 1.1122868032803170, -0.0717110580655164 },
+     { -0.0763729366746601, -0.4214933324022432, 1.5869240198367816 },
+     }
+};
+constexpr Vec3 kD50White{ 0.3457 / 0.3585, 1.0, (1.0 - 0.3457 - 0.3585) / 0.3585 };
+constexpr double kLabEpsilon = 216.0 / 24389.0;
+constexpr double kLabKappa = 24389.0 / 27.0;
+
+double SignedPow(double v, double e) noexcept
+{
+    return std::copysign(std::pow(std::abs(v), e), v);
+}
+
+double SrgbToLinear(double v) noexcept
+{
+    const double a = std::abs(v);
+    return a <= 0.04045 ? v / 12.92 : std::copysign(std::pow((a + 0.055) / 1.055, 2.4), v);
+}
+
+double LinearToSrgb(double v) noexcept
+{
+    const double a = std::abs(v);
+    return a > 0.0031308 ? std::copysign(1.055 * std::pow(a, 1.0 / 2.4) - 0.055, v) : 12.92 * v;
+}
+
+double ProPhotoToLinear(double v) noexcept
+{
+    return std::abs(v) <= 16.0 / 512.0 ? v / 16.0 : SignedPow(v, 1.8);
+}
+
+double LinearToProPhoto(double v) noexcept
+{
+    return std::abs(v) >= 1.0 / 512.0 ? SignedPow(v, 1.0 / 1.8) : 16.0 * v;
+}
+
+double Linear(double v) noexcept
+{
+    return v;
+}
+
+constexpr Matrix3 kIdentity{
+    {
+     { 1.0, 0.0, 0.0 },
+     { 0.0, 1.0, 0.0 },
+     { 0.0, 0.0, 1.0 },
+     }
+};
+
+// 線形の値にして行列を掛けると XYZ になる空間 (RGB と XYZ)。
+struct MatrixSpace {
+    Matrix3 to_xyz;
+    Matrix3 from_xyz;
+    double (*to_linear)(double) = Linear;
+    double (*from_linear)(double) = Linear;
+    bool d50 = false; // 行列の XYZ が D50
+};
+
+// ColorSpace の Srgb から XyzD65 までの順。
+constexpr MatrixSpace kMatrixSpaces[]{
+    { kLinearSrgbToXyz, kXyzToLinearSrgb, SrgbToLinear, LinearToSrgb },
+    { kLinearSrgbToXyz, kXyzToLinearSrgb },
+    { kLinearP3ToXyz, kXyzToLinearP3, SrgbToLinear, LinearToSrgb },
+    { kLinearP3ToXyz, kXyzToLinearP3 },
+    { kLinearA98ToXyz, kXyzToLinearA98, [](double v) { return SignedPow(v, 563.0 / 256.0); }, [](double v) { return SignedPow(v, 256.0 / 563.0); } },
+    { kLinearProPhotoToXyzD50, kXyzD50ToLinearProPhoto, ProPhotoToLinear, LinearToProPhoto, true },
+    { kLinearRec2020ToXyz, kXyzToLinearRec2020, [](double v) { return SignedPow(v, 2.4); }, [](double v) { return SignedPow(v, 1.0 / 2.4); } },
+    { .to_xyz = kIdentity, .from_xyz = kIdentity, .d50 = true },
+    { .to_xyz = kIdentity, .from_xyz = kIdentity },
+};
+static_assert(std::size(kMatrixSpaces) == std::to_underlying(ColorSpace::XyzD65) + 1);
+
+double NormalizeHue(double h) noexcept
+{
+    return std::fmod(std::fmod(h, 360.0) + 360.0, 360.0);
+}
+
+Vec3 HslToSrgb(const Vec3& hsl) noexcept
+{
+    const double h = NormalizeHue(hsl[0]);
+    const double s = hsl[1] / 100.0;
+    const double l = hsl[2] / 100.0;
     const auto channel = [&](double n) {
         const double k = std::fmod(n + h / 30.0, 12.0);
-        const double a = s * std::min(l, 1.0f - l);
-        return static_cast<float>(l - a * std::max(-1.0, std::min({ k - 3.0, 9.0 - k, 1.0 })));
+        return l - s * std::min(l, 1.0 - l) * std::max(-1.0, std::min({ k - 3.0, 9.0 - k, 1.0 }));
     };
-    const auto byte = [](float v) { return std::round(std::clamp(v, 0.0f, 1.0f) * 255.0f) / 255.0f; };
-    out = { byte(channel(0)), byte(channel(8)), byte(channel(4)), alpha };
+    return { channel(0.0), channel(8.0), channel(4.0) };
+}
+
+Vec3 HwbToSrgb(const Vec3& hwb) noexcept
+{
+    const double w = hwb[1] / 100.0;
+    const double b = hwb[2] / 100.0;
+    if (w + b >= 1.0) {
+        const double gray = w / (w + b);
+        return { gray, gray, gray };
+    }
+    Vec3 rgb = HslToSrgb({ hwb[0], 100.0, 50.0 });
+    for (double& v : rgb) {
+        v = v * (1.0 - w - b) + w;
+    }
+    return rgb;
+}
+
+Vec3 SrgbToHsl(const Vec3& rgb) noexcept
+{
+    const auto [lo, hi] = std::minmax({ rgb[0], rgb[1], rgb[2] });
+    const double l = (lo + hi) / 2.0;
+    const double d = hi - lo;
+    double h = 0.0;
+    double s = 0.0;
+    if (d != 0.0) {
+        s = l == 0.0 || l == 1.0 ? 0.0 : (hi - l) / std::min(l, 1.0 - l);
+        if (hi == rgb[0]) {
+            h = (rgb[1] - rgb[2]) / d + (rgb[1] < rgb[2] ? 6.0 : 0.0);
+        }
+        else if (hi == rgb[1]) {
+            h = (rgb[2] - rgb[0]) / d + 2.0;
+        }
+        else {
+            h = (rgb[0] - rgb[1]) / d + 4.0;
+        }
+        h *= 60.0;
+    }
+    // 色域から大きく外れた色は彩度が負になるので、色相を半周回して正にする。
+    if (s < 0.0) {
+        h += 180.0;
+        s = -s;
+    }
+    return { NormalizeHue(h), s * 100.0, l * 100.0 };
+}
+
+Vec3 SrgbToHwb(const Vec3& rgb) noexcept
+{
+    const auto [lo, hi] = std::minmax({ rgb[0], rgb[1], rgb[2] });
+    return { SrgbToHsl(rgb)[0], lo * 100.0, (1.0 - hi) * 100.0 };
+}
+
+Vec3 XyzD50ToLab(const Vec3& xyz) noexcept
+{
+    Vec3 f{};
+    for (size_t i = 0; i < f.size(); ++i) {
+        const double v = xyz[i] / kD50White[i];
+        f[i] = v > kLabEpsilon ? std::cbrt(v) : (kLabKappa * v + 16.0) / 116.0;
+    }
+    return { 116.0 * f[1] - 16.0, 500.0 * (f[0] - f[1]), 200.0 * (f[1] - f[2]) };
+}
+
+Vec3 LabToXyzD50(const Vec3& lab) noexcept
+{
+    const double f1 = (lab[0] + 16.0) / 116.0;
+    const auto component = [](double f) {
+        const double cube = f * f * f;
+        return cube > kLabEpsilon ? cube : (116.0 * f - 16.0) / kLabKappa;
+    };
+    const double y = lab[0] > kLabKappa * kLabEpsilon ? f1 * f1 * f1 : lab[0] / kLabKappa;
+    return { component(f1 + lab[1] / 500.0) * kD50White[0], y * kD50White[1], component(f1 - lab[2] / 200.0) * kD50White[2] };
+}
+
+// (L, a, b) と (L, C, H) の行き来。
+Vec3 ToPolar(const Vec3& lab) noexcept
+{
+    return { lab[0], std::hypot(lab[1], lab[2]), NormalizeHue(std::atan2(lab[2], lab[1]) * 180.0 / std::numbers::pi) };
+}
+
+Vec3 FromPolar(const Vec3& lch) noexcept
+{
+    const double h = lch[2] * std::numbers::pi / 180.0;
+    return { lch[0], lch[1] * std::cos(h), lch[1] * std::sin(h) };
+}
+
+Vec3 XyzToOklab(const Vec3& xyz) noexcept
+{
+    Vec3 lms = Multiply(kXyzToLms, xyz);
+    for (double& v : lms) {
+        v = std::cbrt(v);
+    }
+    return Multiply(kLmsToOklab, lms);
+}
+
+Vec3 OklabToXyz(const Vec3& lab) noexcept
+{
+    Vec3 lms = Multiply(kOklabToLms, lab);
+    for (double& v : lms) {
+        v = v * v * v;
+    }
+    return Multiply(kLmsToXyz, lms);
+}
+
+// 色空間の値を XYZ (D65) にする。hsl・hwb は渡さない (Convert が sRGB にしてから渡す)。
+Vec3 ToXyz(ColorSpace space, const Vec3& c) noexcept
+{
+    switch (space) {
+    case ColorSpace::Lab:
+        return Multiply(kD50ToD65, LabToXyzD50(c));
+    case ColorSpace::Lch:
+        return ToXyz(ColorSpace::Lab, FromPolar(c));
+    case ColorSpace::Oklab:
+        return OklabToXyz(c);
+    case ColorSpace::Oklch:
+        return OklabToXyz(FromPolar(c));
+    default:
+        break;
+    }
+    const MatrixSpace& m = kMatrixSpaces[std::to_underlying(space)];
+    Vec3 linear = c;
+    for (double& v : linear) {
+        v = m.to_linear(v);
+    }
+    const Vec3 xyz = Multiply(m.to_xyz, linear);
+    return m.d50 ? Multiply(kD50ToD65, xyz) : xyz;
+}
+
+// XYZ (D65) を色空間の値にする。hsl・hwb は渡さない (Convert が sRGB から移す)。
+Vec3 FromXyz(ColorSpace space, const Vec3& xyz) noexcept
+{
+    switch (space) {
+    case ColorSpace::Lab:
+        return XyzD50ToLab(Multiply(kD65ToD50, xyz));
+    case ColorSpace::Lch:
+        return ToPolar(FromXyz(ColorSpace::Lab, xyz));
+    case ColorSpace::Oklab:
+        return XyzToOklab(xyz);
+    case ColorSpace::Oklch:
+        return ToPolar(XyzToOklab(xyz));
+    default:
+        break;
+    }
+    const MatrixSpace& m = kMatrixSpaces[std::to_underlying(space)];
+    Vec3 out = Multiply(m.from_xyz, m.d50 ? Multiply(kD65ToD50, xyz) : xyz);
+    for (double& v : out) {
+        v = m.from_linear(v);
+    }
+    return out;
+}
+
+// from の値を to の値にする。hsl・hwb は sRGB の上の空間なので sRGB を通して移す (sRGB・hsl・hwb の間は XYZ を通らず、
+// 図の色のほとんどはこの間で、行き来で値がずれない)。
+Vec3 Convert(ColorSpace from, ColorSpace to, const Vec3& c) noexcept
+{
+    if (from == to) {
+        return c;
+    }
+    const auto base = [](ColorSpace s) { return s == ColorSpace::Hsl || s == ColorSpace::Hwb ? ColorSpace::Srgb : s; };
+    Vec3 v = from == ColorSpace::Hsl ? HslToSrgb(c) : from == ColorSpace::Hwb ? HwbToSrgb(c)
+                                                                              : c;
+    if (base(from) != base(to)) {
+        v = FromXyz(base(to), ToXyz(base(from), v));
+    }
+    return to == ColorSpace::Hsl ? SrgbToHsl(v) : to == ColorSpace::Hwb ? SrgbToHwb(v)
+                                                                        : v;
+}
+
+// 色相が決まらない (無彩色の) 値か。ε は CSS Color 4 の powerless の表のもの。
+bool HueIsPowerless(ColorSpace space, const Vec3& c) noexcept
+{
+    switch (space) {
+    case ColorSpace::Hsl:
+        return c[1] <= 0.001;
+    case ColorSpace::Hwb:
+        return c[1] + c[2] >= 99.999;
+    case ColorSpace::Lch:
+        return c[1] <= 0.0015;
+    case ColorSpace::Oklch:
+        return c[1] <= 0.000004;
+    default:
+        return false;
+    }
+}
+
+// 補間する空間へ移す。CSS Color 4 の補間の手順のとおり、移す前に決まらない色相を欠けたことにし、欠けた成分を対応する成分へ
+// 引き継ぎ (対応の無い成分の組は、組が全部欠けていたら相手の組へ)、移して決まらなくなった色相も欠けたことにする。
+CssColor ToInterpolationSpace(const CssColor& color, ColorSpace space) noexcept
+{
+    if (color.space == space) {
+        return color;
+    }
+    const ColorSpaceInfo& from = Info(color.space);
+    const ColorSpaceInfo& to = Info(space);
+    uint8_t missing = color.missing;
+    if (HueIsPowerless(color.space, color.c)) {
+        missing |= static_cast<uint8_t>(1 << HueIndex(color.space));
+    }
+    CssColor out{
+        .space = space,
+        .c = Convert(color.space, space, color.c),
+        .alpha = color.alpha,
+        .missing = static_cast<uint8_t>(missing & kMissingAlpha),
+    };
+    uint8_t rest_from = 0;
+    uint8_t rest_to = 0b111;
+    for (size_t i = 0; i < from.analogs.size(); ++i) {
+        const auto match = std::ranges::find(to.analogs, from.analogs[i]);
+        if (from.analogs[i] == Analog::None || match == to.analogs.end()) {
+            rest_from |= static_cast<uint8_t>(1 << i);
+            continue;
+        }
+        const auto j = match - to.analogs.begin();
+        rest_to &= static_cast<uint8_t>(~(1 << j));
+        if (missing & (1 << i)) {
+            out.missing |= static_cast<uint8_t>(1 << j);
+        }
+    }
+    if (rest_from && (missing & rest_from) == rest_from) {
+        out.missing |= rest_to;
+    }
+    if (HueIsPowerless(space, out.c)) {
+        out.missing |= static_cast<uint8_t>(1 << HueIndex(space));
+    }
+    for (size_t i = 0; i < out.c.size(); ++i) {
+        if (out.missing & (1 << i)) {
+            out.c[i] = 0.0;
+        }
+    }
+    return out;
+}
+
+enum class HueMethod : uint8_t {
+    Shorter,
+    Longer,
+    Increasing,
+    Decreasing,
+};
+
+// 色相の差が回り方に合うように、どちらかに 1 周足す。
+void FixHues(double& h1, double& h2, HueMethod method) noexcept
+{
+    h1 = NormalizeHue(h1);
+    h2 = NormalizeHue(h2);
+    const double d = h2 - h1;
+    switch (method) {
+    case HueMethod::Shorter:
+        if (d > 180.0) {
+            h1 += 360.0;
+        }
+        else if (d < -180.0) {
+            h2 += 360.0;
+        }
+        break;
+    case HueMethod::Longer:
+        if (d > 0.0 && d < 180.0) {
+            h1 += 360.0;
+        }
+        else if (d > -180.0 && d <= 0.0) {
+            h2 += 360.0;
+        }
+        break;
+    case HueMethod::Increasing:
+        if (d < 0.0) {
+            h2 += 360.0;
+        }
+        break;
+    case HueMethod::Decreasing:
+        if (d > 0.0) {
+            h1 += 360.0;
+        }
+        break;
+    }
+}
+
+// 同じ空間の a と b を t (b の割合) で混ぜる。欠けた成分は相手の値を使い、両方欠けたら欠けたまま。乗算済みで混ぜる
+// (色相は掛けない)。
+CssColor Interpolate(const CssColor& a, const CssColor& b, double t, HueMethod method) noexcept
+{
+    std::array x{ a.c[0], a.c[1], a.c[2], a.alpha };
+    std::array y{ b.c[0], b.c[1], b.c[2], b.alpha };
+    CssColor out{ .space = a.space };
+    for (size_t i = 0; i < x.size(); ++i) {
+        const auto bit = static_cast<uint8_t>(1 << i);
+        if (a.missing & b.missing & bit) {
+            out.missing |= bit;
+        }
+        else if (a.missing & bit) {
+            x[i] = y[i];
+        }
+        else if (b.missing & bit) {
+            y[i] = x[i];
+        }
+    }
+    const int hue = HueIndex(a.space);
+    if (hue >= 0 && !(out.missing & (1 << hue))) {
+        FixHues(x[hue], y[hue], method);
+    }
+    const bool premultiply = !(out.missing & kMissingAlpha);
+    out.alpha = std::lerp(x[3], y[3], t);
+    for (int i = 0; i < 3; ++i) {
+        if (i == hue || !premultiply) {
+            out.c[i] = std::lerp(x[i], y[i], t);
+            continue;
+        }
+        const double v = std::lerp(x[i] * x[3], y[i] * y[3], t);
+        out.c[i] = out.alpha != 0.0 ? v / out.alpha : v;
+    }
+    if (hue >= 0) {
+        out.c[hue] = NormalizeHue(out.c[hue]);
+    }
+    return out;
+}
+
+// 関数の成分 1 つの読み方。
+struct ComponentRule {
+    double percent = 1.0; // 100% にあたる値。0 なら色相 (数か角度)
+    double min = -std::numeric_limits<double>::infinity();
+    double max = std::numeric_limits<double>::infinity();
+};
+
+struct ColorFunction {
+    std::string_view name;
+    ColorSpace space;
+    std::array<ComponentRule, 3> rules;
+    bool legacy = false; // カンマで区切る古い書き方も読む
+};
+
+// 百分率の基準と、読んだときに収める範囲は CSS Color 4 のもの。rgb() の成分は 0〜255 で、整数に丸めて持つ。
+constexpr ComponentRule kRgbRule{ 255.0, 0.0, 255.0 };
+constexpr ComponentRule kHueRule{ 0.0 };
+constexpr ComponentRule kPercentRule{ 100.0, 0.0, 100.0 }; // hsl の S・L と lab・lch の L
+constexpr ComponentRule kUnitRule{ 1.0, 0.0, 1.0 };        // oklab・oklch の L と不透明度
+constexpr ColorFunction kColorFunctions[]{
+    { "rgb", ColorSpace::Srgb, { kRgbRule, kRgbRule, kRgbRule }, true },
+    { "rgba", ColorSpace::Srgb, { kRgbRule, kRgbRule, kRgbRule }, true },
+    { "hsl", ColorSpace::Hsl, { kHueRule, kPercentRule, kPercentRule }, true },
+    { "hsla", ColorSpace::Hsl, { kHueRule, kPercentRule, kPercentRule }, true },
+    { "hwb", ColorSpace::Hwb, { kHueRule, { 100.0 }, { 100.0 } } },
+    { "lab", ColorSpace::Lab, { kPercentRule, { 125.0 }, { 125.0 } } },
+    { "lch", ColorSpace::Lch, { kPercentRule, { 150.0, 0.0 }, kHueRule } },
+    { "oklab", ColorSpace::Oklab, { kUnitRule, { 0.4 }, { 0.4 } } },
+    { "oklch", ColorSpace::Oklch, { kUnitRule, { 0.4, 0.0 }, kHueRule } },
+};
+
+// 成分 1 つ (数・百分率・角度・none)。none は 0 にして missing に bit を立てる。
+bool ParseComponent(std::string_view t, const ComponentRule& rule, uint8_t bit, double& v, uint8_t& missing) noexcept
+{
+    if (ascii_util::iequal(t, "none")) {
+        v = 0.0;
+        missing |= bit;
+        return true;
+    }
+    if (rule.percent == 0.0) {
+        if (!TakeNumber(t, v)) {
+            return false;
+        }
+        // 角度の単位 (CSS Values 4)。単位なしは度。
+        constexpr std::pair<std::string_view, double> kAngleUnits[]{
+            { "",     1.0                      },
+            { "deg",  1.0                      },
+            { "grad", 0.9                      },
+            { "rad",  180.0 / std::numbers::pi },
+            { "turn", 360.0                    },
+        };
+        const auto unit = std::ranges::find_if(kAngleUnits, [t](const auto& u) { return IEquals(t, u.first); });
+        if (unit == std::end(kAngleUnits)) {
+            return false;
+        }
+        v *= unit->second;
+    }
+    else if (!ParseNumberOrPercent(t, rule.percent, v)) {
+        return false;
+    }
+    v = std::clamp(v, rule.min, rule.max);
+    return std::isfinite(v);
+}
+
+// 成分 3 つと、/ (古い書き方ではカンマ) の後ろの不透明度。out は空間だけを決めておく。
+bool ParseComponents(std::span<const std::string_view> t, const std::array<ComponentRule, 3>& rules, CssColor& out) noexcept
+{
+    if (!(t.size() == 3 || (t.size() == 4 && t[3] != "/") || (t.size() == 5 && t[3] == "/"))) {
+        return false;
+    }
+    for (size_t i = 0; i < rules.size(); ++i) {
+        if (!ParseComponent(t[i], rules[i], static_cast<uint8_t>(1 << i), out.c[i], out.missing)) {
+            return false;
+        }
+    }
+    return t.size() == 3 || ParseComponent(t.back(), kUnitRule, kMissingAlpha, out.alpha, out.missing);
+}
+
+// rgb()・hsl()・hwb()・lab()・lch()・oklab()・oklch()・color()。
+bool ParseColorFunction(std::string_view name, std::string_view args, CssColor& out)
+{
+    if (ascii_util::iequal(name, "color")) {
+        // color(<空間> c1 c2 c3 [/ a])。百分率は 100% が 1。カンマでは区切れない。
+        const auto tokens = FunctionTokens(args);
+        const auto space = tokens.empty() ? std::nullopt : FindColorSpace(tokens[0], ColorSpace::XyzD65);
+        if (!space || args.contains(',')) {
+            return false;
+        }
+        out = { .space = *space };
+        return ParseComponents(std::span{ tokens }.subspan(1), {}, out);
+    }
+    // カンマで区切れるのは rgb()・hsl() だけ (後から入った関数では誤り)。
+    const auto f = std::ranges::find_if(kColorFunctions, [name](const ColorFunction& f) { return IEquals(name, f.name); });
+    if (f == std::end(kColorFunctions) || (!f->legacy && args.contains(','))) {
+        return false;
+    }
+    const auto tokens = FunctionTokens(args);
+    out = { .space = f->space };
+    if (!ParseComponents(tokens, f->rules, out)) {
+        return false;
+    }
+    // rgb()
+    if (f->space == ColorSpace::Srgb) {
+        for (double& v : out.c) {
+            v = std::round(v) / 255.0;
+        }
+    }
     return true;
 }
 
-bool ParseColor(std::string_view v, const Rgba& current, Rgba& out, int depth = 0);
+// color-mix() と light-dark() の入れ子をたどる深さの上限 (シーケンス図の rect などは書いた色をそのまま SVG に書く)
+constexpr int kMaxColorNesting = 16;
 
-// color-mix(in srgb, A [p%], B [q%])。乗算済みの sRGB で混ぜる (CSS Color 5)。
-bool ParseColorMix(std::string_view args, const Rgba& current, Rgba& out, int depth)
+bool ParseCssColor(std::string_view v, const Rgba& current, bool dark, CssColor& out, int depth);
+
+// in <空間> [<回り方> hue]
+bool ParseInterpolationMethod(std::string_view s, ColorSpace& space, HueMethod& method)
+{
+    const auto t = FunctionTokens(s);
+    const auto found = t.size() >= 2 && ascii_util::iequal(t[0], "in") ? FindColorSpace(t[1], ColorSpace::Oklch) : std::nullopt;
+    if (!found) {
+        return false;
+    }
+    space = *found;
+    if (t.size() == 2) {
+        return true;
+    }
+    constexpr std::string_view kMethods[]{ "shorter", "longer", "increasing", "decreasing" };
+    const auto it = std::ranges::find_if(kMethods, [&](std::string_view m) { return IEquals(t[2], m); });
+    if (t.size() != 4 || HueIndex(space) < 0 || it == std::end(kMethods) || !ascii_util::iequal(t[3], "hue")) {
+        return false;
+    }
+    method = static_cast<HueMethod>(it - std::begin(kMethods));
+    return true;
+}
+
+// color-mix([<補間の空間>,] A [p%], B [q%])。空間を省くと oklab (CSS Color 5)。
+bool ParseColorMix(std::string_view args, const Rgba& current, bool dark, CssColor& out, int depth)
 {
     std::string_view parts[3];
     size_t n = 0;
@@ -1360,52 +1970,52 @@ bool ParseColorMix(std::string_view args, const Rgba& current, Rgba& out, int de
         }
         return ++n <= std::size(parts);
     });
-    if (n != std::size(parts) || !ascii_util::iequal(Trim(parts[0]), "in srgb")) {
+    ColorSpace space = ColorSpace::Oklab;
+    HueMethod method = HueMethod::Shorter;
+    if (n < 2 || n > std::size(parts) || (n == 3 && !ParseInterpolationMethod(parts[0], space, method))) {
         return false;
     }
-    Rgba c[2];
-    float p[2]{ -1.0f, -1.0f };
-    for (int i = 0; i < 2; ++i) {
-        std::string_view part = Trim(parts[i + 1]);
+    const auto percentage = [](std::string_view t) -> std::optional<float> {
+        float v = 0.0f;
+        return t.ends_with('%') && ParseNumberOrPercent(t, 100.0f, v) ? std::optional{ v } : std::nullopt;
+    };
+    CssColor c[2];
+    std::optional<float> p[2];
+    for (size_t i = 0; i < 2; ++i) {
+        std::string_view part = Trim(parts[n - 2 + i]);
         // 百分率は色の前でも後ろでもよい。
-        const size_t last_space = part.find_last_of(kSpaces);
-        const size_t first_space = part.find_first_of(kSpaces);
-        if (last_space != std::string_view::npos && part.ends_with('%') &&
-            ParseNumberOrPercent(part.substr(last_space + 1), 100.0f, p[i])) {
-            part = Trim(part.substr(0, last_space));
+        if (const size_t last_space = part.find_last_of(kSpaces); last_space != std::string_view::npos) {
+            const size_t first_space = part.find_first_of(kSpaces);
+            if (const auto after = percentage(part.substr(last_space + 1))) {
+                p[i] = after;
+                part = Trim(part.substr(0, last_space));
+            }
+            else if (const auto before = percentage(part.substr(0, first_space))) {
+                p[i] = before;
+                part = Trim(part.substr(first_space + 1));
+            }
         }
-        else if (first_space != std::string_view::npos && part.substr(0, first_space).ends_with('%') &&
-                 ParseNumberOrPercent(part.substr(0, first_space), 100.0f, p[i])) {
-            part = Trim(part.substr(first_space + 1));
-        }
-        if (!ParseColor(part, current, c[i], depth + 1)) {
+        if ((p[i] && (*p[i] < 0.0f || *p[i] > 100.0f)) || !ParseCssColor(part, current, dark, c[i], depth + 1)) {
             return false;
         }
+        c[i] = ToInterpolationSpace(c[i], space);
     }
-    if (p[0] < 0.0f && p[1] < 0.0f) {
-        p[0] = p[1] = 50.0f;
-    }
-    else if (p[0] < 0.0f) {
-        p[0] = 100.0f - p[1];
-    }
-    else if (p[1] < 0.0f) {
-        p[1] = 100.0f - p[0];
-    }
-    const float sum = p[0] + p[1];
-    if (!(sum > 0.0f) || p[0] < 0.0f || p[1] < 0.0f) {
+    // 書かなかった割合は残りを回し、どちらも無ければ半々。
+    const float p0 = p[0].value_or(p[1] ? 100.0f - *p[1] : 50.0f);
+    const float p1 = p[1].value_or(100.0f - p0);
+    const float sum = p0 + p1;
+    if (!(sum > 0.0f)) {
         return false;
     }
-    const float w0 = p[0] / sum;
-    const float w1 = p[1] / sum;
-    const float a = c[0].a * w0 + c[1].a * w1;
-    const auto mix = [&](float Rgba::* ch) { return a > 0.0f ? (c[0].*ch * c[0].a * w0 + c[1].*ch * c[1].a * w1) / a : 0.0f; };
-    out = { mix(&Rgba::r), mix(&Rgba::g), mix(&Rgba::b), a * std::min(sum, 100.0f) / 100.0f };
+    out = Interpolate(c[0], c[1], p1 / sum, method);
+    // 足して 100% に満たない分は透かす。
+    out.alpha *= std::min(sum, 100.0f) / 100.0f;
     return true;
 }
 
-bool ParseColor(std::string_view v, const Rgba& current, Rgba& out, int depth)
+bool ParseCssColor(std::string_view v, const Rgba& current, bool dark, CssColor& out, int depth)
 {
-    if (depth > kMaxFunctionNesting) {
+    if (depth > kMaxColorNesting) {
         return false;
     }
     v = Trim(v);
@@ -1413,14 +2023,19 @@ bool ParseColor(std::string_view v, const Rgba& current, Rgba& out, int depth)
         return false;
     }
     if (v[0] == '#') {
-        return ParseHexColor(v.substr(1), out);
+        Rgba rgba;
+        if (!ParseHexColor(v.substr(1), rgba)) {
+            return false;
+        }
+        out = FromRgba(rgba);
+        return true;
     }
     if (ascii_util::iequal(v, "currentcolor")) {
-        out = current;
+        out = FromRgba(current);
         return true;
     }
     if (ascii_util::iequal(v, "transparent")) {
-        out = { 0.0f, 0.0f, 0.0f, 0.0f };
+        out = { .alpha = 0.0 };
         return true;
     }
     const auto paren = v.find('(');
@@ -1435,7 +2050,7 @@ bool ParseColor(std::string_view v, const Rgba& current, Rgba& out, int depth)
         if (it == std::end(kNamedColors) || it->name != lower) {
             return false;
         }
-        out = FromRgb(it->rgb);
+        out = FromRgba(FromRgb(it->rgb));
         return true;
     }
     if (v.back() != ')') {
@@ -1443,16 +2058,35 @@ bool ParseColor(std::string_view v, const Rgba& current, Rgba& out, int depth)
     }
     const auto name = Trim(v.substr(0, paren));
     const auto args = v.substr(paren + 1, v.size() - paren - 2);
-    if (ascii_util::iequal(name, "rgb") || ascii_util::iequal(name, "rgba")) {
-        return ParseRgbFunction(args, out);
-    }
-    if (ascii_util::iequal(name, "hsl") || ascii_util::iequal(name, "hsla")) {
-        return ParseHslFunction(args, out);
-    }
     if (ascii_util::iequal(name, "color-mix")) {
-        return ParseColorMix(args, current, out, depth);
+        return ParseColorMix(args, current, dark, out, depth);
     }
-    return false;
+    if (ascii_util::iequal(name, "light-dark")) {
+        // light-dark(<明るいときの色>, <暗いときの色>) (CSS Color 5)。図のテーマで選ぶ。
+        const size_t comma = FindTopLevel(args, ',');
+        CssColor colors[2];
+        if (comma == std::string_view::npos || !ParseCssColor(args.substr(0, comma), current, dark, colors[0], depth + 1) ||
+            !ParseCssColor(args.substr(comma + 1), current, dark, colors[1], depth + 1)) {
+            return false;
+        }
+        out = colors[dark ? 1 : 0];
+        return true;
+    }
+    return ParseColorFunction(name, args, out);
+}
+
+// CSS の色を sRGB にする。current は currentcolor の色、dark は light-dark() で暗いときの色を選ぶか。
+bool ParseColor(std::string_view v, const Rgba& current, bool dark, Rgba& out)
+{
+    CssColor color;
+    if (!ParseCssColor(v, current, dark, color, 0)) {
+        return false;
+    }
+    // sRGB の外は成分ごとに切る。仕様は色域の写像を定めているが、ブラウザはどれも成分ごとに切っている。NaN は 0 にする。
+    const Vec3 rgb = Convert(color.space, ColorSpace::Srgb, color.c);
+    const auto clip = [](double x) { return static_cast<float>(x > 0.0 ? std::min(x, 1.0) : 0.0); };
+    out = { clip(rgb[0]), clip(rgb[1]), clip(rgb[2]), clip(color.alpha) };
+    return true;
 }
 
 uint32_t ColorByte(float v) noexcept
@@ -1570,7 +2204,7 @@ struct Paint {
     bool has_fallback = false; // Url の後ろの色。無ければ none
 };
 
-bool ParsePaint(std::string_view v, const Rgba& current, Paint& out)
+bool ParsePaint(std::string_view v, const Rgba& current, bool dark, Paint& out)
 {
     v = Trim(v);
     if (ascii_util::iequal(v, "none")) {
@@ -1593,7 +2227,7 @@ bool ParsePaint(std::string_view v, const Rgba& current, Paint& out)
         Paint paint{ .kind = Paint::Kind::Url, .url = ref.substr(1) };
         const auto fallback = Trim(v.substr(close + 1));
         if (!fallback.empty() && !ascii_util::iequal(fallback, "none")) {
-            if (!ParseColor(fallback, current, paint.color)) {
+            if (!ParseColor(fallback, current, dark, paint.color)) {
                 return false;
             }
             paint.has_fallback = true;
@@ -1602,7 +2236,7 @@ bool ParsePaint(std::string_view v, const Rgba& current, Paint& out)
         return true;
     }
     Rgba c;
-    if (!ParseColor(v, current, c)) {
+    if (!ParseColor(v, current, dark, c)) {
         return false;
     }
     out = { .kind = Paint::Kind::Color, .color = c };
@@ -1634,14 +2268,12 @@ enum class Prop : uint8_t {
     StrokeMiterlimit,
     FillRule,
     Opacity,
-    Display,
-    Visibility,
     FontFamily,
     FontWeight,
     FontStyle,
     TextAnchor,
     TextDecoration,
-    BaselineShift,
+    DominantBaseline,
     Rx,
     Ry,
     StopColor,
@@ -1651,33 +2283,30 @@ enum class Prop : uint8_t {
 constexpr size_t kPropCount = static_cast<size_t>(Prop::Count);
 
 constexpr std::pair<std::string_view, Prop> kPropNames[]{
-    { "color",                Prop::Color            },
-    { "font-size",            Prop::FontSize         },
-    { "fill",                 Prop::Fill             },
-    { "stroke",               Prop::Stroke           },
-    { "fill-opacity",         Prop::FillOpacity      },
-    { "stroke-opacity",       Prop::StrokeOpacity    },
-    { "stroke-width",         Prop::StrokeWidth      },
-    { "stroke-dasharray",     Prop::StrokeDasharray  },
-    { "stroke-dashoffset",    Prop::StrokeDashoffset },
-    { "stroke-linecap",       Prop::StrokeLinecap    },
-    { "stroke-linejoin",      Prop::StrokeLinejoin   },
-    { "stroke-miterlimit",    Prop::StrokeMiterlimit },
-    { "fill-rule",            Prop::FillRule         },
-    { "opacity",              Prop::Opacity          },
-    { "display",              Prop::Display          },
-    { "visibility",           Prop::Visibility       },
-    { "font-family",          Prop::FontFamily       },
-    { "font-weight",          Prop::FontWeight       },
-    { "font-style",           Prop::FontStyle        },
-    { "text-anchor",          Prop::TextAnchor       },
-    { "text-decoration",      Prop::TextDecoration   },
-    { "text-decoration-line", Prop::TextDecoration   },
-    { "baseline-shift",       Prop::BaselineShift    },
-    { "rx",                   Prop::Rx               },
-    { "ry",                   Prop::Ry               },
-    { "stop-color",           Prop::StopColor        },
-    { "stop-opacity",         Prop::StopOpacity      },
+    { "color",             Prop::Color            },
+    { "font-size",         Prop::FontSize         },
+    { "fill",              Prop::Fill             },
+    { "stroke",            Prop::Stroke           },
+    { "fill-opacity",      Prop::FillOpacity      },
+    { "stroke-opacity",    Prop::StrokeOpacity    },
+    { "stroke-width",      Prop::StrokeWidth      },
+    { "stroke-dasharray",  Prop::StrokeDasharray  },
+    { "stroke-dashoffset", Prop::StrokeDashoffset },
+    { "stroke-linecap",    Prop::StrokeLinecap    },
+    { "stroke-linejoin",   Prop::StrokeLinejoin   },
+    { "stroke-miterlimit", Prop::StrokeMiterlimit },
+    { "fill-rule",         Prop::FillRule         },
+    { "opacity",           Prop::Opacity          },
+    { "font-family",       Prop::FontFamily       },
+    { "font-weight",       Prop::FontWeight       },
+    { "font-style",        Prop::FontStyle        },
+    { "text-anchor",       Prop::TextAnchor       },
+    { "text-decoration",   Prop::TextDecoration   },
+    { "dominant-baseline", Prop::DominantBaseline },
+    { "rx",                Prop::Rx               },
+    { "ry",                Prop::Ry               },
+    { "stop-color",        Prop::StopColor        },
+    { "stop-opacity",      Prop::StopOpacity      },
 };
 
 std::optional<Prop> PropOf(std::string_view name) noexcept
@@ -1690,73 +2319,14 @@ std::optional<Prop> PropOf(std::string_view name) noexcept
     return std::nullopt;
 }
 
-// 要素で宣言されたカスタムプロパティ。値は var() を残したまま持ち、使う要素で解く。
-struct Vars {
-    const Vars* parent = nullptr;
-    std::vector<std::pair<std::string_view, std::string_view>> values;
-
-    const std::string_view* Find(std::string_view name) const noexcept
-    {
-        for (const Vars* v = this; v; v = v->parent) {
-            for (auto it = v->values.rbegin(); it != v->values.rend(); ++it) {
-                if (it->first == name) {
-                    return &it->second;
-                }
-            }
-        }
-        return nullptr;
-    }
+// dominant-baseline。y に合わせる基準線。
+enum class Baseline : uint8_t {
+    Alphabetic, // auto も
+    Middle,
+    Central,
+    Hanging,
+    TextBeforeEdge,
 };
-
-size_t FindVar(std::string_view s) noexcept
-{
-    return ascii_util::Find(s, "var(", 0, /*fold=*/true);
-}
-
-// var() を置き換える。参照先が無く代わりの値も無ければ false (計算値の時点で無効)。
-bool SubstituteVars(std::string_view in, const Vars* vars, std::string& out, int depth = 0)
-{
-    if (depth > kMaxFunctionNesting) {
-        return false;
-    }
-    for (;;) {
-        const size_t pos = FindVar(in);
-        if (pos == std::string_view::npos) {
-            out.append(in);
-            return true;
-        }
-        out.append(in.substr(0, pos));
-        int level = 0;
-        size_t close = std::string_view::npos;
-        for (size_t i = pos + 3; i < in.size(); ++i) {
-            level += in[i] == '(' ? 1 : in[i] == ')' ? -1
-                                                     : 0;
-            if (level == 0) {
-                close = i;
-                break;
-            }
-        }
-        if (close == std::string_view::npos) {
-            return false;
-        }
-        const auto inner = in.substr(pos + 4, close - pos - 4);
-        const size_t comma = FindTopLevel(inner, ',');
-        const auto name = Trim(inner.substr(0, comma));
-        bool done = false;
-        if (const auto* value = vars ? vars->Find(name) : nullptr) {
-            const size_t mark = out.size();
-            done = SubstituteVars(*value, vars, out, depth + 1);
-            if (!done) {
-                out.resize(mark);
-            }
-        }
-        // 参照先が無効なら代わりの値を使う。
-        if (!done && (comma == std::string_view::npos || !SubstituteVars(Trim(inner.substr(comma + 1)), vars, out, depth + 1))) {
-            return false;
-        }
-        in.remove_prefix(close + 1);
-    }
-}
 
 struct Style {
     // 継承する
@@ -1772,20 +2342,17 @@ struct Style {
     std::string_view line_cap = "butt";
     std::string_view line_join = "miter";
     bool even_odd = false;
-    bool visible = true;
     bool preserve_space = false;
     std::wstring_view font_family = L"sans-serif";
     float font_size = 16.0f;
     uint16_t weight = 400;
     bool italic = false;
     uint8_t anchor = 0; // 0 start、1 middle、2 end
-    const Vars* vars = nullptr;
+    Baseline baseline = Baseline::Alphabetic;
     // 継承しない。Compute が要素ごとに初期値へ戻す。
     struct Own {
         float opacity = 1.0f;
-        bool display_none = false;
-        uint8_t decoration = 0; // mermaid_util::kTextUnderline・kTextLineThrough
-        std::string_view baseline_shift;
+        uint8_t decoration = 0;  // mermaid_util::kTextUnderline・kTextLineThrough
         std::optional<float> rx; // nullopt は auto
         std::optional<float> ry;
         Rgba stop_color{};
@@ -1824,7 +2391,7 @@ uint16_t RelativeWeight(std::string_view v, uint16_t parent) noexcept
     return 0;
 }
 
-// font-size。smaller・larger は Chromium と同じく 1.2 倍 (pele の measurer の下付き・上付きも 1.2 で割る)。
+// font-size。smaller・larger は Chromium と同じく 1.2 倍 (mermaid の measurer の下付き・上付きも 1.2 で割る)。
 std::optional<float> ParseFontSize(std::string_view v, float parent)
 {
     constexpr std::pair<std::string_view, float> kKeywords[]{
@@ -1896,52 +2463,47 @@ bool ViewportTransform(const XmlNode& el, double x, double y, double width, doub
     return true;
 }
 
-class PeleSvgResolver {
+class SvgResolver {
 public:
-    PeleSvgResolver(const XmlDoc& doc, DiagramTextMeasurer& measurer, std::span<const PeleMathLabel> maths)
-        : nodes_(doc.nodes), measurer_(measurer), maths_(maths)
+    SvgResolver(const XmlDoc& doc, DiagramTextMeasurer& measurer, std::span<const DiagramMathLabel> maths, bool dark)
+        : nodes_(doc.nodes), measurer_(measurer), maths_(maths), dark_(dark)
     {
     }
 
-    std::optional<mermaid_util::DiagramDrawing> Run(bool dark);
+    std::optional<mermaid_util::DiagramDrawing> Run();
 
 private:
+    // 要素に書いた位置。x・y は塊の始まりの位置で、dx・dy は置く前に今の位置をずらす (後ろの文字にも効く)。
+    struct Position {
+        std::optional<float> x;
+        std::optional<float> y;
+        float dx = 0.0f;
+        float dy = 0.0f;
+    };
     struct Piece {
         std::string_view raw;
         Style style;
         float opacity = 1.0f;
         uint8_t decoration = 0; // 祖先の text-decoration の線も重ねる (CSS の装飾の伝播)
-        float shift = 0.0f;     // baseline-shift の合計 (下が正)
-        std::optional<float> x;
-        std::optional<float> y;
+        Position at;
         std::wstring text; // 空白を畳んだ後
         float width = 0.0f;
         float left = 0.0f;
         float top = 0.0f; // 塊の y (ずらす前のベースライン)
     };
 
-    std::string_view Keep(std::string s)
-    {
-        return strings_.emplace_back(std::move(s));
-    }
-    // Apply が持ち続ける view。var() を解いた値 (resolved_) は次の宣言で上書きされるので写す。
-    std::string_view Retain(std::string_view v)
-    {
-        return !v.empty() && IsSubrangeOf(v, resolved_) ? Keep(std::string(v)) : v;
-    }
-    Style Compute(const Style& parent, const XmlNode& el, std::string_view extra_style = {});
+    Style Compute(const Style& parent, const XmlNode& el);
     // CSS として読めた (正しい値だった) か。読めない値では s を書き換えない。
     bool Apply(Style& s, const Style& parent, Prop prop, std::string_view value);
-    std::string_view ScopedVarsFor(const XmlNode& el) const;
     bool Walk(uint32_t index, const Style& parent, const Mat& ctm, float opacity);
     bool Shape(const XmlNode& el, const Style& s, const Mat& ctm, float opacity);
     bool Text(uint32_t index, const Style& s, const Mat& ctm, float opacity);
     bool MathLabel(const XmlNode& el, const Style& s, const Mat& ctm, float opacity);
-    bool CollectText(uint32_t index, const Style& s, float opacity, uint8_t decoration, float shift, std::vector<Piece>& pieces,
-                     std::optional<float>& pending_x, std::optional<float>& pending_y);
+    // pending は位置を書いた要素の後で、まだ文字に付けていない位置。
+    bool CollectText(uint32_t index, const Style& s, float opacity, uint8_t decoration, std::vector<Piece>& pieces, Position& pending);
     void AppendPaint(std::string& out, std::string_view name, const Paint& paint, const Style& s, float paint_opacity);
     std::string_view GradientRef(std::string_view id, float alpha);
-    float BaselineShift(const Style& s);
+    float BaselineOffset(const Style& s);
 
     // 図形を書く層。図形は今の層の文字に重なるときだけ次の層へ送り、文書の順の重なりを保つ。
     // 範囲 (bounds()) は今の層に文字があるときだけ求める (path の範囲は d を読み直すので)。
@@ -1960,11 +2522,10 @@ private:
 
     const std::vector<XmlNode>& nodes_;
     DiagramTextMeasurer& measurer_;
-    std::span<const PeleMathLabel> maths_;
+    std::span<const DiagramMathLabel> maths_;
+    const bool dark_; // 図のテーマ。light-dark() で暗いときの色を選ぶ
     std::deque<std::string> strings_;
     std::deque<std::wstring> wide_strings_;
-    std::deque<Vars> vars_;
-    std::string resolved_;                                                      // var() を解いた値。Apply が持ち続けるものは Retain で写す
     std::vector<std::pair<Prop, std::string_view>> declared_;                   // Compute の宣言の並び。要素ごとに確保しないよう使い回す
     std::unordered_map<std::string_view, uint32_t, StringTransparentHash> ids_; // GradientRef が初めて引くときに作る
     bool ids_ready_ = false;
@@ -1985,27 +2546,9 @@ private:
     }
     std::vector<Bounds> text_bounds_; // 今の層の文字と数式
     Style root_style_;
-    std::vector<const ScopedVars*> scoped_; // この図に当てる kLightScopedVars の行
 };
 
-std::string_view PeleSvgResolver::ScopedVarsFor(const XmlNode& el) const
-{
-    if (scoped_.empty()) {
-        return {};
-    }
-    const auto classes = el.Attr("class");
-    if (!classes) {
-        return {};
-    }
-    for (const ScopedVars* scope : scoped_) {
-        if (HasClass(*classes, scope->cls)) {
-            return scope->vars;
-        }
-    }
-    return {};
-}
-
-bool PeleSvgResolver::Apply(Style& s, const Style& parent, Prop prop, std::string_view value)
+bool SvgResolver::Apply(Style& s, const Style& parent, Prop prop, std::string_view value)
 {
     value = Trim(value);
     // 末尾の !important だけを切る。値の中の ! (書体名など) では切らない。
@@ -2020,9 +2563,6 @@ bool PeleSvgResolver::Apply(Style& s, const Style& parent, Prop prop, std::strin
         switch (prop) {
         case Prop::Opacity:
             s.own.opacity = parent.own.opacity;
-            break;
-        case Prop::BaselineShift:
-            s.own.baseline_shift = parent.own.baseline_shift;
             break;
         case Prop::Rx:
             s.own.rx = parent.own.rx;
@@ -2061,7 +2601,7 @@ bool PeleSvgResolver::Apply(Style& s, const Style& parent, Prop prop, std::strin
     };
     switch (prop) {
     case Prop::Color:
-        return ParseColor(value, parent.color, s.color);
+        return ParseColor(value, parent.color, dark_, s.color);
     case Prop::FontSize:
         // 計算値で丸めるので、文字の幅も描く大きさで測り、子の em も丸めた値から求める。
         if (const auto f = ParseFontSize(value, parent.font_size)) {
@@ -2072,11 +2612,8 @@ bool PeleSvgResolver::Apply(Style& s, const Style& parent, Prop prop, std::strin
     case Prop::Fill:
     case Prop::Stroke: {
         Paint& paint = prop == Prop::Fill ? s.fill : s.stroke;
-        if (!ParsePaint(value, s.color, paint)) {
+        if (!ParsePaint(value, s.color, dark_, paint)) {
             return false;
-        }
-        if (paint.kind == Paint::Kind::Url) {
-            paint.url = Retain(paint.url);
         }
         return true;
     }
@@ -2089,7 +2626,7 @@ bool PeleSvgResolver::Apply(Style& s, const Style& parent, Prop prop, std::strin
     case Prop::StopOpacity:
         return ParseOpacityValue(value, s.own.stop_opacity);
     case Prop::StopColor:
-        return ParseColor(value, s.color, s.own.stop_color);
+        return ParseColor(value, s.color, dark_, s.own.stop_color);
     case Prop::StrokeWidth:
         return length(s.stroke_width, 0.0f);
     case Prop::StrokeDashoffset:
@@ -2117,7 +2654,7 @@ bool PeleSvgResolver::Apply(Style& s, const Style& parent, Prop prop, std::strin
         if (normalized.empty()) {
             return false;
         }
-        s.dash_array = any ? Keep(std::move(normalized)) : std::string_view{};
+        s.dash_array = any ? std::string_view{ strings_.emplace_back(std::move(normalized)) } : std::string_view{};
         return true;
     }
     case Prop::StrokeLinecap:
@@ -2126,12 +2663,6 @@ bool PeleSvgResolver::Apply(Style& s, const Style& parent, Prop prop, std::strin
         return keyword({ "miter", "round", "bevel" }, [&](std::string_view k) { s.line_join = k; });
     case Prop::FillRule:
         return keyword({ "nonzero", "evenodd" }, [&](std::string_view k) { s.even_odd = k == "evenodd"; });
-    case Prop::Display:
-        // 描き方を変えるのは none だけ。ほかの値 (inline・block など) の読み分けはしない。
-        s.own.display_none = ascii_util::iequal(value, "none");
-        return true;
-    case Prop::Visibility:
-        return keyword({ "visible", "hidden", "collapse" }, [&](std::string_view k) { s.visible = k == "visible"; });
     case Prop::FontFamily:
         s.font_family = wide_strings_.emplace_back(string_convert::Utf8ToWide(value));
         return true;
@@ -2169,10 +2700,13 @@ bool PeleSvgResolver::Apply(Style& s, const Style& parent, Prop prop, std::strin
         s.own.decoration = (value.contains("underline") ? mermaid_util::kTextUnderline : 0) |
                            (value.contains("line-through") ? mermaid_util::kTextLineThrough : 0);
         return true;
-    case Prop::BaselineShift:
-        // 値は文字の大きさが決まってから BaselineShift が読む。
-        s.own.baseline_shift = Retain(value);
-        return true;
+    case Prop::DominantBaseline:
+        return keyword({ "auto", "alphabetic", "middle", "central", "hanging", "text-before-edge" }, [&](std::string_view k) {
+            s.baseline = k == "middle" ? Baseline::Middle : k == "central"        ? Baseline::Central
+                                                        : k == "hanging"          ? Baseline::Hanging
+                                                        : k == "text-before-edge" ? Baseline::TextBeforeEdge
+                                                                                  : Baseline::Alphabetic;
+        });
     case Prop::Rx:
     case Prop::Ry: {
         auto& r = prop == Prop::Rx ? s.own.rx : s.own.ry;
@@ -2188,14 +2722,13 @@ bool PeleSvgResolver::Apply(Style& s, const Style& parent, Prop prop, std::strin
     return false;
 }
 
-Style PeleSvgResolver::Compute(const Style& parent, const XmlNode& el, std::string_view extra_style)
+Style SvgResolver::Compute(const Style& parent, const XmlNode& el)
 {
     Style s = parent;
     s.own = {};
 
     // 表示の属性 < style 属性。style の中では後の宣言が勝つ。読めない宣言は CSS と同じく捨て、同じ性質の前の宣言 (無ければ
-    // 表示の属性、それも無ければ継承した値か初期値) を使う。var() を含む宣言は解くまで読めるか決まらないのでそのまま勝ち、
-    // 解けないか読めなければ計算値の時点で無効 (継承するものは親の値、しないものは初期値) になる。
+    // 表示の属性、それも無ければ継承した値か初期値) を使う。
     declared_.clear();
     std::array<bool, kPropCount> has{};
     const auto set = [&](Prop p, std::string_view v) {
@@ -2214,57 +2747,13 @@ Style PeleSvgResolver::Compute(const Style& parent, const XmlNode& el, std::stri
             set(*p, attr.value);
         }
     }
-    Vars* own_vars = nullptr;
-    const auto declaration = [&](std::string_view name, std::string_view value) {
-        if (name.starts_with("--")) {
-            if (!own_vars) {
-                own_vars = &vars_.emplace_back(Vars{ .parent = parent.vars });
-            }
-            own_vars->values.emplace_back(name, value);
-        }
-        else if (ascii_util::iequal(name, "font")) {
-            // [style] [weight] size[/line-height] family。大きさが無ければ宣言ごと読めない。
-            std::string_view rest = value;
-            std::string_view font_style = "normal";
-            std::string_view font_weight = "normal";
-            while (!rest.empty()) {
-                const size_t end = std::min(rest.find_first_of(kSpaces), rest.size());
-                const auto token = rest.substr(0, end);
-                const auto size_token = token.substr(0, token.find('/'));
-                // ParseFontSize は font-size="16" のために単位の無い数も読むが、一括指定の文法では数は太さ
-                // (font: 600 20px Arial)。/行の高さ を除いた部分で見分ける。
-                std::string_view number_rest = size_token;
-                double number = 0.0;
-                const bool bare_number = TakeNumber(number_rest, number) && number_rest.empty();
-                if (!bare_number && ParseFontSize(size_token, parent.font_size)) {
-                    set(Prop::FontStyle, font_style);
-                    set(Prop::FontWeight, font_weight);
-                    set(Prop::FontSize, size_token);
-                    set(Prop::FontFamily, Trim(rest.substr(end)));
-                    break;
-                }
-                if (ascii_util::iequal(token, "italic") || ascii_util::iequal(token, "oblique")) {
-                    font_style = token;
-                }
-                else if (!ascii_util::iequal(token, "normal")) {
-                    font_weight = token;
-                }
-                rest = Trim(rest.substr(end));
-            }
-        }
-        else if (const auto p = PropOf(name)) {
-            set(*p, value);
-        }
-        return true;
-    };
-    if (!extra_style.empty()) {
-        ForEachDeclaration(extra_style, declaration);
-    }
     if (style) {
-        ForEachDeclaration(*style, declaration);
-    }
-    if (own_vars) {
-        s.vars = own_vars;
+        ForEachDeclaration(*style, [&](std::string_view name, std::string_view value) {
+            if (const auto p = PropOf(name)) {
+                set(*p, value);
+            }
+            return true;
+        });
     }
     // 性質は Prop の順に当てる (color と font-size を先に)。
     for (size_t i = 0; i < kPropCount; ++i) {
@@ -2273,17 +2762,7 @@ Style PeleSvgResolver::Compute(const Style& parent, const XmlNode& el, std::stri
         }
         const auto prop = static_cast<Prop>(i);
         for (const auto& [p, value] : declared_ | std::views::reverse) {
-            if (p != prop) {
-                continue;
-            }
-            if (FindVar(value) != std::string_view::npos) {
-                resolved_.clear();
-                if (SubstituteVars(value, s.vars, resolved_)) {
-                    Apply(s, parent, prop, resolved_);
-                }
-                break;
-            }
-            if (Apply(s, parent, prop, value)) {
+            if (p == prop && Apply(s, parent, prop, value)) {
                 break;
             }
         }
@@ -2292,7 +2771,7 @@ Style PeleSvgResolver::Compute(const Style& parent, const XmlNode& el, std::stri
 }
 
 // 塗りの属性。D2D の SVG はグラデーションで塗るときの fill-opacity / stroke-opacity を無視するので、止まりの不透明度に掛ける。
-void PeleSvgResolver::AppendPaint(std::string& out, std::string_view name, const Paint& paint, const Style& s, float paint_opacity)
+void SvgResolver::AppendPaint(std::string& out, std::string_view name, const Paint& paint, const Style& s, float paint_opacity)
 {
     std::optional<Rgba> color = SolidColor(paint, s);
     if (paint.kind == Paint::Kind::Url) {
@@ -2316,7 +2795,7 @@ void PeleSvgResolver::AppendPaint(std::string& out, std::string_view name, const
     AppendAttrUnlessInitial(out, name == "fill" ? "fill-opacity"sv : "stroke-opacity"sv, color->a * paint_opacity, 1.0);
 }
 
-std::string_view PeleSvgResolver::GradientRef(std::string_view id, float alpha)
+std::string_view SvgResolver::GradientRef(std::string_view id, float alpha)
 {
     std::string key = std::format("{}|{}", id, RoundNum(alpha));
     if (const auto it = std::ranges::find(gradients_, key, &std::pair<std::string, std::string>::first); it != gradients_.end()) {
@@ -2365,7 +2844,7 @@ std::string_view PeleSvgResolver::GradientRef(std::string_view id, float alpha)
     return gradients_.back().second;
 }
 
-bool PeleSvgResolver::Shape(const XmlNode& el, const Style& s, const Mat& ctm, float opacity)
+bool SvgResolver::Shape(const XmlNode& el, const Style& s, const Mat& ctm, float opacity)
 {
     const auto length = [&](std::string_view name) { return AttrLength(el, name, s.font_size).value_or(0.0f); };
     // rx・ry の auto はもう片方の値になる。
@@ -2471,36 +2950,45 @@ bool PeleSvgResolver::Shape(const XmlNode& el, const Style& s, const Mat& ctm, f
     return true;
 }
 
-float PeleSvgResolver::BaselineShift(const Style& s)
+// dominant-baseline の基準線を y に置くための、アルファベットのベースラインのずらし (下が正)。Chromium と同じく <text> の
+// 書体で求め、middle は x の高さの半分、hanging は上端までの 8 割にする。
+float SvgResolver::BaselineOffset(const Style& s)
 {
-    const auto v = s.own.baseline_shift;
-    if (v.empty() || ascii_util::iequal(v, "baseline")) {
+    switch (s.baseline) {
+    case Baseline::Alphabetic:
         return 0.0f;
-    }
-    if (ascii_util::iequal(v, "sub") || ascii_util::iequal(v, "super")) {
-        // Chromium と同じく、その要素の書体の行の高さの半分だけずらす。
+    case Baseline::Middle:
+        return measurer_.XHeight(s.Font()) / 2.0f;
+    case Baseline::Central: {
         const auto [ascent, descent] = measurer_.Extent(s.Font());
-        const float half = (ascent + descent) / 2.0f;
-        return ascii_util::iequal(v, "sub") ? half : -half;
+        return (ascent - descent) / 2.0f;
     }
-    const auto length = ParseLengthOrPercent(v, s.font_size, s.font_size);
-    return length ? -*length : 0.0f;
+    case Baseline::Hanging:
+        return measurer_.Extent(s.Font()).first * 0.8f;
+    case Baseline::TextBeforeEdge:
+        return measurer_.Extent(s.Font()).first;
+    }
+    return 0.0f;
 }
 
-bool PeleSvgResolver::CollectText(uint32_t index, const Style& s, float opacity, uint8_t decoration, float shift, std::vector<Piece>& pieces,
-                                  std::optional<float>& pending_x, std::optional<float>& pending_y)
+bool SvgResolver::CollectText(uint32_t index, const Style& s, float opacity, uint8_t decoration, std::vector<Piece>& pieces, Position& pending)
 {
     const XmlNode& el = nodes_[index];
-    // 文字ごとの位置 (値の並び) と回転は DirectWrite の 1 行では置けない。
-    for (const std::string_view unsupported : { "dx"sv, "dy"sv, "rotate"sv, "textLength"sv }) {
+    // 文字ごとの位置と回転は DirectWrite の 1 行では置けない。
+    for (const std::string_view unsupported : { "rotate"sv, "textLength"sv }) {
         if (el.Attr(unsupported)) {
             return false;
         }
     }
-    const auto position = [&](std::string_view name, std::optional<float>& out) {
+    // 値が 1 つだけのものを読む (値の並びは文字ごとの位置)。dx・dy は長さ (mermaid は下付き・上付きを dy でずらす)。
+    const auto position = [&](std::string_view name, bool length, std::optional<float>& out) {
         const auto v = el.Attr(name);
         if (!v) {
             return true;
+        }
+        if (length) {
+            out = ParseLength(*v, s.font_size);
+            return out.has_value();
         }
         std::array<double, 1> number{};
         const auto count = ParseNumbers(*v, number);
@@ -2514,24 +3002,24 @@ bool PeleSvgResolver::CollectText(uint32_t index, const Style& s, float opacity,
     };
     std::optional<float> own_x;
     std::optional<float> own_y;
-    if (!position("x", own_x) || !position("y", own_y)) {
+    std::optional<float> own_dx;
+    std::optional<float> own_dy;
+    if (!position("x", false, own_x) || !position("y", false, own_y) || !position("dx", true, own_dx) || !position("dy", true, own_dy)) {
         return false;
     }
-    const bool positioned = own_x || own_y;
-    if (positioned) {
-        pending_x = own_x;
-        pending_y = own_y;
-    }
+    // 祖先の位置がまだどの文字にも付いていなければ、この要素に書いていない値はそれを引き継ぐ (内側に書いた値が勝つ)。
+    const Position outer = pending;
+    const size_t first = pieces.size();
+    pending = {
+        .x = own_x ? own_x : pending.x,
+        .y = own_y ? own_y : pending.y,
+        .dx = own_dx.value_or(pending.dx),
+        .dy = own_dy.value_or(pending.dy),
+    };
     for (const uint32_t child : el.children) {
         const XmlNode& node = nodes_[child];
         if (node.name.empty()) {
-            pieces.push_back({ .raw = node.text,
-                               .style = s,
-                               .opacity = opacity,
-                               .decoration = decoration,
-                               .shift = shift,
-                               .x = std::exchange(pending_x, std::nullopt),
-                               .y = std::exchange(pending_y, std::nullopt) });
+            pieces.push_back({ .raw = node.text, .style = s, .opacity = opacity, .decoration = decoration, .at = std::exchange(pending, {}) });
             continue;
         }
         if (node.name == "title" || node.name == "desc") {
@@ -2541,27 +3029,22 @@ bool PeleSvgResolver::CollectText(uint32_t index, const Style& s, float opacity,
             return false;
         }
         const Style ts = Compute(s, node);
-        if (ts.own.display_none) {
-            continue;
-        }
-        if (!CollectText(child, ts, opacity * ts.own.opacity, decoration | ts.own.decoration, shift + BaselineShift(ts), pieces, pending_x, pending_y)) {
+        if (!CollectText(child, ts, opacity * ts.own.opacity, decoration | ts.own.decoration, pieces, pending)) {
             return false;
         }
     }
-    // 文字の無い要素の位置は捨てる (位置は文字に付く)。
-    if (positioned) {
-        pending_x.reset();
-        pending_y.reset();
+    // 文字の無い要素の位置は捨て (位置は文字に付く)、祖先のまだ付いていない位置を後ろの文字へ残す。
+    if (pieces.size() == first) {
+        pending = outer;
     }
     return true;
 }
 
-bool PeleSvgResolver::Text(uint32_t index, const Style& s, const Mat& ctm, float opacity)
+bool SvgResolver::Text(uint32_t index, const Style& s, const Mat& ctm, float opacity)
 {
     std::vector<Piece> pieces;
-    std::optional<float> pending_x;
-    std::optional<float> pending_y;
-    if (!CollectText(index, s, opacity, s.own.decoration, 0.0f, pieces, pending_x, pending_y)) {
+    Position pending;
+    if (!CollectText(index, s, opacity, s.own.decoration, pieces, pending)) {
         return false;
     }
     bool after_space = true;
@@ -2592,16 +3075,21 @@ bool PeleSvgResolver::Text(uint32_t index, const Style& s, const Mat& ctm, float
             break;
         }
     }
-    // 空になった並びの位置は次の並びへ送る。
+    // 空になった並びの位置は次の並びへ送る (x・y は次の並びに書いたほうが勝ち、ずらす量は足す)。
     for (size_t i = 0; i + 1 < pieces.size(); ++i) {
         if (pieces[i].text.empty()) {
-            pieces[i + 1].x = pieces[i + 1].x ? pieces[i + 1].x : pieces[i].x;
-            pieces[i + 1].y = pieces[i + 1].y ? pieces[i + 1].y : pieces[i].y;
+            const Position& empty = pieces[i].at;
+            Position& next = pieces[i + 1].at;
+            next.x = next.x ? next.x : empty.x;
+            next.y = next.y ? next.y : empty.y;
+            next.dx += empty.dx;
+            next.dy += empty.dy;
         }
     }
     std::erase_if(pieces, [](const Piece& p) { return p.text.empty(); });
 
-    // 塊 (x か y が指定された文字から次の指定まで) ごとに、text-anchor で幅の分だけ戻す。
+    // 塊 (x か y が指定された文字から次の指定まで) ごとに、text-anchor で幅の分だけ戻す。塊の先頭の dx は基準の位置ごと
+    // ずらす (SVG 2 の文字の配置の手順では、基準は先頭の文字の dx を足した位置)。
     double x = 0.0;
     double y = 0.0;
     size_t chunk_start = 0;
@@ -2620,13 +3108,15 @@ bool PeleSvgResolver::Text(uint32_t index, const Style& s, const Mat& ctm, float
     };
     for (size_t i = 0; i < pieces.size(); ++i) {
         Piece& piece = pieces[i];
-        if (i == 0 || piece.x || piece.y) {
+        if (i == 0 || piece.at.x || piece.at.y) {
             finish_chunk(i);
-            x = piece.x.value_or(static_cast<float>(x));
-            y = piece.y.value_or(static_cast<float>(y));
+            x = piece.at.x.value_or(static_cast<float>(x));
+            y = piece.at.y.value_or(static_cast<float>(y));
             chunk_start = i;
-            chunk_left = x;
+            chunk_left = x + piece.at.dx;
         }
+        x += piece.at.dx;
+        y += piece.at.dy;
         piece.width = measurer_.Width(piece.text, piece.style.Font());
         piece.left = static_cast<float>(x);
         piece.top = static_cast<float>(y);
@@ -2635,16 +3125,17 @@ bool PeleSvgResolver::Text(uint32_t index, const Style& s, const Mat& ctm, float
     finish_chunk(pieces.size());
 
     const auto transform = ToArray(ctm);
+    const float baseline = BaselineOffset(s);
     for (Piece& piece : pieces) {
         const Style& ps = piece.style;
         const auto color = SolidColor(ps.fill, ps);
-        if (piece.text.find_first_not_of(L' ') == std::wstring::npos || !ps.visible || piece.opacity <= 0.0f || !color) {
+        if (piece.text.find_first_not_of(L' ') == std::wstring::npos || piece.opacity <= 0.0f || !color) {
             continue;
         }
         const mermaid_util::DrawingPlacement at{
             .transform = transform,
             .x = piece.left,
-            .y = piece.top + piece.shift,
+            .y = piece.top + baseline,
             .font_size = ps.font_size,
             .rgb = ToRgb(*color),
             .alpha = std::clamp(color->a * ps.fill_opacity * piece.opacity, 0.0f, 1.0f),
@@ -2670,42 +3161,33 @@ bool PeleSvgResolver::Text(uint32_t index, const Style& s, const Mat& ctm, float
     return true;
 }
 
-// <svg class="pele-math" x y width height color opacity><g data-mendo-math="番号"/></svg>。pele は箱を行の中央に置く。
-bool PeleSvgResolver::MathLabel(const XmlNode& el, const Style& s, const Mat& ctm, float opacity)
+// 数式の箱 <g class="mendo-math" data-id="番号"/>。箱の左上が原点で、色は文字と同じく受け継いだ fill。
+bool SvgResolver::MathLabel(const XmlNode& el, const Style& s, const Mat& ctm, float opacity)
 {
-    const auto number = [&]() -> std::optional<size_t> {
-        if (el.children.size() != 1) {
-            return std::nullopt;
-        }
-        const auto attr = nodes_[el.children[0]].Attr("data-mendo-math");
-        size_t n = 0;
-        if (!attr || std::from_chars(attr->data(), attr->data() + attr->size(), n).ec != std::errc{} || n >= maths_.size()) {
-            return std::nullopt;
-        }
-        return n;
-    }();
-    if (!number || !maths_[*number].drawing) {
+    const auto attr = el.Attr("data-id");
+    size_t number = 0;
+    if (!attr || std::from_chars(attr->data(), attr->data() + attr->size(), number).ec != std::errc{} || number >= maths_.size() ||
+        !maths_[number].drawing) {
         return false;
     }
-    const PeleMathLabel& label = maths_[*number];
+    const DiagramMathLabel& label = maths_[number];
     const MathDrawing& math = *label.drawing;
-    const float x = AttrLength(el, "x", s.font_size).value_or(0.0f);
-    const float top = AttrLength(el, "y", s.font_size).value_or(0.0f);
+    const Rgba color = SolidColor(s.fill, s).value_or(s.color);
     const mermaid_util::DrawingPlacement at{
         .transform = ToArray(ctm),
-        .x = x,
-        .y = top + math.height,
+        .x = 0.0f,
+        .y = math.height,
         .font_size = label.font_size,
-        .rgb = ToRgb(s.color),
-        .alpha = std::clamp(s.color.a * opacity, 0.0f, 1.0f),
+        .rgb = ToRgb(color),
+        .alpha = std::clamp(color.a * s.fill_opacity * opacity, 0.0f, 1.0f),
     };
     // 文字と同じく、描けない置き方の数式は描かない。
     if (!IsDrawable(at)) {
         return true;
     }
     Bounds box;
-    box.Add(x, top);
-    box.Add(x + math.width, top + math.height + math.depth);
+    box.Add(0.0f, 0.0f);
+    box.Add(math.width, math.height + math.depth);
     text_bounds_.push_back(box.Transformed(ctm));
     layers_.back().maths.push_back({
         .at = at,
@@ -2715,23 +3197,25 @@ bool PeleSvgResolver::MathLabel(const XmlNode& el, const Style& s, const Mat& ct
     return true;
 }
 
-bool PeleSvgResolver::Walk(uint32_t index, const Style& parent, const Mat& ctm, float opacity)
+bool SvgResolver::Walk(uint32_t index, const Style& parent, const Mat& ctm, float opacity)
 {
     const XmlNode& el = nodes_[index];
     const std::string_view tag = el.name;
-    if (tag.empty() || tag == "defs" || tag == "title" || tag == "desc" || tag == "metadata" || tag == "linearGradient" ||
-        tag == "radialGradient" || tag == "symbol") {
+    // 描かないもの。image: 外の画像は読みに行かず (文書を開いただけで外と通信しない)、場所を空けたまま描く。
+    // style: cssVariables が false なら、段ごとに動く辺のアニメーションを止める規則しか書かれない。animate も動きなので描かない。
+    if (tag.empty() || tag == "defs" || tag == "title" || tag == "desc" || tag == "linearGradient" || tag == "image" || tag == "style" ||
+        tag == "animate" || tag == "animateMotion") {
         return true;
     }
     const bool shape = tag == "path" || tag == "rect" || tag == "circle" || tag == "ellipse" || tag == "line" || tag == "polyline" || tag == "polygon";
     const bool container = tag == "g" || tag == "svg" || tag == "a";
     if (!shape && !container && tag != "text") {
-        // foreignObject・image・use・style など。一部だけ描いた図は誤解を招くので、図ごと描かない。
+        // 許可された要素のほかは来ないはずだが、一部だけ描いた図は誤解を招くので、図ごと描かない。
         return false;
     }
-    const Style s = Compute(parent, el, ScopedVarsFor(el));
+    const Style s = Compute(parent, el);
     const float own_opacity = opacity * s.own.opacity;
-    if (s.own.display_none || own_opacity <= 0.0f) {
+    if (own_opacity <= 0.0f) {
         return true;
     }
     Mat m = ctm;
@@ -2741,7 +3225,7 @@ bool PeleSvgResolver::Walk(uint32_t index, const Style& parent, const Mat& ctm, 
             m = Compose(m, t);
         }
     }
-    if (tag == "svg" && el.Attr("class") == "pele-math"sv) {
+    if (tag == "g" && el.Attr("class") == "mendo-math"sv) {
         return MathLabel(el, s, m, own_opacity);
     }
     if (tag == "svg") {
@@ -2760,30 +3244,26 @@ bool PeleSvgResolver::Walk(uint32_t index, const Style& parent, const Mat& ctm, 
     if (tag == "text") {
         return Text(index, s, m, own_opacity);
     }
-    return !s.visible || Shape(el, s, m, own_opacity);
+    return Shape(el, s, m, own_opacity);
 }
 
-std::optional<mermaid_util::DiagramDrawing> PeleSvgResolver::Run(bool dark)
+std::optional<mermaid_util::DiagramDrawing> SvgResolver::Run()
 {
     const XmlNode& root = nodes_[0];
     if (root.name != "svg") {
         return std::nullopt;
     }
-    if (!dark) {
-        const auto root_classes = root.Attr("class").value_or(""sv);
-        for (const auto& scope : kLightScopedVars) {
-            if (scope.diagram.empty() || HasClass(root_classes, scope.diagram)) {
-                scoped_.push_back(&scope);
-            }
-        }
-    }
-    root_style_ = Compute(Style{}, root, dark ? kDarkVars : kLightVars);
+    root_style_ = Compute(Style{}, root);
     const Style& rs = root_style_;
+    // mermaid の根は width="100%" (幅の上限まで縮める) と viewBox で、縮めない大きさ (style の max-width) は viewBox の大きさ。
+    // それを描画命令の大きさにする。
+    std::array<double, 4> vb{};
+    const auto view_box = root.Attr("viewBox");
+    const bool has_view_box = view_box && ParseNumbers(*view_box, vb) == vb.size();
     const auto attr_w = AttrLength(root, "width", rs.font_size);
     const auto attr_h = AttrLength(root, "height", rs.font_size);
-    // SVG の style の max-width:100% (幅の上限まで縮める) は読まず、縮めない大きさで作る
-    const float w = std::floor(attr_w.value_or(0.0f) * 64.0f) / 64.0f;
-    const float h = std::floor(attr_h.value_or(0.0f) * 64.0f) / 64.0f;
+    const float w = std::floor(attr_w.value_or(has_view_box ? static_cast<float>(vb[2]) : 0.0f) * 64.0f) / 64.0f;
+    const float h = std::floor(attr_h.value_or(has_view_box ? static_cast<float>(vb[3]) : 0.0f) * 64.0f) / 64.0f;
     // 1/64 px に切り捨てて 0 になる大きさと、64 倍で float に収まらない大きさの図は描かない (切り上げても変わらない)。
     if (!IsDrawableSize(w, h)) {
         return std::nullopt;
@@ -2792,13 +3272,13 @@ std::optional<mermaid_util::DiagramDrawing> PeleSvgResolver::Run(bool dark)
     if (!ViewportTransform(root, 0.0, 0.0, w, h, root_ctm)) {
         return std::nullopt;
     }
-    if (!rs.own.display_none && !std::ranges::all_of(root.children, [&](uint32_t child) { return Walk(child, rs, root_ctm, rs.own.opacity); })) {
+    if (!std::ranges::all_of(root.children, [&](uint32_t child) { return Walk(child, rs, root_ctm, rs.own.opacity); })) {
         return std::nullopt;
     }
     return mermaid_util::DiagramDrawing{
         .width = std::ceil(w),
         .height = std::ceil(h),
-        .background = dark ? kDiagramDarkBackground : kDiagramLightBackground,
+        .background = dark_ ? kDiagramDarkBackground : kDiagramLightBackground,
         .defs = std::move(defs_),
         .layers = std::move(layers_),
         .chars = std::move(chars_),
@@ -3501,7 +3981,8 @@ KStyle KatexLayout::Compute(uint32_t i, const KInherit& parent)
                                                                                            : KPosition::Static;
         }
         else if (name == "color" || name == "background-color" || name == "border-color") {
-            if (Rgba rgba; ParseColor(value, Rgba{}, rgba)) {
+            // 数式の配置はテーマによらないので、light-dark() は明るいときの色を選ぶ。
+            if (Rgba rgba; ParseColor(value, Rgba{}, false, rgba)) {
                 const uint32_t packed = ToRgb(rgba) << 8 | ColorByte(rgba.a);
                 (name == "color" ? inh.color : name == "background-color" ? own.background
                                                                           : own.border_color) = packed;
@@ -4539,6 +5020,32 @@ std::pair<float, float> DiagramTextMeasurer::Extent(const DiagramFont& font)
     return *entry.extent;
 }
 
+float DiagramTextMeasurer::XHeight(const DiagramFont& font)
+{
+    FontEntry& entry = Entry(font);
+    if (!entry.x_height) {
+        // 書体が読めなければ、よくある書体の値 (Segoe UI は 0.5em) にする。
+        entry.x_height = font.size * 0.5f;
+        ComPtr<IDWriteFontCollection> fonts;
+        UINT32 index = 0;
+        BOOL exists = FALSE;
+        ComPtr<IDWriteFontFamily> family;
+        ComPtr<IDWriteFont> face;
+        wchar_t name[LF_FACESIZE]{};
+        if (entry.format && SUCCEEDED(entry.format->GetFontCollection(&fonts)) && fonts &&
+            SUCCEEDED(entry.format->GetFontFamilyName(name, static_cast<UINT32>(std::size(name)))) &&
+            SUCCEEDED(fonts->FindFamilyName(name, &index, &exists)) && exists && SUCCEEDED(fonts->GetFontFamily(index, &family)) &&
+            SUCCEEDED(family->GetFirstMatchingFont(entry.format->GetFontWeight(), entry.format->GetFontStretch(), entry.format->GetFontStyle(), &face))) {
+            DWRITE_FONT_METRICS metrics{};
+            face->GetMetrics(&metrics);
+            if (metrics.designUnitsPerEm > 0) {
+                entry.x_height = font.size * metrics.xHeight / metrics.designUnitsPerEm;
+            }
+        }
+    }
+    return *entry.x_height;
+}
+
 std::string DrawingToSvg(const mermaid_util::DiagramDrawing& drawing)
 {
     std::string out;
@@ -4587,15 +5094,15 @@ std::string DrawingToSvg(const mermaid_util::DiagramDrawing& drawing)
     return out;
 }
 
-std::optional<mermaid_util::DiagramDrawing> DrawingFromPeleSvg(
+std::optional<mermaid_util::DiagramDrawing> DrawingFromMermaidSvg(
     std::string_view svg, bool dark, DiagramTextMeasurer& measurer,
-    std::span<const PeleMathLabel> maths)
+    std::span<const DiagramMathLabel> maths)
 {
     XmlDoc doc;
     if (!ParseXml(svg, doc)) {
         return std::nullopt;
     }
-    auto drawing = PeleSvgResolver(doc, measurer, maths).Run(dark);
+    auto drawing = SvgResolver(doc, measurer, maths, dark).Run();
     if (drawing) {
         // 画面外の図もこのまま覚えるので、書き足しで伸ばした余りを持たない。
         mermaid_util::ShrinkToFit(*drawing);

@@ -4,7 +4,7 @@
 #include "fake_zoom_window.h"
 #include "mermaid.h"
 #include "mermaid_util.h"
-#include "pele_test_assets.h"
+#include "mermaid_test_assets.h"
 #include "task_scheduler.h"
 #include "test_helpers.h"
 #include "ui_constants.h"
@@ -26,8 +26,7 @@ namespace {
 
 using Microsoft::WRL::ComPtr;
 
-constexpr float kMaxWidth = 800.0f;
-// どちらも幅の上限より狭く描ける。ラベルで見分ける (SVG の文字)。
+// ラベルで見分ける (SVG の文字)。
 constexpr std::string_view kAlpha = "flowchart LR\n  P[Alpha] --> Q[Omega] --> R[Sigma]\n";
 constexpr std::string_view kBeta = "flowchart TD\n  X[Beta] --> Y[Gamma]\n";
 constexpr std::string_view kBroken = "flowchart LR\n  A[ --> ";
@@ -41,30 +40,26 @@ struct DiagramDoc {
     {
         return doc.GetNodes()[doc.GetDiagramNodeIndices().at(0)];
     }
-    uint64_t RequestHash(float max_width = kMaxWidth) const
+    uint64_t RequestHash() const
     {
-        return mermaid_util::DiagramRequestHash(mermaid_util::DiagramCodeHash(node().GetText()), max_width, false);
-    }
-    uint64_t WidthFreeHash() const
-    {
-        return mermaid_util::DiagramWidthFreeHash(mermaid_util::DiagramCodeHash(node().GetText()), false);
+        return mermaid_util::DiagramRequestHash(node().GetText(), false);
     }
 };
 
 constexpr std::string_view kGamma = "flowchart TD\n  M[Gamma] --> N[Delta]\n";
 constexpr std::string_view kWide = "flowchart LR\n  A[aaaaaaaaaaaaaaaa] --> B[bbbbbbbbbbbbbbbb] --> C[cccccccccccccccc] --> D[dddddddddddddddd]\n";
 
-// MermaidRenderer を、ビルドで作った pele と KaTeX のバイトコードで動かす (テストの exe は埋め込みリソースを持たない)。
+// MermaidRenderer を、ビルドで作った mermaid と KaTeX のバイトコードで動かす (テストの exe は埋め込みリソースを持たない)。
 // 描画先は WIC のビットマップ。bg のワーカーは 2 本で、同時に描くのは 1 つ (PumpRenders)。
 class MermaidRendererTest : public ComApartmentTest {
 protected:
     static void SetUpTestSuite()
     {
         ComApartmentTest::SetUpTestSuite();
-        assets_ = PeleTestAssets::Load();
+        assets_ = MermaidTestAssets::Load();
     }
 
-    static std::unique_ptr<PeleEngine> NewEngine(IDWriteFactory* dw)
+    static std::unique_ptr<MermaidEngine> NewEngine(IDWriteFactory* dw)
     {
         auto engine = assets_.NewEngine(dw);
         engine_ = engine.get();
@@ -99,18 +94,17 @@ protected:
         zoom_.SetRenderTarget(rt_.Get(), nullptr, nullptr);
     }
 
-    // 通知のたびに、拡大表示の図を今の本文の幅とテーマで頼む (ResourceManager::RequestMermaidRenders と同じ)。
+    // 通知のたびに、拡大表示の図を今の本文のテーマで頼む (ResourceManager::RequestMermaidRenders と同じ)。
     void OnUpdate()
     {
         ++updates_;
         if (request_viewer_) {
-            zoom_.RequestDiagram(renderer_, viewer_width_, viewer_.dark);
+            zoom_.RequestDiagram(renderer_, viewer_.dark);
         }
     }
 
-    void OpenViewer(std::string_view code, int node = 0, float max_width = kMaxWidth)
+    void OpenViewer(std::string_view code, int node = 0)
     {
-        viewer_width_ = max_width;
         zoom_.OpenDiagram(code, node, /*dark_mode=*/false);
     }
 
@@ -137,31 +131,30 @@ protected:
         return PollUntil(ready, std::chrono::seconds(30));
     }
 
-    bool Request(const DiagramDoc& d, DiagramEntry& entry, float max_width = kMaxWidth)
+    bool Request(const DiagramDoc& d, DiagramEntry& entry)
     {
-        return renderer_.RequestRender(d.node(), entry, max_width, /*dark_mode=*/false);
+        return renderer_.RequestRender(d.node(), entry, /*dark_mode=*/false);
     }
 
     // 結果が出るまで要求し直す (結果を待つ図を on_update で要求し直す ResourceManager と同じ)。
-    bool RenderUntilSettled(const DiagramDoc& d, DiagramEntry& entry, float max_width = kMaxWidth)
+    bool RenderUntilSettled(const DiagramDoc& d, DiagramEntry& entry)
     {
-        return Await([&] { return Request(d, entry, max_width); });
+        return Await([&] { return Request(d, entry); });
     }
 
     // drawing を key の結果として置く (表示していない項目)。別の図の描画命令を置けば、キャッシュから出たのか描き直したのかを
     // 見分けられる。
-    void StoreAs(uint64_t key, mermaid_util::DiagramDrawing drawing, bool any_width = false)
+    void StoreAs(uint64_t key, mermaid_util::DiagramDrawing drawing)
     {
         renderer_.ResultCache().Put(key, { .width = drawing.width,
                                            .height = drawing.height,
-                                           .drawing = std::make_shared<const mermaid_util::DiagramDrawing>(std::move(drawing)),
-                                           .any_width = any_width });
+                                           .drawing = std::make_shared<const mermaid_util::DiagramDrawing>(std::move(drawing)) });
     }
 
-    // 記録できない (SVG として読めない) 描画命令を、key の結果として置く。any_width なら幅の上限より広い。
-    void StoreUnrecordableAs(uint64_t key, bool any_width)
+    // 記録できない (SVG として読めない) 描画命令を、key の結果として置く。
+    void StoreUnrecordableAs(uint64_t key)
     {
-        StoreAs(key, { .width = any_width ? kMaxWidth * 2 : 10.0f, .height = 10.0f, .layers = { { .shapes = "<rect" } } }, any_width);
+        StoreAs(key, { .width = 10.0f, .height = 10.0f, .layers = { { .shapes = "<rect" } } });
     }
 
     // key の項目。無ければ null。
@@ -194,9 +187,9 @@ protected:
         return DrawingToSvg(*entry.drawing);
     }
 
-    static inline PeleTestAssets assets_;
+    static inline MermaidTestAssets assets_;
     // renderer_ が最初に描くときに作ったエンジン。描き始めたかを待機のランタイムの数で見る。
-    static inline PeleEngine* engine_ = nullptr;
+    static inline MermaidEngine* engine_ = nullptr;
     static inline ZoomWindowLog viewer_;
     int viewer_failed_ = 0;
 
@@ -211,10 +204,9 @@ protected:
     int updates_ = 0;
     // 偽なら通知を受けても拡大表示の図を頼まない (別の文書を読み込み中の ResourceManager)。
     bool request_viewer_ = true;
-    float viewer_width_ = kMaxWidth;
 };
 
-// 描き終えるまでは要求し直しても描き直さない。描いた図はキャッシュから答え、幅の上限より狭いので幅を混ぜないキーで置く。
+// 描き終えるまでは要求し直しても描き直さない。描いた図はキャッシュから答える。
 TEST_F(MermaidRendererTest, RendersDiagramThenAnswersFromCache)
 {
     const DiagramDoc d(kAlpha);
@@ -228,12 +220,12 @@ TEST_F(MermaidRendererTest, RendersDiagramThenAnswersFromCache)
     ASSERT_NE(entry.drawing, nullptr);
     EXPECT_TRUE(entry.error.empty());
     EXPECT_TRUE(SvgOf(entry).contains("Alpha"));
-    const auto* item = CachedItem(d.WidthFreeHash());
+    const auto* item = CachedItem(d.RequestHash());
     ASSERT_NE(item, nullptr);
     EXPECT_EQ(item->drawing, entry.drawing) << "表示中も同じ 1 つを持つ";
     EXPECT_NE(item->commands, nullptr);
     // 描く前に高さを決めるのに、描いた図の寸法を引ける。
-    const auto size = renderer_.KnownSize(d.node(), kMaxWidth, /*dark_mode=*/false);
+    const auto size = renderer_.KnownSize(d.node(), /*dark_mode=*/false);
     ASSERT_TRUE(size.has_value());
     EXPECT_EQ(size->width, entry.width);
     EXPECT_EQ(size->height, entry.height);
@@ -255,7 +247,7 @@ TEST_F(MermaidRendererTest, ReleasedDrawingIsRecordedAgainFromCache)
     EXPECT_TRUE(entry.NeedsRender());
     EXPECT_EQ(entry.width, width) << "寸法は残す";
     EXPECT_EQ(entry.height, height);
-    const auto* item = CachedItem(alpha.WidthFreeHash());
+    const auto* item = CachedItem(alpha.RequestHash());
     ASSERT_NE(item, nullptr);
     EXPECT_EQ(item->commands, nullptr) << "覚えている結果からもコマンドリストを外す";
     EXPECT_NE(item->drawing, nullptr) << "描画命令は残す";
@@ -263,7 +255,7 @@ TEST_F(MermaidRendererTest, ReleasedDrawingIsRecordedAgainFromCache)
     const DiagramDoc beta(kBeta);
     DiagramEntry other;
     ASSERT_TRUE(RenderUntilSettled(beta, other));
-    StoreAs(alpha.WidthFreeHash(), *other.drawing);
+    StoreAs(alpha.RequestHash(), *other.drawing);
     EXPECT_FALSE(Request(alpha, entry)) << "UI では文字を組まない";
     ASSERT_TRUE(RenderUntilSettled(alpha, entry));
     EXPECT_TRUE(SvgOf(entry).contains("Beta")) << "覚えた描画命令から記録する";
@@ -279,10 +271,10 @@ TEST_F(MermaidRendererTest, ReplacedResultReleasesItsCommandList)
     const std::string light_svg = SvgOf(entry);
 
     entry.MarkStale();
-    ASSERT_TRUE(Await([&] { return renderer_.RequestRender(d.node(), entry, kMaxWidth, /*dark_mode=*/true); }));
+    ASSERT_TRUE(Await([&] { return renderer_.RequestRender(d.node(), entry, /*dark_mode=*/true); }));
     EXPECT_NE(SvgOf(entry), light_svg);
     renderer_.ReleaseIdleDrawings();
-    const auto* light = CachedItem(d.WidthFreeHash());
+    const auto* light = CachedItem(d.RequestHash());
     ASSERT_NE(light, nullptr);
     EXPECT_EQ(light->commands, nullptr) << "明るいテーマのコマンドリストは外す";
     EXPECT_NE(light->drawing, nullptr);
@@ -307,7 +299,7 @@ TEST_F(MermaidRendererTest, CommandListIsKeptWhileAnyDiagramHoldsDrawing)
     ASSERT_TRUE(Request(d, second));
 
     Release(first);
-    const auto* item = CachedItem(d.WidthFreeHash());
+    const auto* item = CachedItem(d.RequestHash());
     ASSERT_NE(item, nullptr);
     EXPECT_NE(item->commands, nullptr) << "もう片方が表示している";
     EXPECT_TRUE(Request(d, first)) << "記録し直さない";
@@ -318,7 +310,7 @@ TEST_F(MermaidRendererTest, CommandListIsKeptWhileAnyDiagramHoldsDrawing)
     second = {};
     renderer_.ReleaseIdleDrawings();
     EXPECT_EQ(renderer_.ResultCache().CommandLists(), 0u);
-    item = CachedItem(d.WidthFreeHash());
+    item = CachedItem(d.RequestHash());
     ASSERT_NE(item, nullptr);
     EXPECT_NE(item->drawing, nullptr);
     DiagramEntry reopened;
@@ -334,14 +326,14 @@ TEST_F(MermaidRendererTest, ViewerKeepsCommandListUntilClosed)
     OpenViewer(d.node().GetText());
     ASSERT_TRUE(AwaitViewerDrawings(1));
     renderer_.ReleaseIdleDrawings();
-    const auto* item = CachedItem(d.WidthFreeHash());
+    const auto* item = CachedItem(d.RequestHash());
     ASSERT_NE(item, nullptr);
     EXPECT_NE(item->commands, nullptr);
 
     zoom_.Close();
     viewer_.drawings.clear();
     renderer_.ReleaseIdleDrawings();
-    item = CachedItem(d.WidthFreeHash());
+    item = CachedItem(d.RequestHash());
     ASSERT_NE(item, nullptr);
     EXPECT_EQ(item->commands, nullptr);
 }
@@ -356,7 +348,7 @@ TEST_F(MermaidRendererTest, ReleasedDiagramKeepsLabelMaths)
     ASSERT_NE(math, nullptr);
 
     Release(entry);
-    ASSERT_EQ(CachedItem(d.WidthFreeHash())->commands, nullptr) << "記録し直す";
+    ASSERT_EQ(CachedItem(d.RequestHash())->commands, nullptr) << "記録し直す";
     ASSERT_TRUE(RenderUntilSettled(d, entry));
     EXPECT_EQ(FirstLabelMath(*entry.drawing), math);
 }
@@ -370,66 +362,17 @@ TEST_F(MermaidRendererTest, UnclaimedResultReleasesItsCommandList)
     EXPECT_FALSE(Request(d, entry));
     ASSERT_TRUE(Await([&] { return updates_ > 0; }));
     renderer_.ProcessJobResults(kNoDeadline);
-    const auto* item = CachedItem(d.WidthFreeHash());
+    const auto* item = CachedItem(d.RequestHash());
     ASSERT_NE(item, nullptr);
     EXPECT_NE(item->commands, nullptr) << "要求の回が終わるまでは受け取れる";
 
     renderer_.ReleaseIdleDrawings();
-    item = CachedItem(d.WidthFreeHash());
+    item = CachedItem(d.RequestHash());
     ASSERT_NE(item, nullptr);
     EXPECT_EQ(item->commands, nullptr);
     EXPECT_NE(item->drawing, nullptr);
     ASSERT_TRUE(RenderUntilSettled(d, entry));
     EXPECT_TRUE(SvgOf(entry).contains("Alpha"));
-}
-
-// 幅の上限より広い図は、別の幅で描き直した描画命令が同じなら、どの幅でも使える結果として幅なしのキーに置く。
-// 3 つ目の幅では描き直さずにキャッシュから出す。
-TEST_F(MermaidRendererTest, WideDiagramWithSameDrawingAtTwoWidthsIsReusedAtAnyWidth)
-{
-    const DiagramDoc d(kWide);
-    DiagramEntry first;
-    ASSERT_TRUE(RenderUntilSettled(d, first, 200.0f));
-    ASSERT_GT(first.width, 200.0f) << "幅の上限より広い図";
-    EXPECT_FALSE(first.any_width) << "1 つの幅で描いただけでは分からない";
-
-    DiagramEntry second;
-    ASSERT_TRUE(RenderUntilSettled(d, second, 300.0f));
-    EXPECT_TRUE(second.any_width);
-
-    DiagramEntry third;
-    EXPECT_TRUE(Request(d, third, 420.0f)) << "描き直さない";
-    EXPECT_TRUE(third.any_width);
-    EXPECT_EQ(third.drawing, second.drawing);
-    EXPECT_EQ(CachedItem(d.RequestHash(200.0f)), nullptr) << "前の幅の結果は幅なしの結果と同じなので捨てる";
-}
-
-// 前の幅の描画命令はハッシュで覚えるので、前の幅の結果がキャッシュから捨てられていても比べられる。
-TEST_F(MermaidRendererTest, WideDiagramIsComparedAfterPreviousWidthIsEvicted)
-{
-    const DiagramDoc d(kWide);
-    DiagramEntry first;
-    ASSERT_TRUE(RenderUntilSettled(d, first, 200.0f));
-    renderer_.ResultCache().Erase(d.RequestHash(200.0f));
-
-    DiagramEntry second;
-    ASSERT_TRUE(RenderUntilSettled(d, second, 300.0f));
-    EXPECT_TRUE(second.any_width);
-}
-
-// 同じ幅で描き直した (キャッシュから捨てられた) だけでは、幅で出力が変わらないとは分からない。
-TEST_F(MermaidRendererTest, WideDiagramRedrawnAtSameWidthIsNotAnyWidth)
-{
-    const DiagramDoc d(kWide);
-    DiagramEntry first;
-    ASSERT_TRUE(RenderUntilSettled(d, first, 200.0f));
-    renderer_.ResultCache().Erase(d.RequestHash(200.0f));
-
-    DiagramEntry second;
-    EXPECT_FALSE(Request(d, second, 200.0f)) << "描き直す";
-    ASSERT_TRUE(RenderUntilSettled(d, second, 200.0f));
-    EXPECT_FALSE(second.any_width);
-    EXPECT_NE(CachedItem(d.RequestHash(200.0f)), nullptr);
 }
 
 // 描いた図のエラーは描き直しても同じなので確定させ、エラーとして覚える。
@@ -462,34 +405,30 @@ TEST_F(MermaidRendererTest, RecordsFromCachedDrawing)
     EXPECT_EQ(entry.width, drawn.width);
 }
 
-// 覚えた描画命令を記録できなければ、その項目を捨てて描き直す。どの幅でも使える印も、描き直した結果に持ち越さない。
+// 覚えた描画命令を記録できなければ、その項目を捨てて描き直す。
 TEST_F(MermaidRendererTest, RerendersWhenCachedDrawingCannotBeRecorded)
 {
     const DiagramDoc beta(kBeta);
-    StoreUnrecordableAs(beta.WidthFreeHash(), /*any_width=*/true);
+    StoreUnrecordableAs(beta.RequestHash());
 
     DiagramEntry entry;
     ASSERT_TRUE(RenderUntilSettled(beta, entry));
     EXPECT_TRUE(entry.HasImage());
     EXPECT_TRUE(SvgOf(entry).contains("Beta"));
-    EXPECT_FALSE(entry.any_width);
 }
 
-// 覚えた描画命令を記録できず、描き直してもエラーなら、エラーで確定する。幅なしのキーに項目が残ると、エラー (幅つきのキー) より
-// 先に当たり、組み直しと描き直しの要求が止まらない。
+// 覚えた描画命令を記録できず、描き直してもエラーなら、エラーで確定する (組み直しと描き直しの要求を止める)。
 TEST_F(MermaidRendererTest, UnrecordableCachedDrawingSettlesWhenRerenderFails)
 {
-    for (const bool any_width : { false, true }) {
-        SCOPED_TRACE(any_width);
-        const DiagramDoc broken(kBroken);
-        renderer_.ResultCache().Erase(broken.RequestHash());
-        StoreUnrecordableAs(broken.WidthFreeHash(), any_width);
+    const DiagramDoc broken(kBroken);
+    StoreUnrecordableAs(broken.RequestHash());
 
-        DiagramEntry entry;
-        ASSERT_TRUE(RenderUntilSettled(broken, entry)) << "要求が止まらない";
-        EXPECT_EQ(entry.error.kind, DiagramError::Kind::Render);
-        EXPECT_EQ(CachedItem(broken.WidthFreeHash()), nullptr);
-    }
+    DiagramEntry entry;
+    ASSERT_TRUE(RenderUntilSettled(broken, entry)) << "要求が止まらない";
+    EXPECT_EQ(entry.error.kind, DiagramError::Kind::Render);
+    const auto* item = CachedItem(broken.RequestHash());
+    ASSERT_NE(item, nullptr);
+    EXPECT_EQ(item->drawing, nullptr);
 }
 
 // 取り消すと、投入済みの表示用の図は描かずに返り、待ちの表示用の図は捨てる。どちらも要求中の印を外して頼み直させる。
@@ -544,7 +483,7 @@ TEST_F(MermaidRendererTest, DropQueuedCancelsPostedLayout)
     DiagramEntry entry;
     ASSERT_TRUE(RenderUntilSettled(d, entry));
     Release(entry);
-    const auto* item = CachedItem(d.WidthFreeHash());
+    const auto* item = CachedItem(d.RequestHash());
     ASSERT_NE(item, nullptr);
     ASSERT_EQ(item->commands, nullptr) << "戻ったら文字を組む";
     const auto drawing = item->drawing;
@@ -556,7 +495,7 @@ TEST_F(MermaidRendererTest, DropQueuedCancelsPostedLayout)
         renderer_.DropQueued();
     }
     ASSERT_TRUE(Await([&] { return updates_ > updates; }));
-    item = CachedItem(d.WidthFreeHash());
+    item = CachedItem(d.RequestHash());
     ASSERT_NE(item, nullptr) << "覚えた描画命令は残す";
     EXPECT_EQ(item->commands, nullptr) << "取り消した図は記録しない";
     ASSERT_TRUE(RenderUntilSettled(d, entry));
@@ -681,7 +620,7 @@ TEST_F(MermaidRendererTest, WideDiagramFitsDisplayAndBitmapButNotSvg)
     constexpr float kNarrow = 200.0f;
     const DiagramDoc d(kWide);
     DiagramEntry entry;
-    ASSERT_TRUE(RenderUntilSettled(d, entry, kNarrow));
+    ASSERT_TRUE(RenderUntilSettled(d, entry));
     ASSERT_TRUE(entry.CanExport());
 
     const std::string svg = SvgOf(entry);
@@ -729,20 +668,6 @@ TEST_F(MermaidRendererTest, ViewerUsesDrawingOfBody)
     EXPECT_EQ(viewer_.drawings[0], entry.drawing);
 }
 
-// 幅の上限に収まらない図も、本文が描いた結果を使う。本文を描いた後で幅が少し変わっていても (同じ 32px の刻みの中)、
-// 描き直さずに本文と同じ折り返しの図を出す。
-TEST_F(MermaidRendererTest, ViewerUsesBodyDrawingOfWideDiagramInSameWidthBucket)
-{
-    constexpr float kNarrow = 200.0f;
-    const DiagramDoc wide(kWide);
-    DiagramEntry entry;
-    ASSERT_TRUE(RenderUntilSettled(wide, entry, kNarrow));
-    ASSERT_GT(entry.width, kNarrow);
-    OpenViewer(wide.node().GetText(), 0, kNarrow + 5.0f);
-    ASSERT_EQ(viewer_.drawings.size(), 1u);
-    EXPECT_EQ(viewer_.drawings[0], entry.drawing);
-}
-
 // 拡大表示が頼んだ図は本文と同じ要求になり、同じ図を 2 回描かない (保存のたびに本文用と拡大表示用を描いていた)。
 TEST_F(MermaidRendererTest, ViewerAndBodyShareOneRender)
 {
@@ -757,15 +682,6 @@ TEST_F(MermaidRendererTest, ViewerAndBodyShareOneRender)
     ASSERT_TRUE(AwaitViewerDrawings(1));
     ASSERT_TRUE(Request(alpha, entry));
     EXPECT_EQ(viewer_.drawings[0], entry.drawing);
-}
-
-// 幅の上限に収まらない図も、拡大表示には縮めない大きさで渡す。
-TEST_F(MermaidRendererTest, ViewerGetsWideDiagramAtNaturalSize)
-{
-    constexpr float kNarrow = 200.0f;
-    OpenViewer(kWide, 0, kNarrow);
-    ASSERT_TRUE(AwaitViewerDrawings(1));
-    EXPECT_GT(viewer_.drawings[0]->width, kNarrow);
 }
 
 // 同じ図をもう一度開くと前面に出すだけ。別の図なら読み込み中に戻して描き直す。
@@ -870,7 +786,7 @@ TEST_F(MermaidRendererTest, ViewerDrawingIsRequestedOnlyThroughRequestDiagram)
     EXPECT_TRUE(DrawingToSvg(*viewer_.drawings.back()).contains("Beta"));
 }
 
-// 描画待ちを捨てても (大きな移動・幅やテーマの変更)、戻ってきた要求の通知で拡大表示の図を頼み直す。待ちにあっても、投入済みでも。
+// 描画待ちを捨てても (大きな移動・テーマの変更)、戻ってきた要求の通知で拡大表示の図を頼み直す。待ちにあっても、投入済みでも。
 TEST_F(MermaidRendererTest, ViewerDrawingSurvivesDropQueued)
 {
     const DiagramDoc alpha(kAlpha);
@@ -975,11 +891,11 @@ TEST(ZoomViewerZoom, StepsThroughStopsIncludingFit)
 // ===== DiagramCache =====
 
 // 描画命令が size バイトの項目 (表示していない図)。
-DiagramResult Stored(size_t size, float width = 100.0f, bool any_width = false)
+DiagramResult Stored(size_t size, float width = 100.0f)
 {
     auto drawing = std::make_shared<mermaid_util::DiagramDrawing>();
     drawing->defs.assign(size > sizeof(*drawing) ? size - sizeof(*drawing) : 0, 'x');
-    return { .width = width, .height = 50.0f, .drawing = std::move(drawing), .any_width = any_width };
+    return { .width = width, .height = 50.0f, .drawing = std::move(drawing) };
 }
 
 // コマンドリストもある項目。写しを持つ間は表示している図 (DiagramEntry と同じく描画命令の持ち主になる)。
@@ -1017,11 +933,10 @@ TEST(DiagramCache, PutAddsAndReplaces)
     cache.Put(1, Stored(512, 300.0f));
     EXPECT_EQ(cache.EntryCount(), 2u);
     EXPECT_EQ(cache.TotalBytes(), one * 2 + 512);
-    const auto hit = cache.Find(1, 1, 0.0f);
-    ASSERT_NE(hit.result, nullptr);
-    EXPECT_EQ(hit.key, 1u);
-    EXPECT_EQ(hit.result->width, 300.0f);
-    EXPECT_EQ(mermaid_util::DrawingBytes(*hit.result->drawing), 512u);
+    const auto* hit = cache.Find(1);
+    ASSERT_NE(hit, nullptr);
+    EXPECT_EQ(hit->width, 300.0f);
+    EXPECT_EQ(mermaid_util::DrawingBytes(*hit->drawing), 512u);
 }
 
 // 上限を超えたら、引いた (Find した) ものを残して最も古いものから捨てる。
@@ -1030,7 +945,7 @@ TEST(DiagramCache, EvictsLeastRecentlyUsedOverLimit)
     DiagramCache cache(kTwoItems);
     cache.Put(1, Stored(1000));
     cache.Put(2, Stored(1000));
-    ASSERT_NE(cache.Find(1, 1, 0.0f).result, nullptr);
+    ASSERT_NE(cache.Find(1), nullptr);
 
     cache.Put(3, Stored(1000));
     cache.ReleaseIdleDrawings();
@@ -1047,7 +962,7 @@ TEST(DiagramCache, EvictsManyInLeastRecentlyUsedOrder)
     for (uint64_t key = 1; key <= 10; ++key) {
         cache.Put(key, Stored(400));
     }
-    ASSERT_NE(cache.Find(3, 3, 0.0f).result, nullptr);
+    ASSERT_NE(cache.Find(3), nullptr);
 
     cache.ReleaseIdleDrawings();
     EXPECT_EQ(cache.EntryCount(), 5u);
@@ -1126,7 +1041,7 @@ TEST(DiagramCache, KeepsItemsWorkerIsLayingOut)
 {
     DiagramCache cache(kTwoItems);
     cache.Put(1, Stored(1000));
-    const auto taken = cache.Find(1, 1, 0.0f).result->drawing;
+    const auto taken = cache.Find(1)->drawing;
     cache.Put(2, Stored(1000));
     cache.Put(3, Stored(1000));
     cache.ReleaseIdleDrawings();
@@ -1199,40 +1114,6 @@ TEST(DiagramCache, ResetDeviceDropsErrorsAndKeepsDrawings)
     EXPECT_FALSE(Has(cache, 1));
     ASSERT_TRUE(Has(cache, 2));
     EXPECT_EQ(cache.Peek(2)->drawing, shown.drawing);
-}
-
-// 幅なしの結果は max_width より狭いときだけ使い、使えなければ幅つきを引く。
-TEST(DiagramCache, FindPrefersWidthFreeOnlyWhenNarrower)
-{
-    constexpr uint64_t kFree = 10;
-    constexpr uint64_t kSized = 20;
-    DiagramCache cache;
-    cache.Put(kFree, Stored(64, 300.0f));
-
-    auto hit = cache.Find(kFree, kSized, 600.0f);
-    ASSERT_NE(hit.result, nullptr);
-    EXPECT_EQ(hit.key, kFree);
-
-    // 幅なしの図が上限いっぱいなら使わない。幅つきが無ければ外れ。
-    EXPECT_EQ(cache.Find(kFree, kSized, 300.0f).result, nullptr);
-
-    cache.Put(kSized, Stored(64, 280.0f));
-    hit = cache.Find(kFree, kSized, 300.0f);
-    ASSERT_NE(hit.result, nullptr);
-    EXPECT_EQ(hit.key, kSized);
-    EXPECT_EQ(hit.result->width, 280.0f);
-}
-
-// どの幅でも使える印のある図は、幅の上限より広くても幅なしのキーで当たる。印の無い広い図は幅つきのキーでしか引けない。
-TEST(DiagramCache, AnyWidthItemHitsAtEveryWidth)
-{
-    DiagramCache cache;
-    cache.Put(100, Stored(64, 640.0f, /*any_width=*/true));
-    cache.Put(200, Stored(64, 640.0f));
-    const auto hit = cache.Find(100, 1, 300.0f);
-    ASSERT_NE(hit.result, nullptr);
-    EXPECT_EQ(hit.key, 100u);
-    EXPECT_EQ(cache.Find(200, 2, 300.0f).result, nullptr);
 }
 
 } // namespace

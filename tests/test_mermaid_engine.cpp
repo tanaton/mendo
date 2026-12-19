@@ -2,8 +2,8 @@
 #include "diagram_raster.h"
 #include "draw_command.h"
 #include "mermaid_util.h"
-#include "pele_engine.h"
-#include "pele_test_assets.h"
+#include "mermaid_engine.h"
+#include "mermaid_test_assets.h"
 #include "string_convert.h"
 #include "test_helpers.h"
 #include "wic_util.h"
@@ -31,16 +31,16 @@
 
 namespace {
 
-using Status = PeleOutcome::Status;
+using Status = MermaidOutcome::Status;
 
 // ランタイムの用意 (バイトコードの読み込みと評価、約 5ms と約 3ms) を 1 回で済ませるため、テストの間で 1 つのエンジンを使う。
 // COM は描いた数式を WIC で読む MathDrawTest のため。
-class PeleEngineTest : public ComApartmentTest {
+class MermaidEngineTest : public ComApartmentTest {
 protected:
     static void SetUpTestSuite()
     {
         ComApartmentTest::SetUpTestSuite();
-        assets_ = PeleTestAssets::Load();
+        assets_ = MermaidTestAssets::Load();
         ASSERT_TRUE(assets_.ok());
         ASSERT_HRESULT_SUCCEEDED(DWriteCreateFactory(DWRITE_FACTORY_TYPE_SHARED, __uuidof(IDWriteFactory), reinterpret_cast<IUnknown**>(dw_.GetAddressOf())));
         engine_ = NewEngine();
@@ -51,13 +51,13 @@ protected:
         dw_.Reset();
         ComApartmentTest::TearDownTestSuite();
     }
-    static std::unique_ptr<PeleEngine> NewEngine()
+    static std::unique_ptr<MermaidEngine> NewEngine()
     {
         return assets_.NewEngine(dw_.Get());
     }
     static std::shared_ptr<const MathDrawing> Math(std::string_view tex)
     {
-        const PeleEngine::MathSource source{ tex, 16.0f };
+        const MermaidEngine::MathSource source{ tex, 16.0f };
         return engine_->RenderMaths({ &source, 1 })[0];
     }
     template <class T>
@@ -88,16 +88,16 @@ protected:
         return out;
     }
 
-    static inline PeleTestAssets assets_;
+    static inline MermaidTestAssets assets_;
     static inline Microsoft::WRL::ComPtr<IDWriteFactory> dw_;
-    static inline std::unique_ptr<PeleEngine> engine_;
+    static inline std::unique_ptr<MermaidEngine> engine_;
 };
 
 } // namespace
 
-TEST_F(PeleEngineTest, RendersDiagramToDrawing)
+TEST_F(MermaidEngineTest, RendersDiagramToDrawing)
 {
-    const auto out = engine_->Render("flowchart LR\n  A[開始] --> B[終了]", false, 800.0f);
+    const auto out = engine_->Render("flowchart LR\n  A[開始] --> B[終了]", false);
     ASSERT_EQ(out.status, Status::Drawn) << string_convert::WideToUtf8(out.error);
     EXPECT_GT(out.drawing.width, 0.0f);
     EXPECT_GT(out.drawing.height, 0.0f);
@@ -111,17 +111,17 @@ TEST_F(PeleEngineTest, RendersDiagramToDrawing)
     EXPECT_NE(all.find(L"終了"), std::wstring::npos);
 }
 
-TEST_F(PeleEngineTest, ReturnsPeleErrorForInvalidCode)
+TEST_F(MermaidEngineTest, ReturnsMermaidErrorForInvalidCode)
 {
-    const auto out = engine_->Render("flowchart LR\n  A[ --> ", false, 800.0f);
+    const auto out = engine_->Render("flowchart LR\n  A[ --> ", false);
     EXPECT_EQ(out.status, Status::Error);
     EXPECT_FALSE(out.error.empty());
 }
 
-// ラベルの $$...$$ も KaTeX で描画命令にする。描けない TeX は pele がそのまま文字で書く。
-TEST_F(PeleEngineTest, RendersMathLabelsWithKatex)
+// ラベルの $$...$$ も KaTeX で描画命令にする。描けない TeX は mermaid がそのまま文字で書く。
+TEST_F(MermaidEngineTest, RendersMathLabelsWithKatex)
 {
-    const auto out = engine_->Render("flowchart LR\n  A[\"面積 $$\\frac{a}{b}$$\"] --> B[\"$$\\frac{a}$$\"]", false, 800.0f);
+    const auto out = engine_->Render("flowchart LR\n  A[\"面積 $$\\frac{a}{b}$$\"] --> B[\"$$\\frac{a}$$\"]", false);
     ASSERT_EQ(out.status, Status::Drawn) << string_convert::WideToUtf8(out.error);
     std::vector<const mermaid_util::DrawingMath*> maths;
     std::wstring texts;
@@ -142,9 +142,9 @@ TEST_F(PeleEngineTest, RendersMathLabelsWithKatex)
 }
 
 // 描画命令は画面外の図もそのまま覚えるので、文字は 1 本に詰め、書体は繰り返さない。ラベルの数式は TeX と描画命令を持つ。
-TEST_F(PeleEngineTest, DrawingPacksTextAndKeepsLabelMath)
+TEST_F(MermaidEngineTest, DrawingPacksTextAndKeepsLabelMath)
 {
-    auto out = engine_->Render("flowchart TD\n  A[\"$$x^2$$\"] --> B[\"x<sub>2</sub> & <b>y</b> 🦆\"] --> C((円))", true, 800.0f);
+    auto out = engine_->Render("flowchart TD\n  A[\"$$x^2$$\"] --> B[\"x<sub>2</sub> & <b>y</b> 🦆\"] --> C((円))", true);
     ASSERT_EQ(out.status, Status::Drawn);
     const auto& drawing = out.drawing;
     EXPECT_LT(drawing.chars.capacity() - drawing.chars.size(), 16u) << "書き足しで伸ばした余りを持たない (確保の丸めは残る)";
@@ -165,9 +165,9 @@ TEST_F(PeleEngineTest, DrawingPacksTextAndKeepsLabelMath)
 }
 
 // インライン数式は同じ順で返し、TeX の誤りは null。分数の線は矩形になる。
-TEST_F(PeleEngineTest, RendersInlineMaths)
+TEST_F(MermaidEngineTest, RendersInlineMaths)
 {
-    const PeleEngine::MathSource sources[]{ { "\\frac{a}{b}", 16.0f }, { "\\frac{a}", 16.0f }, { "\\frac{a}{b}", 32.0f } };
+    const MermaidEngine::MathSource sources[]{ { "\\frac{a}{b}", 16.0f }, { "\\frac{a}", 16.0f }, { "\\frac{a}{b}", 32.0f } };
     const auto maths = engine_->RenderMaths(sources);
     ASSERT_EQ(maths.size(), 3u);
     ASSERT_NE(maths[0], nullptr);
@@ -182,7 +182,7 @@ TEST_F(PeleEngineTest, RendersInlineMaths)
 }
 
 // align などの自動の式番号は数式ごとに (1) から振り、式の右に置く。
-TEST_F(PeleEngineTest, NumbersEquationsPerFormula)
+TEST_F(MermaidEngineTest, NumbersEquationsPerFormula)
 {
     const auto numbered = Math("\\begin{align} a &= b \\\\ c &= d \\end{align}");
     const auto again = Math("\\begin{align} a &= b \\\\ c &= d \\end{align}");
@@ -193,7 +193,7 @@ TEST_F(PeleEngineTest, NumbersEquationsPerFormula)
 }
 
 // \color で指定した色は字・分数の線・SVG に付き、内側の指定が勝つ。指定の無い部分は色を持たない (描くときの本文の色)。
-TEST_F(PeleEngineTest, AppliesTextColors)
+TEST_F(MermaidEngineTest, AppliesTextColors)
 {
     constexpr uint32_t kRed = 0xFF0000FF, kBlue = 0x0000FFFF, kGreen = 0x00FF00FF;
     const auto red = Math("\\color{red} x");
@@ -219,7 +219,7 @@ TEST_F(PeleEngineTest, AppliesTextColors)
 }
 
 // \colorbox と \fcolorbox の背景は指定の色で、中の文字より先に描く (ダークモードでも指定どおり。#412)。枠は枠の色。
-TEST_F(PeleEngineTest, DrawsColorBoxBackgrounds)
+TEST_F(MermaidEngineTest, DrawsColorBoxBackgrounds)
 {
     constexpr uint32_t kRed = 0xFF0000FF, kYellow = 0xFFFF00FF;
     const auto first_index = [](const MathDrawing& math, auto&& pred) {
@@ -254,7 +254,7 @@ TEST_F(PeleEngineTest, DrawsColorBoxBackgrounds)
 }
 
 // KaTeX の書体に無い文字 (\text{} の日本語) は、システムのフォールバックの書体で描く。
-TEST_F(PeleEngineTest, FallsBackForCharactersOutsideKatexFonts)
+TEST_F(MermaidEngineTest, FallsBackForCharactersOutsideKatexFonts)
 {
     const auto ja = Math("\\text{日本}");
     const auto en = Math("\\text{ab}");
@@ -269,7 +269,7 @@ TEST_F(PeleEngineTest, FallsBackForCharactersOutsideKatexFonts)
 }
 
 // 絵文字は色のフォントの字形として組み、フォントの色で描く印を付ける。KaTeX の書体とほかのフォールバック (日本語) には付けない。
-TEST_F(PeleEngineTest, MarksEmojiGlyphsAsColorFont)
+TEST_F(MermaidEngineTest, MarksEmojiGlyphsAsColorFont)
 {
     const auto math = Math("\\text{a😀日}");
     ASSERT_NE(math, nullptr);
@@ -281,20 +281,20 @@ TEST_F(PeleEngineTest, MarksEmojiGlyphsAsColorFont)
 }
 
 // 同時に呼ぶとランタイムを増やし、どちらも描ける。捨てた後もバイトコードから作り直して描ける。
-TEST_F(PeleEngineTest, RendersConcurrentlyAndAfterTrim)
+TEST_F(MermaidEngineTest, RendersConcurrentlyAndAfterTrim)
 {
-    PeleOutcome results[2];
-    std::thread other([&] { results[0] = engine_->Render("pie\n  \"a\" : 1\n  \"b\" : 2", true, 400.0f); });
-    results[1] = engine_->Render("sequenceDiagram\n  A->>B: hi", false, 800.0f);
+    MermaidOutcome results[2];
+    std::thread other([&] { results[0] = engine_->Render("pie\n  \"a\" : 1\n  \"b\" : 2", true); });
+    results[1] = engine_->Render("sequenceDiagram\n  A->>B: hi", false);
     other.join();
     EXPECT_EQ(results[0].status, Status::Drawn);
     EXPECT_EQ(results[1].status, Status::Drawn);
     engine_->Trim();
-    EXPECT_EQ(engine_->Render("flowchart LR\n  C --> D", false, 800.0f).status, Status::Drawn);
+    EXPECT_EQ(engine_->Render("flowchart LR\n  C --> D", false).status, Status::Drawn);
 }
 
 // 描き終えた後に 1 個まで減らすと、同時に描いて増えたランタイムを捨て、残りで続けて描ける。
-TEST_F(PeleEngineTest, TrimKeepsRequestedRuntimes)
+TEST_F(MermaidEngineTest, TrimKeepsRequestedRuntimes)
 {
     const auto engine = NewEngine();
     // 同時に描いたつもりでも片方が先に終わると 1 個で足りるので、2 個できるまで試す。
@@ -302,39 +302,39 @@ TEST_F(PeleEngineTest, TrimKeepsRequestedRuntimes)
         std::latch start(2);
         std::thread other([&] {
             start.arrive_and_wait();
-            engine->Render("flowchart LR\n  A --> B --> C", false, 800.0f);
+            engine->Render("flowchart LR\n  A --> B --> C", false);
         });
         start.arrive_and_wait();
-        engine->Render("flowchart TD\n  X --> Y --> Z", false, 800.0f);
+        engine->Render("flowchart TD\n  X --> Y --> Z", false);
         other.join();
     }
     ASSERT_GE(engine->IdleRuntimes(), 2u);
     engine->Trim(nullptr, 1);
     EXPECT_EQ(engine->IdleRuntimes(), 1u);
-    EXPECT_EQ(engine->Render("flowchart LR\n  C --> D", false, 800.0f).status, Status::Drawn);
+    EXPECT_EQ(engine->Render("flowchart LR\n  C --> D", false).status, Status::Drawn);
     EXPECT_EQ(engine->IdleRuntimes(), 1u);
     engine->Trim();
     EXPECT_EQ(engine->IdleRuntimes(), 0u);
 }
 
 // 取り消した後は、HTML を覚えている数式も描かない。
-TEST_F(PeleEngineTest, CancelStopsRendering)
+TEST_F(MermaidEngineTest, CancelStopsRendering)
 {
     const auto engine = NewEngine();
-    const PeleEngine::MathSource source{ "x", 16.0f };
+    const MermaidEngine::MathSource source{ "x", 16.0f };
     ASSERT_NE(engine->RenderMaths({ &source, 1 })[0], nullptr);
     engine->Cancel();
-    EXPECT_EQ(engine->Render("flowchart LR\n  A --> B", false, 800.0f).status, Status::Cancelled);
+    EXPECT_EQ(engine->Render("flowchart LR\n  A --> B", false).status, Status::Cancelled);
     EXPECT_EQ(engine->RenderMaths({ &source, 1 })[0], nullptr);
 }
 
 // KaTeX の HTML は文字の大きさに依らないので覚えておき、別の大きさ (ズーム) では配置だけをやり直す。
 // 覚えた HTML から組んでも初めて描いたときと同じになり、描けない TeX は覚えた後も null。
-TEST_F(PeleEngineTest, ReusedKatexHtmlMatchesFreshRender)
+TEST_F(MermaidEngineTest, ReusedKatexHtmlMatchesFreshRender)
 {
     constexpr std::string_view kTex = "\\sqrt{x+1} + \\frac{a}{b} + \\text{日本}";
-    const PeleEngine::MathSource first[]{ { kTex, 16.0f }, { "\\frac{a}", 16.0f } };
-    const PeleEngine::MathSource resized[]{ { kTex, 24.0f }, { "\\frac{a}", 24.0f } };
+    const MermaidEngine::MathSource first[]{ { kTex, 16.0f }, { "\\frac{a}", 16.0f } };
+    const MermaidEngine::MathSource resized[]{ { kTex, 24.0f }, { "\\frac{a}", 24.0f } };
     const auto engine = NewEngine();
     ASSERT_NE(engine->RenderMaths(first)[0], nullptr);
     const auto reused = engine->RenderMaths(resized);
@@ -381,7 +381,7 @@ void RunOnThreadWithStack(size_t reserve, F f)
 
 // 分数・根号・行列を深く入れ子にした数式も描く。JS のスタックが 512KB だった頃は、分数と上付き 3 段・根号 4 段・行列 2 段を
 // 超えると "Maximum call stack size exceeded" で描けず、原文のまま出ていた。
-TEST_F(PeleEngineTest, RendersDeeplyNestedMaths)
+TEST_F(MermaidEngineTest, RendersDeeplyNestedMaths)
 {
     EXPECT_NE(Math("\\sqrt{\\frac{\\sqrt{\\frac{a}{b}}}{\\frac{c}{d}}}"), nullptr);
     EXPECT_NE(Math(NestedTex("\\frac{", "}{b}", 16)), nullptr);
@@ -392,7 +392,7 @@ TEST_F(PeleEngineTest, RendersDeeplyNestedMaths)
 }
 
 // 上限を超える深さの数式は、スタックを溢れさせずに描けない式として返す。その後も描ける。
-TEST_F(PeleEngineTest, TooDeepMathFailsWithoutOverflowingStack)
+TEST_F(MermaidEngineTest, TooDeepMathFailsWithoutOverflowingStack)
 {
     EXPECT_EQ(Math(NestedTex("\\frac{", "}{b}", 300)), nullptr);
     EXPECT_EQ(Math(NestedTex("{", "}", 3000)), nullptr);
@@ -400,12 +400,13 @@ TEST_F(PeleEngineTest, TooDeepMathFailsWithoutOverflowingStack)
 }
 
 // スタックの小さいスレッドでは JS に使わせる量も減らし、深い数式は溢れさせずに描けない式として返す。
-// 別のスレッドで作ったランタイムを使い回しても、走らせるスレッドのスタックで決める。
-TEST_F(PeleEngineTest, SmallStackThreadLimitsNestingInsteadOfOverflowing)
+// 別のスレッドで作ったランタイムを使い回しても、走らせるスレッドのスタックで決める。スタックが足りなかった式は描けない TeX
+// として覚えないので、スタックの足りるスレッドでは同じ式も描ける。
+TEST_F(MermaidEngineTest, SmallStackThreadLimitsNestingInsteadOfOverflowing)
 {
     const auto engine = NewEngine();
     const auto math = [&](const std::string& tex) {
-        const PeleEngine::MathSource source{ tex, 16.0f };
+        const MermaidEngine::MathSource source{ tex, 16.0f };
         return engine->RenderMaths({ &source, 1 })[0];
     };
     ASSERT_NE(math("x"), nullptr);
@@ -413,17 +414,45 @@ TEST_F(PeleEngineTest, SmallStackThreadLimitsNestingInsteadOfOverflowing)
         EXPECT_EQ(math(NestedTex("\\frac{", "}{b}", 12)), nullptr);
         EXPECT_NE(math("y^2"), nullptr);
     });
-    EXPECT_NE(math(NestedTex("\\frac{", "}{c}", 12)), nullptr);
+    EXPECT_NE(math(NestedTex("\\frac{", "}{b}", 12)), nullptr);
 }
 
-// 幅の上限に収まらない図も、縮めない大きさの描画命令にする (縮めるのは描くとき)。図形の変換は小数 3 桁に丸めて書き、
+// mermaid は入れ子を 100 段で止める (maxDepth)。上限いっぱいの subgraph と mindmap も JS のスタックに収まって描け、
+// 上限を超えた図は mermaid の誤りとして返す。
+TEST_F(MermaidEngineTest, DiagramsNestedToMermaidLimitFitInJsStack)
+{
+    const auto subgraphs = [](int depth) {
+        std::string code = "flowchart TD\n";
+        for (int i = 0; i < depth; ++i) {
+            code += std::format("subgraph S{}\n", i);
+        }
+        code += "A --> B\n";
+        for (int i = 0; i < depth; ++i) {
+            code += "end\n";
+        }
+        return code;
+    };
+    const auto mindmap = [](int depth) {
+        std::string code = "mindmap\n";
+        for (int i = 0; i < depth; ++i) {
+            code += std::string(i + 1, ' ') + std::format("n{}\n", i);
+        }
+        return code;
+    };
+    EXPECT_EQ(engine_->Render(subgraphs(100), false).status, Status::Drawn);
+    EXPECT_EQ(engine_->Render(subgraphs(101), false).status, Status::Error);
+    EXPECT_EQ(engine_->Render(mindmap(101), false).status, Status::Drawn);
+    EXPECT_EQ(engine_->Render(mindmap(102), false).status, Status::Error);
+}
+
+// 本文より広い図も、縮めない大きさの描画命令にする (縮めるのは描くとき)。図形の変換は小数 3 桁に丸めて書き、
 // 文字の変換は丸めないので、拡大率を描画命令に書くと図形と文字がずれる。どちらにも拡大率を書かず、描くときに同じ拡大率を掛ける。
-TEST_F(PeleEngineTest, WideDiagramKeepsNaturalSizeWithoutBakedScale)
+TEST_F(MermaidEngineTest, WideDiagramKeepsNaturalSizeWithoutBakedScale)
 {
     constexpr std::string_view kWide = "flowchart LR\n  A[aaaaaaaaaaaaaaaa] --> B[bbbbbbbbbbbbbbbb] --> C[cccccccccccccccc] --> D[dddddddddddddddd]";
-    const auto out = engine_->Render(kWide, false, 200.0f);
+    const auto out = engine_->Render(kWide, false);
     ASSERT_EQ(out.status, Status::Drawn);
-    EXPECT_GT(out.drawing.width, 200.0f);
+    EXPECT_GT(out.drawing.width, 400.0f);
     size_t texts = 0;
     for (const auto& layer : out.drawing.layers) {
         EXPECT_EQ(layer.shapes.find("matrix("), std::string::npos) << layer.shapes;
@@ -438,29 +467,30 @@ TEST_F(PeleEngineTest, WideDiagramKeepsNaturalSizeWithoutBakedScale)
 
 // 描く前から古くなっていた図は、描かずに Cancelled で返し、エラーにしない。割り込みが届く前に描き終える短い図を続けて頼み、
 // 割り込みの届く時期に依らないことを確かめる。
-TEST_F(PeleEngineTest, StaleRenderIsCancelledAndRuntimeStaysUsable)
+TEST_F(MermaidEngineTest, StaleRenderIsCancelledAndRuntimeStaysUsable)
 {
     constexpr std::string_view kShort = "flowchart LR\n  A";
     const std::atomic<uint32_t> generation{ 1 };
     for (int i = 0; i < 4; ++i) {
-        const auto stale = engine_->Render(kShort, false, 600.0f, { &generation, 0 });
+        const auto stale = engine_->Render(kShort, false, { &generation, 0 });
         EXPECT_EQ(stale.status, Status::Cancelled) << i;
         EXPECT_TRUE(stale.error.empty());
     }
-    EXPECT_EQ(engine_->Render(kShort, false, 600.0f, { &generation, 1 }).status, Status::Drawn);
+    EXPECT_EQ(engine_->Render(kShort, false, { &generation, 1 }).status, Status::Drawn);
 }
 
-// 描いている途中で古くなった図は、割り込みで JS を止めて Cancelled で返す。ランタイムはそのまま次の図に使える。
-TEST_F(PeleEngineTest, RenderGoingStaleMidwayIsInterrupted)
+// 描いている途中で古くなった図は、割り込みで JS を止めて Cancelled で返す。止めたランタイムは JS が途中のままなので捨て、
+// 次の図は新しいランタイムで描く。
+TEST_F(MermaidEngineTest, RenderGoingStaleMidwayIsInterrupted)
 {
     constexpr std::string_view kShort = "flowchart LR\n  A";
     const auto engine = NewEngine();
-    ASSERT_EQ(engine->Render(kShort, false, 600.0f).status, Status::Drawn);
+    ASSERT_EQ(engine->Render(kShort, false).status, Status::Drawn);
     ASSERT_EQ(engine->IdleRuntimes(), 1u);
     const std::string code = SlowFlowchart();
     std::atomic<uint32_t> generation{ 0 };
-    PeleOutcome out;
-    std::thread worker([&] { out = engine->Render(code, false, 600.0f, { &generation, 0 }); });
+    MermaidOutcome out;
+    std::thread worker([&] { out = engine->Render(code, false, { &generation, 0 }); });
     // 待機のランタイムを取った後なら、始める前の確認は済んでいる。
     const bool started = PollUntil([&] { return engine->IdleRuntimes() == 0; });
     generation.store(1);
@@ -468,25 +498,15 @@ TEST_F(PeleEngineTest, RenderGoingStaleMidwayIsInterrupted)
     ASSERT_TRUE(started);
     EXPECT_EQ(out.status, Status::Cancelled);
     EXPECT_TRUE(out.error.empty());
-    EXPECT_EQ(engine->Render(kShort, false, 600.0f).status, Status::Drawn);
-}
-
-// 幅の上限に収まる図は、上限が変わっても同じ描画命令になる (幅に縛られない結果のキャッシュの前提)。
-TEST_F(PeleEngineTest, FittingDiagramDoesNotDependOnMaxWidth)
-{
-    constexpr std::string_view kCode = "flowchart LR\n  A[開始] --> B[終了]";
-    const auto narrow = engine_->Render(kCode, false, 600.0f);
-    const auto wide = engine_->Render(kCode, false, 1600.0f);
-    ASSERT_EQ(narrow.status, Status::Drawn);
-    ASSERT_EQ(wide.status, Status::Drawn);
-    ASSERT_LT(narrow.drawing.width, 600.0f);
-    EXPECT_EQ(mermaid_util::DrawingHash(narrow.drawing), mermaid_util::DrawingHash(wide.drawing));
+    EXPECT_EQ(engine->IdleRuntimes(), 0u);
+    EXPECT_EQ(engine->Render(kShort, false).status, Status::Drawn);
+    EXPECT_EQ(engine->IdleRuntimes(), 1u);
 }
 
 // クリップボードの SVG は 1 枚の svg に、図形と 1 行ずつの <text> を CSS なしで書く。
-TEST_F(PeleEngineTest, DrawingToSvgWritesShapesAndTextWithoutCss)
+TEST_F(MermaidEngineTest, DrawingToSvgWritesShapesAndTextWithoutCss)
 {
-    const auto out = engine_->Render("flowchart LR\n  A[\"a &\"] --> B[円]", true, 800.0f);
+    const auto out = engine_->Render("flowchart LR\n  A[\"a &\"] --> B[円]", true);
     ASSERT_EQ(out.status, Status::Drawn);
     const std::string svg = DrawingToSvg(out.drawing);
     EXPECT_TRUE(svg.starts_with("<svg xmlns=\"http://www.w3.org/2000/svg\""));
@@ -501,9 +521,9 @@ TEST_F(PeleEngineTest, DrawingToSvgWritesShapesAndTextWithoutCss)
 }
 
 // 数式のラベルは Office や Inkscape で読めるよう、ラベルに書いたとおりの $$TeX$$ の文字にする。
-TEST_F(PeleEngineTest, DrawingToSvgWritesMathLabelsAsTex)
+TEST_F(MermaidEngineTest, DrawingToSvgWritesMathLabelsAsTex)
 {
-    const auto out = engine_->Render("flowchart LR\n  A[\"$$a<b$$\"]", false, 800.0f);
+    const auto out = engine_->Render("flowchart LR\n  A[\"$$a<b$$\"]", false);
     ASSERT_EQ(out.status, Status::Drawn);
     const std::string svg = DrawingToSvg(out.drawing);
     EXPECT_NE(svg.find("xml:space=\"preserve\">$$a&lt;b$$</text>"), std::string::npos) << svg;
@@ -512,11 +532,11 @@ TEST_F(PeleEngineTest, DrawingToSvgWritesMathLabelsAsTex)
 namespace {
 
 // 数式を WIC のビットマップに描いて画素を比べる。
-class MathDrawTest : public PeleEngineTest {
+class MathDrawTest : public MermaidEngineTest {
 protected:
     static void SetUpTestSuite()
     {
-        PeleEngineTest::SetUpTestSuite();
+        MermaidEngineTest::SetUpTestSuite();
         ASSERT_HRESULT_SUCCEEDED(D2D1CreateFactory(D2D1_FACTORY_TYPE_SINGLE_THREADED, d2d_.GetAddressOf()));
         wic_ = wic_util::CreateWicFactory("MathDrawTest");
         ASSERT_NE(wic_, nullptr);
@@ -525,7 +545,7 @@ protected:
     {
         wic_.Reset();
         d2d_.Reset();
-        PeleEngineTest::TearDownTestSuite();
+        MermaidEngineTest::TearDownTestSuite();
     }
 
     struct Canvas {
@@ -688,7 +708,7 @@ TEST_F(MathDrawTest, MaskCacheEvictsUndrawnMasksOverBudget)
 // 写すだけで、帯から出たら描き直す。描かなかったフレームの後で捨てる。
 TEST_F(MathDrawTest, DiagramBitmapsMatchVectorWhileScrolling)
 {
-    const auto out = engine_->Render("flowchart TD\n  A[開始] --> B{判定}\n  B --> C[終了]\n  B --> D[やり直し] --> A", false, 400.0f);
+    const auto out = engine_->Render("flowchart TD\n  A[開始] --> B{判定}\n  B --> C[終了]\n  B --> D[やり直し] --> A", false);
     ASSERT_EQ(out.status, Status::Drawn);
     const auto& drawing = out.drawing;
     constexpr float kDpr = 1.5f;
@@ -734,7 +754,7 @@ TEST_F(MathDrawTest, DiagramBitmapsMatchVectorWhileScrolling)
 // ---- KaTeX の HTML の配置 (箱の計算) ----
 // KaTeX を動かさず、手書きの HTML の断片を配置する。期待値は katex.css とインラインの style から CSS の箱の計算で求めた値。
 
-class KatexLayoutTest : public PeleEngineTest {
+class KatexLayoutTest : public MermaidEngineTest {
 protected:
     // 文字の大きさ 10px で組む。KaTeX は 1.21 倍するので 1em = 12.1px。
     static constexpr float kEm = 12.1f;

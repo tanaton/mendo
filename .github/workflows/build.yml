@@ -45,8 +45,9 @@ jobs:
         with:
           name: mendo
 
+      # 中身の多くは埋め込んだ JS のバイトコードで、圧縮が効きにくいので最も強く圧縮する。
       - name: Create zip archive
-        run: zip mendo.zip mendo.exe
+        run: zip -9 mendo.zip mendo.exe
 
       - name: Generate SHA256 checksum
         run: sha256sum mendo.zip > mendo.zip.sha256

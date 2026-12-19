@@ -514,7 +514,7 @@ struct DiagramError {
         Unsupported,
     };
     Kind kind = Kind::None;
-    // pele が返した文言 (表示用に整形済み)。pele の文言は訳さないのでそのまま持つ。
+    // mermaid が返した文言 (表示用に整形済み)。mermaid の文言は訳さないのでそのまま持つ。
     std::wstring message;
 
     bool empty() const noexcept
@@ -541,14 +541,12 @@ struct DiagramResult {
     // 図の描画命令。クリップボードコピー・保存の画像と、捨てた commands を記録し直す元。
     std::shared_ptr<const mermaid_util::DiagramDrawing> drawing;
     // レンダリング失敗の理由。非空なら絵は持たず、プレースホルダにその文言を表示する。失敗は再リクエストを止め、
-    // コードの書き換え・幅変更・テーマ変更・デバイスロストでクリアされて再試行の契機になる。
+    // コードの書き換え・テーマ変更・デバイスロストでクリアされて再試行の契機になる。
     DiagramError error;
-    // 幅の上限より広い図でも、pele がどの幅でも同じに描く (別の幅で描き直した描画命令が同じだった)。幅が変わっても描き直さない。
-    bool any_width = false;
 };
 
 struct DiagramEntry : DiagramResult {
-    // 絵 (commands)・寸法・drawing は前のコード・幅・テーマで描いたもの。描き直しの間にプレースホルダへ戻って
+    // 絵 (commands)・寸法・drawing は前のコード・テーマで描いたもの。描き直しの間にプレースホルダへ戻って
     // 高さが 2 回変わらないよう、新しい結果が届くまで仮に表示する。
     bool stale = false;
 
@@ -561,7 +559,7 @@ struct DiagramEntry : DiagramResult {
         static_cast<DiagramResult&>(*this) = std::move(r);
         stale = false;
     }
-    // 保存・コピーの元があるか (ボタンを出すか)。仮表示の絵は前のコード・幅・テーマのもので、いまの文書の図と
+    // 保存・コピーの元があるか (ボタンを出すか)。仮表示の絵は前のコード・テーマのもので、いまの文書の図と
     // 食い違うので、描き直すまでボタンを出さない。
     bool CanExport() const noexcept
     {
@@ -584,7 +582,7 @@ struct DiagramEntry : DiagramResult {
     // 画面外へ出た図のコマンドリストと描画命令を手放す (描画命令は図の結果のキャッシュが覚えている)。寸法は残し、戻ったら
     // 記録し直させる (NeedsRender)。
     // 仮表示中の絵も捨てる。保持範囲の外では見えず、先読み範囲に入れば描き直しを頼み、届くまでは同じ高さのプレースホルダーで
-    // 足りる。残すと、テーマや幅を変えたときに先読み範囲の外にいた図が、頼まれないまま前の結果を持ち続ける。
+    // 足りる。残すと、テーマを変えたときに先読み範囲の外にいた図が、頼まれないまま前の結果を持ち続ける。
     void ReleaseImage() noexcept
     {
         if (drawing) {
@@ -598,7 +596,7 @@ struct DiagramEntry : DiagramResult {
         return HasImage() || (width > 0.0f && height > 0.0f);
     }
 
-    // 幅・テーマ・コードの変更用。描いた結果があれば仮表示として残して描き直させ、無ければ結果 (成功/失敗とも) を破棄して
+    // テーマ・コードの変更用。描いた結果があれば仮表示として残して描き直させ、無ければ結果 (成功/失敗とも) を破棄して
     // 再試行可能に戻す。絵を捨てた図は寸法を残し、描き直しが届くまでプレースホルダーを同じ高さで出す。
     void MarkStale() noexcept
     {

@@ -7,7 +7,7 @@
 struct DiagramEntry;
 struct Node;
 
-// ResourceManager と ClipboardManager は本 interface を介し、テストでは pele を動かさない mock を渡す。
+// ResourceManager と ClipboardManager は本 interface を介し、テストでは mermaid を動かさない mock を渡す。
 class IMermaidRenderer {
 public:
     virtual ~IMermaidRenderer() = default;
@@ -15,13 +15,14 @@ public:
     // 結果 (記録した図かエラー) が出ていれば diagram_entry に書いて true、まだなら文字の組みか描画を始めて false
     // (始めていれば何もしない)。
     // 結果が出たら初期化時に渡した通知で知らせるので、呼び出し側は要求し直す。要求と結果はコードのハッシュで引くので、
-    // ノードや diagram_entry を持ち続けない。ノードの高さは呼び出し側が寸法から決める。
-    virtual bool RequestRender(const Node& node, DiagramEntry& diagram_entry, float max_width, bool dark_mode) = 0;
+    // ノードや diagram_entry を持ち続けない。図は本文の幅に依らず同じに描くので、幅は渡さない。ノードの高さは呼び出し側が
+    // 寸法から決める。
+    virtual bool RequestRender(const Node& node, DiagramEntry& diagram_entry, bool dark_mode) = 0;
     // 前に描いた図の縮めない大きさ (CSS px)。文書を開くときと読み直すときに、描く前に図の高さを決めるのに使う。
     // 覚えていなければ nullopt。実装し忘れると開くたびに図の高さが跳ねるので、既定の実装を置かない。
-    virtual std::optional<mermaid_util::DiagramSize> KnownSize(const Node& node, float max_width, bool dark_mode) const = 0;
+    virtual std::optional<mermaid_util::DiagramSize> KnownSize(const Node& node, bool dark_mode) const = 0;
     // 描画待ちと、投入済みでまだ始まっていない表示用の要求 (戻った図の文字の組みを含む) を捨て、描いている途中の表示用の描画も
-    // 止める (インライン数式の要求は維持)。大きく移動した後や幅・テーマの変更後に、不要な図を先に描いて可視の図を待たせない。
+    // 止める (インライン数式の要求は維持)。大きく移動した後やテーマの変更後に、不要な図を先に描いて可視の図を待たせない。
     // 捨てた図は再要求される。
     virtual void DropQueued()
     {}

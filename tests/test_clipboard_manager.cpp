@@ -14,12 +14,12 @@ namespace {
 // 画像の要求の引数を記録するモック。画像は返さない。
 class MockMermaidRenderer : public IMermaidRenderer {
 public:
-    bool RequestRender(const Node&, DiagramEntry&, float, bool) override
+    bool RequestRender(const Node&, DiagramEntry&, bool) override
     {
         return false;
     }
 
-    std::optional<mermaid_util::DiagramSize> KnownSize(const Node&, float, bool) const override
+    std::optional<mermaid_util::DiagramSize> KnownSize(const Node&, bool) const override
     {
         return std::nullopt;
     }

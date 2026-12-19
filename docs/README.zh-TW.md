@@ -98,7 +98,7 @@ mendo.exe [檔案路徑 | 資料夾路徑] [--anchor 標題]
 | 2D 繪製 | Direct2D (`ID2D1DeviceContext`) |
 | 文字繪製 | DirectWrite (`IDWriteTextLayout`) |
 | Markdown 剖析器 | [md4c](https://github.com/mity/md4c)（SAX 式回呼） |
-| Mermaid 圖表 | [pele](https://pele.run/) + [QuickJS-ng](https://github.com/quickjs-ng/quickjs) |
+| Mermaid 圖表 | [mermaid](https://mermaid.js.org/) + [QuickJS-ng](https://github.com/quickjs-ng/quickjs) |
 | 數學公式 | [KaTeX](https://katex.org/) + [QuickJS-ng](https://github.com/quickjs-ng/quickjs) |
 | 雜湊 | [rapidhash](https://github.com/Nicoshev/rapidhash) |
 | 測試 | Google Test v1.18.0 |

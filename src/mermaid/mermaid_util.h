@@ -10,37 +10,16 @@ struct MathDrawing;
 
 namespace mermaid_util {
 
-// 図のキーのうちノードのテキストだけで決まる部分。幅とテーマは DiagramRequestHash で混ぜる。
-// 結果を待つ図を要求し直すたびに計算し直す。DiagramEntry に覚えておくのは #434 でやめた。test.md の図 28 個 (29KB) を
+// 図の結果のキー。ノードのテキストとテーマで決まる。mermaid は本文の幅に依らず同じ図を描く (availableWidth を渡さない) ので、
+// 幅は混ぜない。結果を待つ図を要求し直すたびに計算し直す。DiagramEntry に覚えておくのは #434 でやめた。test.md の図 28 個 (29KB) を
 // 全部引いても軽く、コードを替えたら覚えた値を捨てるという約束のほうが重い。
-uint64_t DiagramCodeHash(std::string_view code) noexcept;
-uint64_t DiagramRequestHash(uint64_t code_hash, float max_width, bool dark_mode) noexcept;
-// pele は幅の上限より狭く描けた図をどの幅でも同じに描く (mermaid の文書の例と test.md の 559 図で確かめた)。
-// その結果は幅を混ぜないこのキーでも引けるようにし、幅が変わっても描き直さない。
-uint64_t DiagramWidthFreeHash(uint64_t code_hash, bool dark_mode) noexcept;
-constexpr bool IsWidthFree(float css_width, float max_width) noexcept
-{
-    return css_width + 1.0f < max_width;
-}
-// 幅なしのキーで引いた結果を幅の上限 max_width で使えるか。any_width (別の幅で描いても描画命令が同じだった
-// フローチャート) はどの幅でも使える。図の結果のキャッシュと、幅の変化の判定でそろえる。
-constexpr bool UsableAtWidth(float css_width, bool any_width, float max_width) noexcept
-{
-    return any_width || IsWidthFree(css_width, max_width);
-}
-
-int QuantizeWidth(float max_width) noexcept;
-
-// 図のコードがフローチャート (flowchart / graph) か。先頭の空行・%% のコメント・--- の前置き (frontmatter) は読み飛ばす。
-// pele のフローチャートは幅の上限を見ないが、シーケンス図やガントなどは上限に収まらないと compact に切り替えるので、
-// 2 つの幅で同じ描画命令になっても、上限に収まる幅では違う絵になりうる。
-bool IsFlowchartCode(std::string_view code) noexcept;
+uint64_t DiagramRequestHash(std::string_view code, bool dark_mode) noexcept;
 
 // エラーメッセージの表示用整形: 空白・改行・制御文字の連続を空白1個に潰し、max_len で切り詰めて末尾を U+2026 にする。
 std::wstring SanitizeErrorMessage(std::wstring_view msg, size_t max_len);
 
 // 図の文字と数式のラベルの大きさ (CSS px) の上限。文字の大きさは CSS の計算値をここへ丸める。
-// 数式のラベルは、pele が style や fontSize の指定によらず決まった大きさで組ませるので外れない。
+// 数式のラベルはラベルの文字の大きさで組み、上限を超えるものは描かない (IsDrawable)。
 inline constexpr float kMaxFontSize = 1000.0f;
 
 // 図の文字と数式のラベルを置く位置と色。(x, y) はベースラインの左端。
@@ -93,7 +72,7 @@ struct DrawingLayer {
     std::vector<DrawingText> texts;
     std::vector<DrawingMath> maths; // 文字の後に描く
 };
-// pele の SVG から作った描画命令。層で SVG の文書の順の重なりを保ち、図形がその層の文字と重なるときだけ次の層を始める。
+// mermaid の SVG から作った描画命令。層で SVG の文書の順の重なりを保ち、図形がその層の文字と重なるときだけ次の層を始める。
 // 作った後は変えず、表示・キャッシュ・保存が同じものを共有する。文字の本文と書体は図ごとに 1 本にまとめて持ち
 // (書体は同じものを重ねない)、画面外の図も別の小さな形に直さずにこのまま覚える。
 struct DiagramDrawing {
@@ -114,8 +93,6 @@ DrawingChars AppendChars(std::wstring& chars, std::wstring_view s);
 void ShrinkToFit(DiagramDrawing& drawing);
 // 描画命令が使うバイト数の見込み (ラベルの数式の描画命令は別)。図の結果のキャッシュの上限に数える。
 size_t DrawingBytes(const DiagramDrawing& drawing) noexcept;
-// 描画命令の中身のハッシュ (別の幅で描いた図が同じかを比べる)。
-uint64_t DrawingHash(const DiagramDrawing& drawing) noexcept;
 
 // 図を描く大きさ (CSS px)。
 struct DiagramSize {

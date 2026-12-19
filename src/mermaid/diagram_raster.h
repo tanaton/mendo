@@ -36,7 +36,7 @@ struct DiagramFont {
     bool italic = false;
 };
 
-// 図の文字の書式・幅・行の高さ。pele の配置 (measurer)、描画命令の文字の位置、描画 (RecordDiagram など) が同じ書式を使うので、
+// 図の文字の書式・幅・行の高さ。mermaid の配置 (measurer)、描画命令の文字の位置、描画 (RecordDiagram など) が同じ書式を使うので、
 // 字形も幅も一致する。結果を覚えるので、スレッドごとに 1 つ持つ。
 class DiagramTextMeasurer {
 public:
@@ -50,11 +50,14 @@ public:
     float Width(std::wstring_view text, const DiagramFont& font);
     // ベースラインから行の上端までと下端まで (どちらも正)。
     std::pair<float, float> Extent(const DiagramFont& font);
+    // 先頭の書体の x の高さ (dominant-baseline の middle)。
+    float XHeight(const DiagramFont& font);
 
 private:
     struct FontEntry {
         Microsoft::WRL::ComPtr<IDWriteTextFormat> format;
         std::optional<std::pair<float, float>> extent;
+        std::optional<float> x_height;
     };
     FontEntry& Entry(const DiagramFont& font);
 
@@ -65,18 +68,18 @@ private:
     std::unordered_map<std::wstring, float, StringTransparentHash, std::equal_to<>> widths_;
 };
 
-// pele の math オプションに返した数式のラベル。pele は {svg} を <svg class="pele-math"> の中に入れるので、
-// 中身を <g data-mendo-math="番号"/> にしておき、DrawingFromPeleSvg が番号でこれに置き換える。
-struct PeleMathLabel {
+// mermaid の数式の箱 (inline の拡張) に返した数式のラベル。箱の中身を <g class="mendo-math" data-id="番号"/> にしておき、
+// DrawingFromMermaidSvg が番号でこれに置き換える。
+struct DiagramMathLabel {
     std::string tex;
     float font_size = 0.0f;
     std::shared_ptr<const MathDrawing> drawing;
 };
 
-// pele の SVG を、縮めない大きさの描画命令にする。幅の上限に合わせるのは描くとき (DiagramRect・FittedDiagramSize)。
-// 書き出せない要素 (<foreignObject> や image など) を含む SVG と壊れた SVG は nullopt。
-std::optional<mermaid_util::DiagramDrawing> DrawingFromPeleSvg(std::string_view svg, bool dark, DiagramTextMeasurer& measurer,
-                                                               std::span<const PeleMathLabel> maths = {});
+// mermaid の SVG を、縮めない大きさの描画命令にする。幅の上限に合わせるのは描くとき (DiagramRect・FittedDiagramSize)。
+// 書き出せない要素 (<foreignObject> など) を含む SVG と壊れた SVG は nullopt。
+std::optional<mermaid_util::DiagramDrawing> DrawingFromMermaidSvg(std::string_view svg, bool dark, DiagramTextMeasurer& measurer,
+                                                                  std::span<const DiagramMathLabel> maths = {});
 
 // 描画命令をそのまま 1 枚の SVG (UTF-8) にする。クリップボード用で、Office や Inkscape が読めるよう CSS を使わず属性だけで書く。
 // 図形は層の図形をそのまま、文字は 1 行ずつの <text> にする。数式のラベルは $$TeX$$ の文字のまま書く。背景は塗らない。
