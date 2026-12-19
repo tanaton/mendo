@@ -135,7 +135,6 @@ void MermaidRenderer::Shutdown()
     // 取り消した要求のコールバックは呼ばない (結果を待つ側も終わるところなので)。
     math_waiting_.clear();
     display_waiting_.clear();
-    pass_count_ = 0;
     inflight_.clear();
     drop_gen_.fetch_add(1, std::memory_order_relaxed);
     if (engine_) {
@@ -184,24 +183,6 @@ void MermaidRenderer::DropQueued()
         inflight_.erase(std::get<DisplayTarget>(r.target).request_hash);
     }
     display_waiting_.clear();
-    pass_count_ = 0;
-}
-
-void MermaidRenderer::BeginRequestPass()
-{
-    pass_count_ = 0;
-}
-
-void MermaidRenderer::PromoteWaiting(uint64_t request_hash)
-{
-    const auto front = display_waiting_.begin() + static_cast<ptrdiff_t>(pass_count_);
-    const auto it = std::find_if(front, display_waiting_.end(), [request_hash](const RenderRequest& r) {
-        return std::get<DisplayTarget>(r.target).request_hash == request_hash;
-    });
-    if (it != display_waiting_.end()) {
-        std::rotate(front, it, it + 1);
-        ++pass_count_;
-    }
 }
 
 std::vector<uint64_t> MermaidRenderer::WaitingRequests() const
@@ -255,7 +236,6 @@ const DiagramResult* MermaidRenderer::FindOrRequest(std::string_view code, bool 
         return result;
     }
     if (!inflight_.insert(key).second) {
-        PromoteWaiting(key);
         return nullptr;
     }
     RenderRequest req{ .dark_mode = dark_mode, .target = DisplayTarget{ key } };
@@ -429,13 +409,8 @@ void MermaidRenderer::StartRender(RenderRequest req)
     if (!engine_) {
         engine_ = make_engine_(dw_factory_.Get());
     }
-    if (std::holds_alternative<MathRequest>(req.target)) {
-        math_waiting_.push_back(std::move(req));
-    }
-    else {
-        display_waiting_.insert(display_waiting_.begin() + static_cast<ptrdiff_t>(pass_count_), std::move(req));
-        ++pass_count_;
-    }
+    auto& waiting = std::holds_alternative<MathRequest>(req.target) ? math_waiting_ : display_waiting_;
+    waiting.push_back(std::move(req));
     PumpRenders();
 }
 
@@ -448,9 +423,6 @@ void MermaidRenderer::PumpRenders()
         ++renders_running_;
         // 数式は行の高さを決めるので、表示用の図より先に描く。
         auto& waiting = math_waiting_.empty() ? display_waiting_ : math_waiting_;
-        if (&waiting == &display_waiting_ && pass_count_ > 0) {
-            --pass_count_;
-        }
         auto req = std::move(waiting.front());
         waiting.pop_front();
         PostJob(std::move(req), JobWork::Render, [this](Job& j) { return RenderJob(j); });

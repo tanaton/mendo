@@ -511,9 +511,8 @@ TEST_F(MermaidRendererTest, DropQueuedInterruptsRenderingDiagram)
     EXPECT_EQ(renderer_.ResultCache().EntryCount(), 1u) << "描きかけもエラーも置かない";
 }
 
-// 見えている図から順に頼み直す回 (BeginRequestPass) では、待ちの表示用の要求をその回に頼まれた順へ並べ直す。新しい要求も
-// その回の分の後ろに入り、前の回に頼んだだけの図はその後ろで待つ。数式の要求は図より先に描く。
-TEST_F(MermaidRendererTest, WaitingRequestsFollowRequestPassAndMathGoesFirst)
+// 表示用の要求は届いた順に待ち、待っている図を頼み直しても並べ直さない。数式の要求は図より先に描く。
+TEST_F(MermaidRendererTest, WaitingRequestsKeepArrivalOrderAndMathGoesFirst)
 {
     const DiagramDoc alpha(kAlpha);
     const DiagramDoc beta(kBeta);
@@ -534,15 +533,14 @@ TEST_F(MermaidRendererTest, WaitingRequestsFollowRequestPassAndMathGoesFirst)
     EXPECT_FALSE(Request(wide, ew));
     ASSERT_EQ(renderer_.WaitingRequests(), (std::vector{ beta.RequestHash(), gamma.RequestHash(), wide.RequestHash() }));
 
-    renderer_.BeginRequestPass();
     EXPECT_FALSE(Request(wide, ew));
     EXPECT_FALSE(Request(gamma, eg));
     EXPECT_FALSE(Request(broken, ex));
-    EXPECT_EQ(renderer_.WaitingRequests(), (std::vector{ wide.RequestHash(), gamma.RequestHash(), broken.RequestHash(), beta.RequestHash() }));
+    EXPECT_EQ(renderer_.WaitingRequests(), (std::vector{ beta.RequestHash(), gamma.RequestHash(), wide.RequestHash(), broken.RequestHash() }));
 
     renderer_.RequestMathBatch({ { .key = 1, .tex = "x", .font_size = 16.0f } }, [](InlineMathBatchResult) {});
     EXPECT_EQ(renderer_.WaitingRequests(),
-              (std::vector<uint64_t>{ 0, wide.RequestHash(), gamma.RequestHash(), broken.RequestHash(), beta.RequestHash() }));
+              (std::vector<uint64_t>{ 0, beta.RequestHash(), gamma.RequestHash(), wide.RequestHash(), broken.RequestHash() }));
 }
 
 // インライン数式は要求と同じ順で返し、描けない数式は描画命令も寸法も空。

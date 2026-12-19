@@ -165,7 +165,6 @@ public:
     }
     void Shutdown();
     void DropQueued() override;
-    void BeginRequestPass() override;
     void ReleaseIdleDrawings() override;
     // 描画の待ちの順。表示用は要求のキー、数式は 0 (テスト用)。
     std::vector<uint64_t> WaitingRequests() const;
@@ -247,8 +246,6 @@ private:
     void StartRender(RenderRequest req);
     // 同時に描く数の上限まで、待ちから bg へ出す。
     void PumpRenders();
-    // 待ちの表示用の要求を、この回に頼まれた分の後ろへ移す (BeginRequestPass)。
-    void PromoteWaiting(uint64_t request_hash);
     // req から Job を作って bg で work(job) し、その結果を outcome に入れて job_results_ に返す
     template <typename Work>
     void PostJob(RenderRequest req, JobWork kind, Work work);
@@ -278,11 +275,10 @@ private:
 
     EngineFactory make_engine_ = nullptr;
     std::unique_ptr<MermaidEngine> engine_;
-    // 描画の待ち。数式の要求は表示用の図より先に描く (PumpRenders)。表示用の要求は、この回 (BeginRequestPass) に頼まれた
-    // もの (先頭の pass_count_ 個)、それより前の回のものの順に並ぶ。
+    // 描画の待ち。数式の要求は表示用の図より先に描く (PumpRenders)。表示用の要求は届いた順に描き、待っている図を頼み直されても
+    // 前へ移さない (待ちが長くなるのは図の多い文書だけなので、見えている順に頼む PrioritizedSlices に任せた)。
     std::deque<RenderRequest> math_waiting_;
     std::deque<RenderRequest> display_waiting_;
-    size_t pass_count_ = 0;
     int renders_running_ = 0;
 
     Microsoft::WRL::ComPtr<ID2D1DeviceContext5> record_dc_;

@@ -136,7 +136,6 @@ void ResourceManager::RequestMermaidRenders()
 
     const bool dark_mode = state_.theme->dark;
     DropQueuesIfJumped();
-    mermaid_.BeginRequestPass();
     // 拡大表示の図は本文の範囲の外にもあるので、範囲に依らず頼む。見ている窓の図なので本文より先に並べる。
     host_.RequestViewerDrawing(dark_mode);
     // 同期キャッシュヒットの度に再レイアウトせず、まとめて 1 回だけ行う。Y の再計算は変わった範囲に限る。
