@@ -1745,7 +1745,6 @@ void App::OnContextMenu(int screen_x, int screen_y)
 PopupEnv App::MakePopupEnv() const noexcept
 {
     return {
-        .d2d_factory = renderer_.GetD2DFactory(),
         .d3d = renderer_.GetD3DDevice(),
         .device = renderer_.GetD2DDevice(),
         .dwrite_factory = renderer_.GetDWriteFactory(),

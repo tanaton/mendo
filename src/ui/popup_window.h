@@ -27,6 +27,7 @@ inline constexpr wchar_t POPUP_GLYPH_CHECKMARK[] = L"\xE73E";
 
 // ポップアップはどれも同じ振る舞いにし、新しいポップアップは中身だけを書けば済むようにする。
 // - 開くたびに作り、閉じたら捨てる (ウィンドウ・描画先・ブラシ・書式を開いている間だけ持つ)。
+// - 本体の描画デバイスで描く。デバイスが無ければ開かず、開いている間に描けなくなったら閉じる。
 // - オーナーの上に出して前面・フォーカス・キャプチャを取り、閉じたら前面をオーナーへ返す。
 // - 開閉をオーナーへ WM_ENTERMENULOOP / WM_EXITMENULOOP で知らせる (本体はその間ホバーとツールチップを出さない)。
 // - 範囲外の押下 (左・右・中)、キャプチャを取られる、非アクティブになる、Esc / Enter / Alt+F4 で閉じる。
@@ -41,7 +42,7 @@ inline constexpr wchar_t POPUP_GLYPH_CHECKMARK[] = L"\xE73E";
 //   void OnPress(UINT msg, float x, float y);    範囲内の押下 (WM_LBUTTONDOWN / WM_RBUTTONDOWN / WM_MBUTTONDOWN)
 template <class Derived>
 struct PopupWindow {
-    // rt から作るので、rt と一緒に捨てる。
+    // 描画先から作るので、描画先と一緒に捨てる。
     struct Brushes {
         Microsoft::WRL::ComPtr<ID2D1SolidColorBrush> frame;
         // 区切り線。
@@ -62,17 +63,15 @@ struct PopupWindow {
     float width = 0.0f;
     float height = 0.0f;
 
-    ID2D1Factory* d2d_factory = nullptr;
     IDWriteFactory* dwrite_factory = nullptr;
-    // 本体の描画デバイス (無ければ SOFTWARE で描く)。開いている間も本体のメッセージは進み、本体がデバイスを作り直すと
-    // 借りたデバイスは解放されうるので、使うのは開いたときに描画先を作るときだけにする (Place・DropDevice も参照)。
+    // 本体の描画デバイス。開いている間も本体のメッセージは進み、本体がデバイスを作り直すと借りたデバイスは解放されうるので、
+    // 使うのは開いたときに描画先を作るときだけにする (DropDevice も参照)。
     ID3D11Device* d3d = nullptr;
     ID2D1Device* device = nullptr;
     // 呼び出し側から借りる。
     const Theme* theme = nullptr;
     ModalLoop* modal_loop = nullptr;
-    // 本体のデバイスで描くときは swap_target の DeviceContext、無ければ SOFTWARE の HwndRenderTarget。
-    Microsoft::WRL::ComPtr<ID2D1RenderTarget> rt;
+    // 本体のデバイスに作る、この窓のスワップチェーンと描画先の DeviceContext。
     WindowSwapTarget swap_target;
     Brushes brushes;
     // UI の文言は表示中の言語のロケールで組む (OS と違う言語を選んでも漢字の字形をその言語に合わせる)。
@@ -80,17 +79,17 @@ struct PopupWindow {
     Microsoft::WRL::ComPtr<IDWriteTextFormat> fmt_text_center;
     Microsoft::WRL::ComPtr<IDWriteTextFormat> fmt_icon;
 
-    // 開く前に呼ぶ。描けない組み合わせなら false。
+    // 開く前に呼ぶ。描けない組み合わせなら false。本体のデバイスが無い間 (作り直しを待つ間) は開かない。開いて描けるまで
+    // 待つより単純にした (待つなら、作り直しで解放されうる借りたデバイスを本体から取り直す仕組みが要る)。
     bool Setup(const PopupEnv& env) noexcept
     {
-        d2d_factory = env.d2d_factory;
         dwrite_factory = env.dwrite_factory;
         d3d = env.d3d;
         device = env.device;
         theme = env.theme;
         dpi_scale = env.dpi_scale;
         modal_loop = env.modal_loop;
-        return d2d_factory && dwrite_factory && theme && modal_loop && dpi_scale > 0.0f;
+        return d3d && device && dwrite_factory && theme && modal_loop && dpi_scale > 0.0f;
     }
 
     // 文字は等倍のサイドペインの項目と同じ大きさにする。言語を切り替えたら呼び直す (アイコンはロケールに依らないので作り直さない)。
@@ -121,13 +120,13 @@ struct PopupWindow {
     void DrawLabel(std::wstring_view text, IDWriteTextFormat* fmt, const DipRect& rect, ID2D1Brush* brush)
     {
         if (fmt && !text.empty()) {
-            rt->DrawText(text.data(), static_cast<UINT32>(text.size()), fmt, rect, brush);
+            swap_target.dc()->DrawText(text.data(), static_cast<UINT32>(text.size()), fmt, rect, brush);
         }
     }
 
     void FillHover(const DipRect& rect)
     {
-        rt->FillRoundedRectangle({ rect, POPUP_HOVER_CORNER, POPUP_HOVER_CORNER }, brushes.hover.Get());
+        swap_target.dc()->FillRoundedRectangle({ rect, POPUP_HOVER_CORNER, POPUP_HOVER_CORNER }, brushes.hover.Get());
     }
 
     void DrawCheck(const DipRect& rect)
@@ -139,7 +138,7 @@ struct PopupWindow {
     void DrawSeparator(const DipRect& row, float margin_x)
     {
         const float cy = RectCenter(row).y;
-        rt->DrawLine({ row.left + margin_x, cy }, { row.right - margin_x, cy }, brushes.border.Get(), 1.0f);
+        swap_target.dc()->DrawLine({ row.left + margin_x, cy }, { row.right - margin_x, cy }, brushes.border.Get(), 1.0f);
     }
 
     // ウィンドウを作って pos (左上、スクリーン座標) に置き、閉じるまで戻らない。title は読み上げ用のウィンドウ名で、
@@ -173,7 +172,7 @@ struct PopupWindow {
             RunLoop();
             SendMessageW(owner, WM_EXITMENULOOP, FALSE, 0);
         }
-        // hwnd・rt・ブラシは WM_NCDESTROY で手放す。
+        // hwnd・描画先・ブラシは WM_NCDESTROY で手放す。
         if (hwnd) {
             DestroyWindow(hwnd);
         }
@@ -186,14 +185,8 @@ struct PopupWindow {
         const int pixel_h = r.bottom - r.top;
         SetWindowPos(hwnd, nullptr, r.left, r.top, pixel_w, pixel_h, SWP_NOZORDER | SWP_NOACTIVATE);
         // 描画先を大きさと DPI に合わせる (DPI の違うモニタへ移ったとき・設定ダイアログが言語を替えて大きさが変わったとき)。
-        // 本体のデバイスのスワップチェーンは大きさを変え、SOFTWARE の描画先は次の WM_PAINT で作り直す。
-        if (swap_target.dc()) {
-            if (!swap_target.Resize(static_cast<UINT>(pixel_w), static_cast<UINT>(pixel_h), dpi_scale * DEFAULT_DPI)) {
-                DropDevice();
-            }
-        }
-        else if (rt) {
-            ReleaseTarget();
+        if (swap_target.dc() && !swap_target.Resize(static_cast<UINT>(pixel_w), static_cast<UINT>(pixel_h), dpi_scale * DEFAULT_DPI)) {
+            DropDevice();
         }
         ApplyRegion(pixel_w, pixel_h);
     }
@@ -391,78 +384,60 @@ private:
 
     void ReleaseTarget() noexcept
     {
-        rt.Reset();
         swap_target.Reset();
         brushes = {};
     }
 
-    // 本体のデバイスで描けなくなったら、開いている間は SOFTWARE で描く。次の WM_PAINT で作り直す。
+    // 本体のデバイスで描けなくなったら閉じる。借りたデバイスは本体が作り直すと解放されうるので、描画先は作り直さない。
     void DropDevice() noexcept
     {
         ReleaseTarget();
-        d3d = nullptr;
-        device = nullptr;
+        done = true;
     }
 
     bool CreateDeviceResources()
     {
         RECT rc{};
-        if (!GetClientRect(hwnd, &rc)) {
-            return false;
-        }
         // 本体のデバイスに窓のスワップチェーンを作って描く。角を丸める region (SetWindowRgn) が効くよう、BitBlt 方式にする。
-        if (d3d && device &&
-            swap_target.Create(d3d, device, hwnd, static_cast<UINT>(rc.right), static_cast<UINT>(rc.bottom), dpi_scale * DEFAULT_DPI,
-                               WindowSwapTarget::Mode::BitBlt)) {
-            rt = swap_target.dc();
-        }
-        else {
-            d3d = nullptr;
-            device = nullptr;
-            D2D1_RENDER_TARGET_PROPERTIES props = D2D1::RenderTargetProperties(D2D1_RENDER_TARGET_TYPE_SOFTWARE);
-            props.dpiX = dpi_scale * DEFAULT_DPI;
-            props.dpiY = dpi_scale * DEFAULT_DPI;
-            const D2D1_SIZE_U size{ static_cast<UINT32>(rc.right), static_cast<UINT32>(rc.bottom) };
-            Microsoft::WRL::ComPtr<ID2D1HwndRenderTarget> hwnd_rt;
-            if (FAILED(d2d_factory->CreateHwndRenderTarget(props, D2D1::HwndRenderTargetProperties(hwnd, size), &hwnd_rt))) {
-                return false;
-            }
-            rt = std::move(hwnd_rt);
+        if (!GetClientRect(hwnd, &rc) ||
+            !swap_target.Create(d3d, device, hwnd, static_cast<UINT>(rc.right), static_cast<UINT>(rc.bottom), dpi_scale * DEFAULT_DPI,
+                                WindowSwapTarget::Mode::BitBlt)) {
+            return false;
         }
         const auto with_alpha = [](D2D1_COLOR_F c, float a) static noexcept {
             c.a = a;
             return c;
         };
-        CreateSolidColorBrushOrFallback(rt.Get(), with_alpha(theme->Color(BrushId::Text), POPUP_FRAME_ALPHA), brushes.frame);
-        CreateSolidColorBrushOrFallback(rt.Get(), theme->Color(BrushId::Splitter), brushes.border);
-        CreateSolidColorBrushOrFallback(rt.Get(), theme->Color(BrushId::Text), brushes.text);
-        CreateSolidColorBrushOrFallback(rt.Get(), with_alpha(theme->Color(BrushId::Text), POPUP_SUB_TEXT_ALPHA), brushes.sub);
-        CreateSolidColorBrushOrFallback(rt.Get(), with_alpha(theme->Color(BrushId::Text), DISABLED_UI_ALPHA), brushes.gray);
-        CreateSolidColorBrushOrFallback(rt.Get(), theme->Color(BrushId::PaneItemHover), brushes.hover);
-        CreateSolidColorBrushOrFallback(rt.Get(), theme->Color(BrushId::Link), brushes.check);
+        ID2D1DeviceContext* const dc = swap_target.dc();
+        CreateSolidColorBrushOrFallback(dc, with_alpha(theme->Color(BrushId::Text), POPUP_FRAME_ALPHA), brushes.frame);
+        CreateSolidColorBrushOrFallback(dc, theme->Color(BrushId::Splitter), brushes.border);
+        CreateSolidColorBrushOrFallback(dc, theme->Color(BrushId::Text), brushes.text);
+        CreateSolidColorBrushOrFallback(dc, with_alpha(theme->Color(BrushId::Text), POPUP_SUB_TEXT_ALPHA), brushes.sub);
+        CreateSolidColorBrushOrFallback(dc, with_alpha(theme->Color(BrushId::Text), DISABLED_UI_ALPHA), brushes.gray);
+        CreateSolidColorBrushOrFallback(dc, theme->Color(BrushId::PaneItemHover), brushes.hover);
+        CreateSolidColorBrushOrFallback(dc, theme->Color(BrushId::Link), brushes.check);
         return true;
     }
 
     void Paint()
     {
-        // 描画先を捨てた後 (置き直し・デバイスロスト) はここで作り直す。
-        if (!rt && !CreateDeviceResources()) {
+        // 描画先を捨てた後 (デバイスロスト) は閉じるのを待つ。
+        ID2D1DeviceContext* const dc = swap_target.dc();
+        if (!dc) {
             return;
         }
-        rt->BeginDraw();
-        rt->Clear(theme->Color(BrushId::PaneBg));
+        dc->BeginDraw();
+        dc->Clear(theme->Color(BrushId::PaneBg));
         constexpr float half = POPUP_FRAME_WIDTH * 0.5f;
         const D2D1_ROUNDED_RECT frame{
             { half, half, width - half, height - half },
             POPUP_CORNER,
             POPUP_CORNER
         };
-        rt->DrawRoundedRectangle(frame, brushes.frame.Get(), POPUP_FRAME_WIDTH);
+        dc->DrawRoundedRectangle(frame, brushes.frame.Get(), POPUP_FRAME_WIDTH);
         derived().PaintContent();
-        const bool kept = swap_target.dc() ? swap_target.EndDrawAndPresent() : rt->EndDraw() != D2DERR_RECREATE_TARGET;
-        if (!kept) {
+        if (!swap_target.EndDrawAndPresent()) {
             DropDevice();
-            InvalidateRect(hwnd, nullptr, FALSE);
         }
     }
 };

@@ -2401,13 +2401,12 @@ SearchBarRenderState BuildSearchBarRenderState(const AppState& state);   // hove
 
 ### 3.22 ContextMenu — カスタムコンテキストメニュー
 
-`ContextMenu` は Win32 のシステムメニューの代わりに、Direct2D で自前描画するカスタムコンテキストメニュー。実装は `context_menu.cpp`（mendo_core 入り）にまとまっている。ウィンドウ・モーダルループ・背景や縁の描画は設定ダイアログと共用の土台 `PopupWindow<Derived>`（`popup_window.h`）が持ち、`ContextMenu` は項目とレイアウト・描画・ヒットテストだけを書く。描画先は本体の描画デバイス（`PopupEnv` の `d3d` / `device`）があればそのスワップチェーンの DeviceContext、無ければ SOFTWARE の `HwndRenderTarget`。
+`ContextMenu` は Win32 のシステムメニューの代わりに、Direct2D で自前描画するカスタムコンテキストメニュー。実装は `context_menu.cpp`（mendo_core 入り）にまとまっている。ウィンドウ・モーダルループ・背景や縁の描画は設定ダイアログと共用の土台 `PopupWindow<Derived>`（`popup_window.h`）が持ち、`ContextMenu` は項目とレイアウト・描画・ヒットテストだけを書く。描画先は本体の描画デバイス（`PopupEnv` の `d3d` / `device`）に作るスワップチェーンの DeviceContext。本体のデバイスが無い間（作り直しを待つ間）は開かず、開いている間に描けなくなったら閉じる。
 
 ```cpp
 // ui_types.h。ポップアップ (右クリックメニュー・設定ダイアログ) に渡す本体の資源。App::MakePopupEnv が作る
 struct PopupEnv {
-    ID2D1Factory*   d2d_factory = nullptr;
-    ID3D11Device*   d3d = nullptr;      // 本体の描画デバイス。無ければ SOFTWARE の描画先で描く
+    ID3D11Device*   d3d = nullptr;      // 本体の描画デバイス。無ければ開かない
     ID2D1Device*    device = nullptr;
     IDWriteFactory* dwrite_factory = nullptr;
     const Theme*    theme = nullptr;

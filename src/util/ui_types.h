@@ -24,9 +24,8 @@ protected:
 
 // 自前描画のポップアップ (右クリックメニュー・設定ダイアログ) を開くのに要るもの。どれも呼び出し側から借りる。
 struct PopupEnv {
-    ID2D1Factory* d2d_factory = nullptr;
-    // 本体の描画デバイス。あればポップアップもこれで描く。無ければ SOFTWARE の描画先で描く (D2D の SOFTWARE は WARP を
-    // 読み込み、閉じた後もその分のメモリが残る)。
+    // 本体の描画デバイス。ポップアップもこれで描き、無ければ開かない (SOFTWARE の描画先は WARP を読み込み、閉じた後も
+    // その分のメモリが残る。本体は HARDWARE が作れなければ WARP に落とすので、無いのは作り直しを待つ間くらい)。
     ID3D11Device* d3d = nullptr;
     ID2D1Device* device = nullptr;
     IDWriteFactory* dwrite_factory = nullptr;
