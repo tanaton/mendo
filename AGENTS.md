@@ -6,20 +6,6 @@
 - Markdownの描画はGitHubの見た目を参考にします。
 - できるだけ高速かつ省メモリ動作し、メンテナンスしやすいコードベースを目指します。
 
-## 技術スタック
-
-- **言語**: C++23 (MSVC)
-- **GUI**: Win32 API (`WNDCLASSEXW` + メッセージループ)
-- **描画**: Direct2D (`ID2D1Factory1` + `ID2D1DeviceContext`)
-- **テキスト**: DirectWrite (`IDWriteTextLayout`)
-- **Markdownパーサ**: md4c (SAX型コールバック、`third_party/md4c/`)
-- **ダイアグラム**: mermaid + QuickJS-ng (`third_party/mermaid/`)
-- **数式**: KaTeX + QuickJS-ng (`third_party/katex/`)
-- **ハッシュ**: rapidhash (`third_party/rapidhash/`)
-- **テスト**: Google Test v1.18.0
-- **ベンチマーク**: Google Benchmark v1.10.0 (`bench/`、`-DMENDO_BUILD_BENCHMARKS=ON` のときだけ)
-- **ビルド**: CMake 4.2+ (Visual Studio 2026)
-
 ## ビルド方法
 
 ```bash
