@@ -143,7 +143,10 @@ private:
     // worker が結果を置く受け箱。worker のタスクが共有して持つので、監視より長生きできる。
     // 知らせは投函ではなくイベントにする (フォルダの通知と同じ待ちに載せる)。
     struct Inbox {
-        void Put(WorkerResult result);
+        Inbox()
+        {
+            results.SetWake([this] { SetEvent(event.get()); });
+        }
         std::vector<WorkerResult> Take();
 
         PostedInbox<WorkerResult> results;

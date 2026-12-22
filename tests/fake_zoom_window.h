@@ -4,7 +4,6 @@
 #include <wrl/client.h>
 #include <memory>
 #include <string>
-#include <string_view>
 #include <vector>
 
 // 拡大表示の窓に頼まれた操作の記録。窓が壊れた後も見られるよう、窓の外に置く。
@@ -32,7 +31,7 @@ struct ZoomWindowLog {
 // 窓を作らない拡大表示 (本物は開くと前面を取る)。
 class FakeZoomWindow final : public IZoomWindow {
 public:
-    FakeZoomWindow(ZoomWindowLog& log, bool dark, std::wstring_view title) : log_(log)
+    FakeZoomWindow(ZoomWindowLog& log, bool dark, const std::wstring& title) : log_(log)
     {
         ++log_.opened;
         log_.alive = true;
@@ -55,7 +54,7 @@ public:
     {
         ++log_.front;
     }
-    void SetTitle(std::wstring_view title) override
+    void SetTitle(const std::wstring& title) override
     {
         log_.title = title;
     }
@@ -103,7 +102,7 @@ private:
 // ZoomViewer::WindowFactory。工場は関数ポインタで状態を持てないので、static に置いた記録 Log に書く。
 template <ZoomWindowLog& Log>
 std::unique_ptr<IZoomWindow> OpenFakeZoomWindow(HWND, ID3D11Device*, ID2D1Device*, IDWriteFactory*, IWICImagingFactory*, bool dark,
-                                                std::wstring_view title, std::move_only_function<void()>)
+                                                const std::wstring& title, std::move_only_function<void()>)
 {
     return Log.fail_open ? nullptr : std::make_unique<FakeZoomWindow>(Log, dark, title);
 }

@@ -129,35 +129,20 @@ inline constexpr std::string_view kHtmlSuffix = "<!--EndFragment-->\r\n</body>\r
 
 } // namespace cf_html_detail
 
-constexpr size_t CfHtmlPayloadSize(size_t fragment_size) noexcept
-{
-    using namespace cf_html_detail;
-    return kHeaderSize + kHtmlPrefix.size() + fragment_size + kHtmlSuffix.size();
-}
-
-// dst に CfHtmlPayloadSize(fragment.size()) バイトの CF_HTML ペイロードを書く (NUL 終端は含まない)。
-inline void WriteCfHtmlPayload(char* dst, std::string_view fragment_utf8) noexcept
+// CF_HTML ペイロードを GlobalAlloc 先に直接組み立てる (中間 std::string のコピーを持たない)。
+inline UniqueGlobalMem BuildGlobalCfHtml(std::string_view fragment_utf8) noexcept
 {
     using namespace cf_html_detail;
     const size_t start_html = kHeaderSize;
     const size_t start_fragment = start_html + kHtmlPrefix.size();
     const size_t end_fragment = start_fragment + fragment_utf8.size();
     const size_t end_html = end_fragment + kHtmlSuffix.size();
-    char* p = std::format_to(dst, kHeaderFormat, start_html, end_html, start_fragment, end_fragment);
-    assert(p == dst + kHeaderSize);
-    p = std::ranges::copy(kHtmlPrefix, p).out;
-    p = std::ranges::copy(fragment_utf8, p).out;
-    std::ranges::copy(kHtmlSuffix, p);
-}
-
-// CF_HTML ペイロードを GlobalAlloc 先に直接組み立てる (中間 std::string のコピーを持たない)。
-inline UniqueGlobalMem BuildGlobalCfHtml(std::string_view fragment_utf8) noexcept
-{
-    const size_t size = CfHtmlPayloadSize(fragment_utf8.size());
-    return AllocGlobalFilled(size + 1, [&](void* p) noexcept {
-        auto* dst = static_cast<char*>(p);
-        WriteCfHtmlPayload(dst, fragment_utf8);
-        dst[size] = '\0';
+    return AllocGlobalFilled(end_html + 1, [&](void* dst) noexcept {
+        char* p = std::format_to(static_cast<char*>(dst), kHeaderFormat, start_html, end_html, start_fragment, end_fragment);
+        assert(p == static_cast<char*>(dst) + kHeaderSize);
+        p = std::ranges::copy(kHtmlPrefix, p).out;
+        p = std::ranges::copy(fragment_utf8, p).out;
+        *std::ranges::copy(kHtmlSuffix, p).out = '\0';
         return true;
     });
 }

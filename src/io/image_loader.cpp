@@ -64,7 +64,7 @@ void ImageLoader::Init(IWICImagingFactory* wic, HWND hwnd, TaskScheduler& schedu
     wic_factory_ = wic;
     hwnd_ = hwnd;
     scheduler_ = &scheduler;
-    wake_ = std::move(wake);
+    completed_.SetWake(std::move(wake));
 }
 
 void ImageLoader::SetRenderTarget(ID2D1RenderTarget* rt)
@@ -186,9 +186,7 @@ void ImageLoader::QueueDecode(const std::wstring& abs_path, UINT max_width_px, b
         }
         result.path = std::move(path);
 
-        if (completed_.Push(std::move(result)) && wake_) {
-            wake_();
-        }
+        completed_.Push(std::move(result));
     });
 }
 

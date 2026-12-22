@@ -78,7 +78,6 @@ struct SettingsDialog : PopupWindow<SettingsDialog> {
 
     // PopupWindow から呼ばれる。
     void PaintContent();
-    bool UpdateHover(float x, float y);
     void OnPress(UINT msg, float x, float y);
 
     std::optional<size_t> hovered;

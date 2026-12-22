@@ -178,13 +178,6 @@ void FileWatcher::CheckForChanges()
     }
 }
 
-void ImageFolderWatcher::Inbox::Put(WorkerResult result)
-{
-    if (results.Push(std::move(result))) {
-        SetEvent(event.get());
-    }
-}
-
 std::vector<ImageFolderWatcher::WorkerResult> ImageFolderWatcher::Inbox::Take()
 {
     // 倒してから取り出す。逆だと、その間に空の受け箱へ入った結果のシグナルを消してしまう。
@@ -198,7 +191,7 @@ bool ImageFolderWatcher::PostOpen(uint64_t folder_id, std::wstring dir)
     if (!inbox_) {
         inbox_ = std::make_shared<Inbox>();
     }
-    if (!scheduler_->Post([inbox = inbox_, folder_id, dir = std::move(dir)] { inbox->Put({ .folder_id = folder_id, .read = OpenDirectoryRead(dir) }); })) {
+    if (!scheduler_->Post([inbox = inbox_, folder_id, dir = std::move(dir)] { inbox->results.Push({ .folder_id = folder_id, .read = OpenDirectoryRead(dir) }); })) {
         return false;
     }
     ++awaited_results_;

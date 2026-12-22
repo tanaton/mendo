@@ -42,7 +42,7 @@ public:
     // 図か画像を出している (読み込み中でも、画像を外して読み直しを待つ間でもない)。
     virtual bool HasContent() const noexcept = 0;
     virtual void BringToFront() const noexcept = 0;
-    virtual void SetTitle(std::wstring_view title) = 0;
+    virtual void SetTitle(const std::wstring& title) = 0;
     // ボタンのツールチップ・読み込み中の文言を、表示中の言語にする (タイトルは SetTitle)。
     virtual void ApplyLanguage() = 0;
     virtual void SetDarkMode(bool dark) = 0;
@@ -71,7 +71,7 @@ public:
     // 分の commit が閉じた後も残った。数式の形 (MathDrawing::Shape) はファクトリごとに作るので、本体と同じファクトリで
     // 描くと本体と交互に作り直さない。本体のデバイスで作った画像のビットマップも、そのまま描ける。
     static std::unique_ptr<IZoomWindow> Open(HWND owner, ID3D11Device* d3d, ID2D1Device* device, IDWriteFactory* dw, IWICImagingFactory* wic,
-                                             bool dark, std::wstring_view title, std::move_only_function<void()> on_close);
+                                             bool dark, const std::wstring& title, std::move_only_function<void()> on_close);
     // 窓も壊す。
     ~ZoomWindow() override;
     ZoomWindow(const ZoomWindow&) = delete;
@@ -88,7 +88,7 @@ public:
         return image ? image->bitmap != nullptr : std::holds_alternative<DiagramContent>(content_);
     }
     void BringToFront() const noexcept override;
-    void SetTitle(std::wstring_view title) override;
+    void SetTitle(const std::wstring& title) override;
     void ApplyLanguage() override;
     void SetDarkMode(bool dark) override;
     void ShowLoading() override;
@@ -123,8 +123,16 @@ private:
 
     ZoomWindow(ID3D11Device* d3d, ID2D1Device* device, IDWriteFactory* dw, IWICImagingFactory* wic, std::move_only_function<void()> on_close);
     static LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wparam, LPARAM lparam);
-    // 扱ったメッセージは true を返し、result に戻り値を入れる。
-    bool HandleMessage(UINT msg, WPARAM wparam, LPARAM lparam, LRESULT& result);
+    // 既定の処理に回すなら nullopt。
+    std::optional<LRESULT> HandleMessage(UINT msg, WPARAM wparam, LPARAM lparam);
+    void OnWheel(UINT msg, WPARAM wparam);
+    void OnLButtonDown(LPARAM lparam);
+    void OnMouseMove(LPARAM lparam);
+    void OnLButtonUp(LPARAM lparam);
+    // 使うキーなら true。
+    bool OnKeyDown(WPARAM key);
+    // キーの配置に依らず、打った文字で倍率を変える。使う文字なら true。
+    bool OnChar(WPARAM ch);
 
     bool EnsureTarget();
     // 描画先とスワップチェーンを捨てる (デバイスロストとデバイスの差し替え)。次の描画で作り直す。
@@ -257,7 +265,7 @@ class ZoomViewer {
 public:
     // 窓を開く。開けなければ null。本番は ZoomWindow::Open で、テストは窓を作らない実装を返す。
     using WindowFactory = std::unique_ptr<IZoomWindow> (*)(HWND owner, ID3D11Device* d3d, ID2D1Device* device, IDWriteFactory* dw,
-                                                           IWICImagingFactory* wic, bool dark, std::wstring_view title,
+                                                           IWICImagingFactory* wic, bool dark, const std::wstring& title,
                                                            std::move_only_function<void()> on_close);
     // ID3D11Device をヘッダに持ち込まないよう、作る・壊すは zoom_viewer.cpp で行う。
     ZoomViewer();

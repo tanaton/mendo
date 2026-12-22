@@ -155,6 +155,7 @@ void MermaidRenderer::Init(HWND hwnd, ID2D1Factory* d2d, IWICImagingFactory* wic
     dw_factory_ = dw;
     bg_scheduler_ = &bg_scheduler;
     make_engine_ = std::move(make_engine);
+    job_results_.SetWake(std::move(hooks.wake));
     hooks_ = std::move(hooks);
 }
 
@@ -261,9 +262,7 @@ void MermaidRenderer::PostJob(RenderRequest req, JobWork kind, Work work)
     bg_scheduler_->Post([this, job = Job{ .req = std::move(req), .work = kind, .stale = stale }, work = std::move(work),
                          guard = latch_.Acquire()]() mutable {
         job.outcome = job.stale.Changed() ? JobOutcome{ JobDropped{} } : work(job);
-        if (job_results_.Push(std::move(job)) && hooks_.wake) {
-            hooks_.wake();
-        }
+        job_results_.Push(std::move(job));
     });
 }
 

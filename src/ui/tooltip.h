@@ -70,7 +70,7 @@ public:
     Tooltip& operator=(const Tooltip&) = delete;
 
     void Init(HWND parent_hwnd, UINT_PTR timer_id);
-    // 出ていれば隠し、text を TOOLTIP_DELAY_MS 後に出す。空なら隠すだけ。
+    // 出ていれば隠し、text を少し待ってから出す。空なら隠すだけ。
     void Arm(std::wstring_view text);
     // 次に Arm されるまで出さない。
     void Dismiss()

@@ -159,7 +159,7 @@ public:
 
     void SetWake(WorkerWake wake)
     {
-        wake_ = std::move(wake);
+        results_.SetWake(std::move(wake));
     }
     void SetDocument(std::shared_ptr<const DocumentData> doc);
     bool Defer(std::span<const Node> nodes, size_t node, const NodeLayoutEntry& entry, float max_width);
@@ -185,7 +185,6 @@ private:
     std::vector<Running> running_;
     uint64_t last_job_ = 0;
     PostedInbox<Result> results_;
-    WorkerWake wake_;
     WorkerLatch latch_;
 };
 

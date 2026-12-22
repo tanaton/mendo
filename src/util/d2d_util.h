@@ -203,7 +203,8 @@ public:
     WindowSwapTarget(const WindowSwapTarget&) = delete;
     WindowSwapTarget& operator=(const WindowSwapTarget&) = delete;
 
-    bool Create(ID3D11Device* d3d, ID2D1Device* device, HWND hwnd, UINT width, UINT height, float dpi, Mode mode);
+    // hwnd のクライアント領域の大きさで作る。
+    bool Create(ID3D11Device* d3d, ID2D1Device* device, HWND hwnd, float dpi, Mode mode);
     bool Resize(UINT width, UINT height, float dpi);
     bool EndDrawAndPresent();
     void Reset() noexcept;

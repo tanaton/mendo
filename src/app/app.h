@@ -37,6 +37,7 @@ struct Strings;
 }
 
 class Win32Window;
+struct PopupEnv;
 
 struct SystemCursors {
     // PointerCursor の順。

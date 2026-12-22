@@ -1672,16 +1672,16 @@ void App::OnContextMenu(int screen_x, int screen_y)
         .on_zoom = [this, zoom_pane](ZoomDirection direction) { Dispatch(ZoomAction{ direction, 1, zoom_pane }); },
     };
 
-    switch (const int cmd = ContextMenu::Show(hwnd_, params); cmd) {
-    case IDM_NEW_WINDOW:
+    switch (const MenuCommand cmd = ContextMenu::Show(hwnd_, params)) {
+    case MenuCommand::NewWindow:
         // 項目の外なら空のまま渡し、表示中の文書を開かせる。
         OpenInNewWindow(entry_path);
         break;
-    case IDM_NAV_BACK:
-    case IDM_NAV_FORWARD:
-        Dispatch(NavigateHistoryAction{ .forward = cmd == IDM_NAV_FORWARD });
+    case MenuCommand::NavBack:
+    case MenuCommand::NavForward:
+        Dispatch(NavigateHistoryAction{ .forward = cmd == MenuCommand::NavForward });
         break;
-    case IDM_EDIT_FILE: {
+    case MenuCommand::EditFile: {
         // メニューを開いている間もメッセージは回り、文書が差し替わりうるので確かめ直す。
         const auto& file_path = state_.document.doc.GetFilePath();
         if (IsEditableTextFile(file_path)) {
@@ -1689,17 +1689,17 @@ void App::OnContextMenu(int screen_x, int screen_y)
         }
         break;
     }
-    case IDM_COPY:
-    case IDM_COPY_FORMATTED:
-        RunCommand(cmd == IDM_COPY_FORMATTED ? AppCommand::CopyFormatted : AppCommand::Copy);
+    case MenuCommand::Copy:
+    case MenuCommand::CopyFormatted:
+        RunCommand(cmd == MenuCommand::CopyFormatted ? AppCommand::CopyFormatted : AppCommand::Copy);
         break;
-    case IDM_TOGGLE_DARK_MODE:
+    case MenuCommand::ToggleDarkMode:
         RunCommand(AppCommand::ToggleDarkMode);
         break;
-    case IDM_TOGGLE_FILE_PANE:
+    case MenuCommand::ToggleFilePane:
         Dispatch(TogglePaneAction{ PaneTarget::File });
         break;
-    case IDM_TOGGLE_TOC_PANE:
+    case MenuCommand::ToggleTocPane:
         Dispatch(TogglePaneAction{ PaneTarget::Toc });
         break;
     default:

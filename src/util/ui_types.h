@@ -7,10 +7,6 @@
 #include <d2d1.h>
 #include <dwrite.h>
 
-struct Theme;
-struct ID3D11Device;
-struct ID2D1Device;
-
 // ポップアップのモーダルループを本体のメッセージループと同じ待ち方 (ファイル監視・空き時間の仕事・フレーム待ち) で回す。
 // メッセージだけを待つと、本体のループが待っているイベントと空き時間の仕事が閉じるまで止まる。
 class ModalLoop {
@@ -20,18 +16,6 @@ public:
 
 protected:
     ~ModalLoop() = default;
-};
-
-// 自前描画のポップアップ (右クリックメニュー・設定ダイアログ) を開くのに要るもの。どれも呼び出し側から借りる。
-struct PopupEnv {
-    // 本体の描画デバイス。ポップアップもこれで描き、無ければ開かない (SOFTWARE の描画先は WARP を読み込み、閉じた後も
-    // その分のメモリが残る。本体は HARDWARE が作れなければ WARP に落とすので、無いのは作り直しを待つ間くらい)。
-    ID3D11Device* d3d = nullptr;
-    ID2D1Device* device = nullptr;
-    IDWriteFactory* dwrite_factory = nullptr;
-    const Theme* theme = nullptr;
-    float dpi_scale = 1.0f;
-    ModalLoop* modal_loop = nullptr;
 };
 
 struct FileEntry {

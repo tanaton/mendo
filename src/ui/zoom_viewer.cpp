@@ -106,7 +106,7 @@ ZoomWindow::ZoomWindow(ID3D11Device* d3d, ID2D1Device* device, IDWriteFactory* d
 {}
 
 std::unique_ptr<IZoomWindow> ZoomWindow::Open(HWND owner, ID3D11Device* d3d, ID2D1Device* device, IDWriteFactory* dw, IWICImagingFactory* wic,
-                                              bool dark, std::wstring_view title, std::move_only_function<void()> on_close)
+                                              bool dark, const std::wstring& title, std::move_only_function<void()> on_close)
 {
     static const bool registered = RegisterWindowClass(
         kWindowClass.data(), WndProc, LoadIconW(GetModuleHandleW(nullptr), MAKEINTRESOURCEW(IDI_APP_ICON)), LoadCursorW(nullptr, IDC_ARROW));
@@ -115,7 +115,6 @@ std::unique_ptr<IZoomWindow> ZoomWindow::Open(HWND owner, ID3D11Device* d3d, ID2
         return nullptr;
     }
     std::unique_ptr<ZoomWindow> view(new ZoomWindow(d3d, device, dw, wic, std::move(on_close)));
-    const std::wstring title_text{ title };
     const int owner_w = owner_rect.right - owner_rect.left;
     const int owner_h = owner_rect.bottom - owner_rect.top;
     const int w = MulDiv(owner_w, kSizePercent, 100);
@@ -126,7 +125,7 @@ std::unique_ptr<IZoomWindow> ZoomWindow::Open(HWND owner, ID3D11Device* d3d, ID2
         // 最小化ボタンを消さずにタスクバーのボタンを出す。
         WS_EX_APPWINDOW,
         kWindowClass.data(),
-        title_text.c_str(),
+        title.c_str(),
         WS_OVERLAPPEDWINDOW,
         owner_rect.left + (owner_w - w) / 2, owner_rect.top + (owner_h - h) / 2,
         w, h,
@@ -206,17 +205,17 @@ LRESULT CALLBACK ZoomWindow::WndProc(HWND hwnd, UINT msg, WPARAM wparam, LPARAM 
         self->hwnd_ = nullptr;
         break;
     default:
-        if (LRESULT result = 0; self->hwnd_ && self->HandleMessage(msg, wparam, lparam, result)) {
-            return result;
+        if (const auto result = self->hwnd_ ? self->HandleMessage(msg, wparam, lparam) : std::nullopt) {
+            return *result;
         }
         break;
     }
     return DefWindowProcW(hwnd, msg, wparam, lparam);
 }
 
-void ZoomWindow::SetTitle(std::wstring_view title)
+void ZoomWindow::SetTitle(const std::wstring& title)
 {
-    SetWindowTextW(hwnd_, std::wstring{ title }.c_str());
+    SetWindowTextW(hwnd_, title.c_str());
 }
 
 void ZoomWindow::ApplyLanguage()
@@ -301,12 +300,9 @@ bool ZoomWindow::EnsureTarget()
     if (!d3d_ || !device_) {
         return false;
     }
-    RECT rc{};
-    GetClientRect(hwnd_, &rc);
     // 大きさは窓に合わせて ResizeBuffers する。Present は垂直同期を待つ (HwndRenderTarget の既定と同じ。待たない
     // D2D1_PRESENT_OPTIONS_IMMEDIATELY は、スクロールバーが出て窓が縮んだ直後の 1 枚が画面に出ないことがあった)。
-    if (!target_.Create(d3d_.Get(), device_.Get(), hwnd_, static_cast<UINT>(rc.right), static_cast<UINT>(rc.bottom), Scale() * DEFAULT_DPI,
-                        WindowSwapTarget::Mode::Flip) ||
+    if (!target_.Create(d3d_.Get(), device_.Get(), hwnd_, Scale() * DEFAULT_DPI, WindowSwapTarget::Mode::Flip) ||
         FAILED(target_.dc()->CreateSolidColorBrush(D2D1::ColorF(0), &brush_))) {
         ReleaseTarget();
         return false;
@@ -722,126 +718,199 @@ ZoomWindow::Button ZoomWindow::HighlightedButton() const noexcept
     return Button::None;
 }
 
-bool ZoomWindow::HandleMessage(UINT msg, WPARAM wparam, LPARAM lparam, LRESULT& result)
+void ZoomWindow::OnWheel(UINT msg, WPARAM wparam)
 {
-    result = 0;
+    // ホイールはスクロール (GitHub と同じ)。Shift で横。倍率はボタンとキーで変える。
+    const UINT lines = WheelScrollLines();
+    const float notches = static_cast<float>(GET_WHEEL_DELTA_WPARAM(wparam)) / WHEEL_DELTA;
+    const bool horizontal = msg == WM_MOUSEHWHEEL || (GET_KEYSTATE_WPARAM(wparam) & MK_SHIFT);
+    // 1 行を矢印キーの 1 回分として SPI_GETWHEELSCROLLLINES 行 (本文のホイールの量とは違う)。
+    const float step = lines == WHEEL_PAGESCROLL ? (horizontal ? view_width_ : view_height_) * SCROLL_PAGE_FACTOR : KEY_SCROLL_LINE_AMOUNT * static_cast<float>(lines);
+    // 縦のホイールは前へ回すと上へ、横のホイールは右へ倒すと右へ。
+    const float amount = (msg == WM_MOUSEHWHEEL ? notches : -notches) * step;
+    ScrollBy(horizontal ? amount : 0.0f, horizontal ? 0.0f : amount);
+}
+
+void ZoomWindow::OnLButtonDown(LPARAM lparam)
+{
+    SetFocus(hwnd_);
+    const auto p = ToDip(lparam);
+    const Button b = HitButton(p.x, p.y);
+    tooltip_.Dismiss();
+    if (b != Button::None) {
+        if (IsEnabled(b)) {
+            pointer_ = PointerPressing{ b };
+            SetCapture(hwnd_);
+        }
+        else {
+            pointer_ = PointerOver{ b };
+        }
+        Invalidate();
+    }
+    else if (HasContent()) {
+        pointer_ = PointerDragging{ p };
+        SetCapture(hwnd_);
+        SetCursor(LoadCursorW(nullptr, IDC_SIZEALL));
+    }
+}
+
+void ZoomWindow::OnMouseMove(LPARAM lparam)
+{
+    const auto p = ToDip(lparam);
+    if (!tracking_leave_) {
+        TRACKMOUSEEVENT tme{ .cbSize = sizeof(tme), .dwFlags = TME_LEAVE, .hwndTrack = hwnd_ };
+        tracking_leave_ = TrackMouseEvent(&tme) != FALSE;
+    }
+    if (auto* drag = std::get_if<PointerDragging>(&pointer_)) {
+        const D2D1_POINT_2F last = std::exchange(drag->last, p);
+        ScrollBy(last.x - p.x, last.y - p.y);
+    }
+    else {
+        HoverAt(HitButton(p.x, p.y));
+    }
+}
+
+void ZoomWindow::OnLButtonUp(LPARAM lparam)
+{
+    if (!PointerDown()) {
+        return;
+    }
+    const auto* press = std::get_if<PointerPressing>(&pointer_);
+    const Button pressed = press ? press->button : Button::None;
+    const auto p = ToDip(lparam);
+    const Button hit = HitButton(p.x, p.y);
+    // 段階を移してから外すので、WM_CAPTURECHANGED は何もしない。
+    pointer_ = PointerIdle{};
+    if (GetCapture() == hwnd_) {
+        ReleaseCapture();
+    }
+    if (pressed != Button::None && hit == pressed) {
+        pointer_ = PointerOver{ pressed };
+        if (pressed == Button::Fit) {
+            Fit();
+        }
+        else {
+            Step(pressed == Button::ZoomIn ? 1 : -1);
+        }
+    }
+    else {
+        HoverAt(hit);
+    }
+    Invalidate();
+}
+
+bool ZoomWindow::OnKeyDown(WPARAM key)
+{
+    switch (key) {
+    case VK_ESCAPE:
+        PostMessageW(hwnd_, WM_CLOSE, 0, 0);
+        return true;
+    case VK_LEFT:
+        Scroll(SB_HORZ, SB_LINEUP);
+        return true;
+    case VK_RIGHT:
+        Scroll(SB_HORZ, SB_LINEDOWN);
+        return true;
+    case VK_UP:
+        Scroll(SB_VERT, SB_LINEUP);
+        return true;
+    case VK_DOWN:
+        Scroll(SB_VERT, SB_LINEDOWN);
+        return true;
+    case VK_PRIOR:
+        Scroll(SB_VERT, SB_PAGEUP);
+        return true;
+    case VK_NEXT:
+    case VK_SPACE:
+        Scroll(SB_VERT, SB_PAGEDOWN);
+        return true;
+    case VK_HOME:
+        ScrollTo(0.0f, 0.0f);
+        return true;
+    case VK_END:
+        Scroll(SB_VERT, SB_BOTTOM);
+        return true;
+    default:
+        return false;
+    }
+}
+
+bool ZoomWindow::OnChar(WPARAM ch)
+{
+    if (IsKeyDown(VK_CONTROL) || IsKeyDown(VK_MENU)) {
+        return false;
+    }
+    switch (ch) {
+    case L'+':
+    case L'=':
+        Step(1);
+        return true;
+    case L'-':
+        Step(-1);
+        return true;
+    case L'0':
+        if (HasContent()) {
+            Fit();
+        }
+        return true;
+    default:
+        return false;
+    }
+}
+
+std::optional<LRESULT> ZoomWindow::HandleMessage(UINT msg, WPARAM wparam, LPARAM lparam)
+{
     switch (msg) {
     case WM_PAINT:
         Paint();
-        return true;
+        return 0;
 
     case WM_ERASEBKGND:
-        result = 1;
-        return true;
+        return 1;
 
     case WM_SIZE:
         if (wparam != SIZE_MINIMIZED) {
             Layout();
         }
-        return true;
+        return 0;
 
     // 既定の処理 (移動・大きさの変更のモーダルループ) はそのまま行わせる。
     case WM_ENTERSIZEMOVE:
         sizing_ = true;
-        return false;
+        break;
     case WM_EXITSIZEMOVE:
         sizing_ = false;
         Invalidate();
-        return false;
+        break;
 
     case WM_TIMER:
-        if (wparam != kTooltipTimer) {
-            return false;
+        if (wparam == kTooltipTimer) {
+            tooltip_.OnTimer();
+            return 0;
         }
-        tooltip_.OnTimer();
-        return true;
+        break;
 
     case WM_HSCROLL:
     case WM_VSCROLL:
         Scroll(msg == WM_HSCROLL ? SB_HORZ : SB_VERT, LOWORD(wparam));
-        return true;
+        return 0;
 
     case WM_MOUSEWHEEL:
-    case WM_MOUSEHWHEEL: {
-        // ホイールはスクロール (GitHub と同じ)。Shift で横。倍率はボタンとキーで変える。
-        const UINT lines = WheelScrollLines();
-        const float notches = static_cast<float>(GET_WHEEL_DELTA_WPARAM(wparam)) / WHEEL_DELTA;
-        const bool horizontal = msg == WM_MOUSEHWHEEL || (GET_KEYSTATE_WPARAM(wparam) & MK_SHIFT);
-        // 1 行を矢印キーの 1 回分として SPI_GETWHEELSCROLLLINES 行 (本文のホイールの量とは違う)。
-        const float step = lines == WHEEL_PAGESCROLL ? (horizontal ? view_width_ : view_height_) * SCROLL_PAGE_FACTOR : KEY_SCROLL_LINE_AMOUNT * static_cast<float>(lines);
-        // 縦のホイールは前へ回すと上へ、横のホイールは右へ倒すと右へ。
-        const float amount = (msg == WM_MOUSEHWHEEL ? notches : -notches) * step;
-        ScrollBy(horizontal ? amount : 0.0f, horizontal ? 0.0f : amount);
-        return true;
-    }
+    case WM_MOUSEHWHEEL:
+        OnWheel(msg, wparam);
+        return 0;
 
-    case WM_LBUTTONDOWN: {
-        SetFocus(hwnd_);
-        const auto p = ToDip(lparam);
-        const Button b = HitButton(p.x, p.y);
-        tooltip_.Dismiss();
-        if (b != Button::None) {
-            if (IsEnabled(b)) {
-                pointer_ = PointerPressing{ b };
-                SetCapture(hwnd_);
-            }
-            else {
-                pointer_ = PointerOver{ b };
-            }
-            Invalidate();
-        }
-        else if (HasContent()) {
-            pointer_ = PointerDragging{ p };
-            SetCapture(hwnd_);
-            SetCursor(LoadCursorW(nullptr, IDC_SIZEALL));
-        }
-        return true;
-    }
+    case WM_LBUTTONDOWN:
+        OnLButtonDown(lparam);
+        return 0;
 
-    case WM_MOUSEMOVE: {
-        const auto p = ToDip(lparam);
-        if (!tracking_leave_) {
-            TRACKMOUSEEVENT tme{ .cbSize = sizeof(tme), .dwFlags = TME_LEAVE, .hwndTrack = hwnd_ };
-            tracking_leave_ = TrackMouseEvent(&tme) != FALSE;
-        }
-        if (auto* drag = std::get_if<PointerDragging>(&pointer_)) {
-            const D2D1_POINT_2F last = std::exchange(drag->last, p);
-            ScrollBy(last.x - p.x, last.y - p.y);
-        }
-        else {
-            HoverAt(HitButton(p.x, p.y));
-        }
-        return true;
-    }
+    case WM_MOUSEMOVE:
+        OnMouseMove(lparam);
+        return 0;
 
-    case WM_LBUTTONUP: {
-        if (!PointerDown()) {
-            return true;
-        }
-        const auto* press = std::get_if<PointerPressing>(&pointer_);
-        const Button pressed = press ? press->button : Button::None;
-        const auto p = ToDip(lparam);
-        const Button hit = HitButton(p.x, p.y);
-        // 段階を移してから外すので、WM_CAPTURECHANGED は何もしない。
-        pointer_ = PointerIdle{};
-        if (GetCapture() == hwnd_) {
-            ReleaseCapture();
-        }
-        if (pressed != Button::None && hit == pressed) {
-            pointer_ = PointerOver{ pressed };
-            if (pressed == Button::Fit) {
-                Fit();
-            }
-            else {
-                Step(pressed == Button::ZoomIn ? 1 : -1);
-            }
-        }
-        else {
-            HoverAt(hit);
-        }
-        Invalidate();
-        return true;
-    }
+    case WM_LBUTTONUP:
+        OnLButtonUp(lparam);
+        return 0;
 
     // ほかの窓にキャプチャを取られたら、押したボタンもドラッグも取り消す。
     case WM_CAPTURECHANGED:
@@ -849,80 +918,36 @@ bool ZoomWindow::HandleMessage(UINT msg, WPARAM wparam, LPARAM lparam, LRESULT& 
             pointer_ = PointerIdle{};
             Invalidate();
         }
-        return true;
+        return 0;
 
     case WM_MOUSELEAVE:
         tracking_leave_ = false;
         HoverAt(Button::None);
-        return true;
+        return 0;
 
     case WM_SETCURSOR:
-        if (LOWORD(lparam) != HTCLIENT) {
-            return false;
+        if (LOWORD(lparam) == HTCLIENT) {
+            SetCursor(LoadCursorW(nullptr, std::holds_alternative<PointerDragging>(pointer_) ? IDC_SIZEALL : IDC_ARROW));
+            return TRUE;
         }
-        SetCursor(LoadCursorW(nullptr, std::holds_alternative<PointerDragging>(pointer_) ? IDC_SIZEALL : IDC_ARROW));
-        result = TRUE;
-        return true;
+        break;
 
     case WM_KEYDOWN:
-        switch (wparam) {
-        case VK_ESCAPE:
-            PostMessageW(hwnd_, WM_CLOSE, 0, 0);
-            return true;
-        case VK_LEFT:
-            Scroll(SB_HORZ, SB_LINEUP);
-            return true;
-        case VK_RIGHT:
-            Scroll(SB_HORZ, SB_LINEDOWN);
-            return true;
-        case VK_UP:
-            Scroll(SB_VERT, SB_LINEUP);
-            return true;
-        case VK_DOWN:
-            Scroll(SB_VERT, SB_LINEDOWN);
-            return true;
-        case VK_PRIOR:
-            Scroll(SB_VERT, SB_PAGEUP);
-            return true;
-        case VK_NEXT:
-        case VK_SPACE:
-            Scroll(SB_VERT, SB_PAGEDOWN);
-            return true;
-        case VK_HOME:
-            ScrollTo(0.0f, 0.0f);
-            return true;
-        case VK_END:
-            Scroll(SB_VERT, SB_BOTTOM);
-            return true;
-        default:
-            return false;
+        if (OnKeyDown(wparam)) {
+            return 0;
         }
+        break;
 
-    // キーの配置に依らず、打った文字で倍率を変える。
     case WM_CHAR:
-        if (IsKeyDown(VK_CONTROL) || IsKeyDown(VK_MENU)) {
-            return false;
+        if (OnChar(wparam)) {
+            return 0;
         }
-        switch (wparam) {
-        case L'+':
-        case L'=':
-            Step(1);
-            return true;
-        case L'-':
-            Step(-1);
-            return true;
-        case L'0':
-            if (HasContent()) {
-                Fit();
-            }
-            return true;
-        default:
-            return false;
-        }
+        break;
 
     default:
-        return false;
+        break;
     }
+    return std::nullopt;
 }
 
 ZoomViewer::ZoomViewer() = default;
@@ -939,6 +964,7 @@ void ZoomViewer::Init(HWND hwnd, IDWriteFactory* dw, IWICImagingFactory* wic, Ta
     wic_ = wic;
     scheduler_ = &scheduler;
     open_window_ = open_window;
+    decoded_.SetWake(std::move(hooks.wake));
     hooks_ = std::move(hooks);
 }
 
@@ -1133,9 +1159,7 @@ void ZoomViewer::StartDecode()
         if (generation_.load() != generation) {
             return;
         }
-        if (decoded_.Push({ .generation = generation, .image = std::move(image) }) && hooks_.wake) {
-            hooks_.wake();
-        }
+        decoded_.Push({ .generation = generation, .image = std::move(image) });
     });
 }
 

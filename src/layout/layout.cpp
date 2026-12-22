@@ -95,9 +95,7 @@ bool TableMeasureJobs::Defer(std::span<const Node> nodes, size_t node, const Nod
         }
         // 測れなかった表 (table が null) も知らせ、推定の高さのまま dirty を下ろさせる (UI スレッドで測るときと同じく
         // 再試行しない)。
-        if (results_.Push(std::move(result)) && wake_) {
-            wake_();
-        }
+        results_.Push(std::move(result));
     });
     if (posted) {
         running_.push_back(std::move(r));

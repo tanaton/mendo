@@ -1,10 +1,10 @@
 #include "tooltip.h"
-#include "app_constants.h"
 #include "win32_util.h"
 #include <commctrl.h>
 
 namespace {
 constexpr UINT_PTR TOOL_ID = 1;
+constexpr UINT TOOLTIP_DELAY_MS = 500;
 
 // TTF_TRACK ツールを 1 つだけ登録し、全操作でそれを指す。
 TOOLINFOW MakeToolInfo(HWND parent) noexcept
@@ -76,7 +76,7 @@ void Tooltip::Arm(std::wstring_view text)
         phase_ = Phase::Hidden;
         return;
     }
-    SetTimer(parent_, timer_id_, app_timer::TOOLTIP_DELAY_MS, nullptr);
+    SetTimer(parent_, timer_id_, TOOLTIP_DELAY_MS, nullptr);
     phase_ = Phase::Armed;
 }
 

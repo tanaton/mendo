@@ -199,7 +199,7 @@ if(MENDO_USE_TRACY)
     target_compile_definitions(mendo_core PUBLIC MENDO_USE_TRACY)
     target_link_libraries(mendo_core PUBLIC Tracy::TracyClient)
 endif()
-# /Zc:preprocessor (__VA_OPT__ 等) は、profiler.h の MENDO_LOGF/TRACEF が利用側の TU でも展開されるので
+# /Zc:preprocessor (__VA_OPT__ 等) は、profiler.h の MENDO_TRACEF が利用側の TU でも展開されるので
 # PUBLIC で伝える (依存先の Tracy/md4c には伝わらない)。
 target_compile_options(mendo_core PUBLIC /W4 /utf-8 /Zc:preprocessor)
 

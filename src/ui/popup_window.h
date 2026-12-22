@@ -25,6 +25,18 @@ inline constexpr float POPUP_HOVER_CORNER = 4.0f;
 inline constexpr float POPUP_SEPARATOR_HEIGHT = 9.0f;
 inline constexpr wchar_t POPUP_GLYPH_CHECKMARK[] = L"\xE73E";
 
+// 自前描画のポップアップ (右クリックメニュー・設定ダイアログ) を開くのに要るもの。どれも呼び出し側から借りる。
+struct PopupEnv {
+    // 本体の描画デバイス。ポップアップもこれで描き、無ければ開かない (SOFTWARE の描画先は WARP を読み込み、閉じた後も
+    // その分のメモリが残る。本体は HARDWARE が作れなければ WARP に落とすので、無いのは作り直しを待つ間くらい)。
+    ID3D11Device* d3d = nullptr;
+    ID2D1Device* device = nullptr;
+    IDWriteFactory* dwrite_factory = nullptr;
+    const Theme* theme = nullptr;
+    float dpi_scale = 1.0f;
+    ModalLoop* modal_loop = nullptr;
+};
+
 // ポップアップはどれも同じ振る舞いにし、新しいポップアップは中身だけを書けば済むようにする。
 // - 開くたびに作り、閉じたら捨てる (ウィンドウ・描画先・ブラシ・書式を開いている間だけ持つ)。
 // - 本体の描画デバイスで描く。デバイスが無ければ開かず、開いている間に描けなくなったら閉じる。
@@ -38,7 +50,8 @@ inline constexpr wchar_t POPUP_GLYPH_CHECKMARK[] = L"\xE73E";
 // Derived は次を持つ。
 //   static constexpr wchar_t kClassName[];       ウィンドウクラス名
 //   void PaintContent();                         縁の内側を描く (BeginDraw / EndDraw は土台が行う)
-//   bool UpdateHover(float x, float y);          ホバーを引き直し、変わったら true
+//   T HitTest(float x, float y) const;           押せるものを返す (== で比べる値で、無ければ T{})
+//   T hovered;                                   ポインタの下の押せるもの。土台が HitTest で引き直す
 //   void OnPress(UINT msg, float x, float y);    範囲内の押下 (WM_LBUTTONDOWN / WM_RBUTTONDOWN / WM_MBUTTONDOWN)
 template <class Derived>
 struct PopupWindow {
@@ -311,7 +324,8 @@ private:
 
     void HoverAt(float x, float y)
     {
-        if (derived().UpdateHover(x, y)) {
+        if (const auto hit = derived().HitTest(x, y); hit != derived().hovered) {
+            derived().hovered = hit;
             InvalidateRect(hwnd, nullptr, FALSE);
         }
     }
@@ -397,11 +411,8 @@ private:
 
     bool CreateDeviceResources()
     {
-        RECT rc{};
         // 本体のデバイスに窓のスワップチェーンを作って描く。角を丸める region (SetWindowRgn) が効くよう、BitBlt 方式にする。
-        if (!GetClientRect(hwnd, &rc) ||
-            !swap_target.Create(d3d, device, hwnd, static_cast<UINT>(rc.right), static_cast<UINT>(rc.bottom), dpi_scale * DEFAULT_DPI,
-                                WindowSwapTarget::Mode::BitBlt)) {
+        if (!swap_target.Create(d3d, device, hwnd, dpi_scale * DEFAULT_DPI, WindowSwapTarget::Mode::BitBlt)) {
             return false;
         }
         const auto with_alpha = [](D2D1_COLOR_F c, float a) static noexcept {

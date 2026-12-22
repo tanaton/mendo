@@ -252,13 +252,17 @@ WindowSwapTarget::WindowSwapTarget() noexcept = default;
 
 WindowSwapTarget::~WindowSwapTarget() = default;
 
-bool WindowSwapTarget::Create(ID3D11Device* d3d, ID2D1Device* device, HWND hwnd, UINT width, UINT height, float dpi, Mode mode)
+bool WindowSwapTarget::Create(ID3D11Device* d3d, ID2D1Device* device, HWND hwnd, float dpi, Mode mode)
 {
     Reset();
+    RECT rc{};
+    if (!GetClientRect(hwnd, &rc)) {
+        return false;
+    }
     const bool flip = mode == Mode::Flip;
     const DXGI_SWAP_CHAIN_DESC1 desc{
-        .Width = std::max(width, 1u),
-        .Height = std::max(height, 1u),
+        .Width = std::max(static_cast<UINT>(rc.right), 1u),
+        .Height = std::max(static_cast<UINT>(rc.bottom), 1u),
         .Format = DXGI_FORMAT_B8G8R8A8_UNORM,
         .SampleDesc = { 1, 0 },
         .BufferUsage = DXGI_USAGE_RENDER_TARGET_OUTPUT,
