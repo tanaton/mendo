@@ -82,6 +82,10 @@ struct PointerHoverResult {
     PointerCursor cursor = PointerCursor::Arrow;
 };
 // maximized は最大化ボタンの文言 (元に戻す) に使う。
+// テキスト選択のドラッグ中、ポインタが本文の見えている範囲 visible の端か外にあるときに、SELECTION_SCROLL タイマーの 1 回で送る量。
+// 離れるほど速い。中にあれば 0。
+float SelectionScrollStep(const PaneRect& visible, float dip_y) noexcept;
+
 PointerHoverResult ResolvePointerHover(const AppState& state, const PaneLayout& layout, int px, int py, bool maximized);
 
 } // namespace app_controller

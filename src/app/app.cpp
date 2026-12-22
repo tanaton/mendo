@@ -635,6 +635,9 @@ void App::HandleTimer(UINT_PTR timer_id)
     case TOOLTIP:
         tooltip_.OnTimer();
         return;
+    case SELECTION_SCROLL:
+        OnSelectionScrollTimer();
+        return;
     case LOADING_ANIM:
         if (auto* spinning = std::get_if<SpinnerSpinning>(&spinner_)) {
             spinning->angle += SPINNER_ROTATION_INCREMENT;
@@ -1241,6 +1244,39 @@ App::HitResult App::HitTest(int px, int py)
     return hit_test::HitTest(app_controller::MakeMdPaneHitContext(state_, ComputePaneLayout(state_), PixelToDip(px, py)));
 }
 
+App::HitResult App::HitTestForSelection(int px, int py)
+{
+    const auto layout = ComputePaneLayout(state_);
+    const PaneRect visible = AboveSearchBar(layout.md_rect, state_.search.search_state.IsVisible());
+    auto dip = PixelToDip(px, py);
+    dip.y = std::max(visible.y, std::min(dip.y, visible.y + visible.height - 1.0f));
+    return hit_test::HitTest(app_controller::MakeMdPaneHitContext(state_, layout, dip));
+}
+
+bool App::IsTripleClick(int px, int py) const noexcept
+{
+    return double_click_time_ != 0 && static_cast<DWORD>(GetMessageTime()) - double_click_time_ <= GetDoubleClickTime() &&
+           std::abs(px - double_click_at_.x) <= GetSystemMetrics(SM_CXDOUBLECLK) / 2 &&
+           std::abs(py - double_click_at_.y) <= GetSystemMetrics(SM_CYDOUBLECLK) / 2;
+}
+
+void App::OnSelectionScrollTimer()
+{
+    POINT pt{};
+    GetCursorPos(&pt);
+    ScreenToClient(hwnd_, &pt);
+    const PaneRect visible = AboveSearchBar(ComputePaneLayout(state_).md_rect, state_.search.search_state.IsVisible());
+    const float step = state_.view.IsSelectingText() ? app_controller::SelectionScrollStep(visible, PixelToDip(pt.x, pt.y).y) : 0.0f;
+    if (step == 0.0f) {
+        KillTimer(app_timer::Id::SELECTION_SCROLL);
+        selection_scrolling_ = false;
+        return;
+    }
+    // 見えている端まで選んでから送る。送った先は次の回に、描いて計測を終えた位置で選ぶ。
+    OnMouseMove(pt.x, pt.y);
+    Dispatch(SelectionScrollAction{ step });
+}
+
 void App::OnLButtonDown(int px, int py, bool is_double_click)
 {
     const auto dip = PixelToDip(px, py);
@@ -1298,7 +1334,7 @@ void App::OnLButtonUp(int px, int py)
     }
     const int dx = px - select->click_x;
     const int dy = py - select->click_y;
-    const auto hit = HitTest(px, py);
+    const auto hit = HitTestForSelection(px, py);
     const bool small_click = (dx * dx + dy * dy) < CLICK_DISTANCE_THRESHOLD_SQ;
     Dispatch(LeftDragEndedAction{ hit.node_index, hit.text_pos });
     if (!small_click || state_.view.viewport.GetSelection().active()) {
@@ -1328,9 +1364,14 @@ void App::OnMouseMove(int px, int py)
         action.search_caret = SearchInputPosAt(dip.x);
     }
     else if (state_.view.IsSelectingText()) {
-        const auto hit = HitTest(px, py);
+        const auto hit = HitTestForSelection(px, py);
         action.node_index = hit.node_index;
         action.text_pos = hit.text_pos;
+        const PaneRect visible = AboveSearchBar(ComputePaneLayout(state_).md_rect, state_.search.search_state.IsVisible());
+        if (!selection_scrolling_ && app_controller::SelectionScrollStep(visible, dip.y) != 0.0f) {
+            selection_scrolling_ = true;
+            SetTimer(app_timer::Id::SELECTION_SCROLL, app_timer::SELECTION_SCROLL_MS);
+        }
     }
     Dispatch(action);
 }
@@ -1544,9 +1585,16 @@ void App::HandleMdPaneClick(float dip_x, float dip_y, int px, int py, bool is_do
         if (is_double_click) {
             // 単語はカーソル下の文字で決める。文字の上でない (行末より右等) ときはキャレット位置で決める。
             Dispatch(SelectWordAction{ hit.node_index, hit.char_pos != hit_test::HitResult::kNoChar ? hit.char_pos : hit.text_pos });
+            double_click_time_ = static_cast<DWORD>(GetMessageTime());
+            double_click_at_ = { px, py };
             return;
         }
-        Dispatch(TextSelectionStartedAction{ hit.node_index, hit.text_pos, px, py });
+        if (IsTripleClick(px, py)) {
+            Dispatch(SelectLineAction{ hit.node_index, hit.text_pos });
+            double_click_time_ = 0;
+            return;
+        }
+        Dispatch(TextSelectionStartedAction{ hit.node_index, hit.text_pos, px, py, IsKeyDown(VK_SHIFT) });
         return;
     }
     }

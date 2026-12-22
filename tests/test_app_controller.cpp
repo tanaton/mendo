@@ -64,6 +64,10 @@ TEST(AppControllerTest, HandleKeyDown)
         { "PageDown", { .key = VK_NEXT }, KeyScrollAction{ ScrollType::PageDown } },
         { "Home", { .key = VK_HOME }, KeyScrollAction{ ScrollType::Home } },
         { "End", { .key = VK_END }, KeyScrollAction{ ScrollType::End } },
+        { "Ctrl+Home", { .key = VK_HOME, .ctrl = true }, KeyScrollAction{ ScrollType::Home } },
+        { "Ctrl+End", { .key = VK_END, .ctrl = true }, KeyScrollAction{ ScrollType::End } },
+        { "Space", { .key = VK_SPACE }, KeyScrollAction{ ScrollType::PageDown } },
+        { "Shift+Space", { .key = VK_SPACE, .shift = true }, KeyScrollAction{ ScrollType::PageUp } },
 
         { "F1", { .key = VK_F1 }, ShowHelpAction{} },
         { "F5", { .key = VK_F5 }, AppCommand::Reload },
@@ -150,6 +154,8 @@ TEST(AppControllerTest, HandleSearchEditKeyDown)
         { "Shift+Right", { .key = VK_RIGHT, .shift = true }, std::nullopt },
         { "Ctrl+Left", { .key = VK_LEFT, .ctrl = true }, std::nullopt },
         { "Home", { .key = VK_HOME }, std::nullopt },
+        { "Ctrl+Home", { .key = VK_HOME, .ctrl = true }, std::nullopt },
+        { "Space", { .key = VK_SPACE }, std::nullopt },
         { "End", { .key = VK_END }, std::nullopt },
         { "Backspace", { .key = VK_BACK }, std::nullopt },
         { "Delete", { .key = VK_DELETE }, std::nullopt },
@@ -299,6 +305,17 @@ TEST_F(PointerHitTest, TocPaneHeaderButtonAndItem)
     // 他のペインのホバーは既定値のまま返して解除させる。
     EXPECT_EQ(on_item.hover.side_index[std::to_underlying(PaneTarget::File)], -1);
     EXPECT_EQ(on_item.hover.h_block, -1);
+}
+
+TEST(AppControllerTest, SelectionScrollStepGrowsOutsideVisibleRange)
+{
+    constexpr PaneRect visible{ .x = 0.0f, .y = 32.0f, .width = 400.0f, .height = 500.0f };
+    EXPECT_EQ(app_controller::SelectionScrollStep(visible, 32.0f), 0.0f);
+    EXPECT_EQ(app_controller::SelectionScrollStep(visible, 529.0f), 0.0f);
+    EXPECT_LT(app_controller::SelectionScrollStep(visible, 20.0f), 0.0f);
+    // 最大化した窓では、下端の 1px 手前までしか動けない。
+    EXPECT_GT(app_controller::SelectionScrollStep(visible, 531.0f), 0.0f);
+    EXPECT_GT(app_controller::SelectionScrollStep(visible, 580.0f), app_controller::SelectionScrollStep(visible, 540.0f));
 }
 
 // クリックはヘッダー (ボタンの外も消費する)、スクロールバー、項目の順に見る。

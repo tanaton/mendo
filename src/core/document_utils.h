@@ -38,6 +38,8 @@ struct NodeWordRange {
     }
 };
 NodeWordRange FindNodeWordBoundaries(std::span<const Node> nodes, size_t node, uint32_t pos) noexcept;
+// node のテキストで pos のある行 (改行を含まない)。表はセルの中に限る。
+WordBoundary FindLineBoundaries(const Node& node, uint32_t pos) noexcept;
 
 // node の text_pos にあるリンク・画像。表は linearized 形式 (concat_text) の offset で、セルの区切り文字には当たらない。
 struct LinkHit {

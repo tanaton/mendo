@@ -51,6 +51,11 @@ struct SelectWordAction {
     int node_index;
     uint32_t text_pos;
 };
+// 3 回クリックで、位置のある行 (改行まで。表はセルの中) を選ぶ。
+struct SelectLineAction {
+    int node_index;
+    uint32_t text_pos;
+};
 struct ClearSelectionAction {};
 
 struct TogglePaneAction {
@@ -173,6 +178,12 @@ struct TextSelectionStartedAction {
     uint32_t text_pos;
     int click_x;
     int click_y;
+    // Shift+クリック。前の起点から、押した位置まで選ぶ。
+    bool extend = false;
+};
+// テキスト選択のドラッグ中の自動スクロール。
+struct SelectionScrollAction {
+    float delta;
 };
 struct RightClickGestureStartedAction {
     float dip_x;
@@ -281,6 +292,7 @@ using AppAction = std::variant<
     MouseWheelAction,
     SelectAllAction,
     SelectWordAction,
+    SelectLineAction,
     ClearSelectionAction,
     TogglePaneAction,
     ZoomAction,
@@ -300,6 +312,7 @@ using AppAction = std::variant<
     MdScrollbarDragStartedAction,
     PaneScrollbarDragStartedAction,
     TextSelectionStartedAction,
+    SelectionScrollAction,
     RightClickGestureStartedAction,
     RightClickGestureMovedAction,
     RightClickGestureCompletedAction,

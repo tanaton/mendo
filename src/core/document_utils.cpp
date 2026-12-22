@@ -248,6 +248,29 @@ NodeWordRange FindNodeWordBoundaries(std::span<const Node> nodes, size_t node, u
     return r;
 }
 
+WordBoundary FindLineBoundaries(const Node& node, uint32_t pos) noexcept
+{
+    const std::string_view text = node.GetText();
+    size_t begin = 0;
+    size_t end = text.size();
+    if (const auto* tbl = node.table_data()) {
+        const size_t cell = tbl->CellIndexAt(pos);
+        if (cell >= tbl->CellCount()) {
+            return {};
+        }
+        begin = tbl->cell_text_starts[cell];
+        end = begin + tbl->CellLength(cell);
+    }
+    const size_t at = std::clamp<size_t>(pos, begin, end);
+    if (const size_t before = text.substr(begin, at - begin).rfind('\n'); before != std::string_view::npos) {
+        begin += before + 1;
+    }
+    if (const size_t after = text.substr(at, end - at).find('\n'); after != std::string_view::npos) {
+        end = at + after;
+    }
+    return { static_cast<uint32_t>(begin), static_cast<uint32_t>(end) };
+}
+
 namespace {
 
 // text_equal は、テキスト (表なら NodeTableData を除く) が一致すると分かっているとき true。

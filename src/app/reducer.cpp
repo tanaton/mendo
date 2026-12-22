@@ -527,6 +527,12 @@ void MoveSplitterDrag(ReduceContext& c, PaneTarget pane, float dip_x)
     Invalidate(c);
 }
 
+void SetSelectionAnchor(ViewState& view, int node, uint32_t pos) noexcept
+{
+    view.anchor_node = node;
+    view.anchor_pos = pos;
+}
+
 void MoveTextSelectionDrag(ReduceContext& c, const left_drag::TextSelect& drag, int node_index, uint32_t text_pos)
 {
     if (node_index < 0) {
@@ -615,12 +621,31 @@ void On(ReduceContext& c, const TextSelectionStartedAction& a)
     if (a.node_index < 0) {
         return;
     }
-    auto& viewport = c.state.view.viewport;
-    const bool had_selection = viewport.GetSelection().active();
+    auto& view = c.state.view;
+    auto& viewport = view.viewport;
+    const TextSelection selection = viewport.GetSelection();
+    const bool had_selection = selection.active();
+    if (a.extend && view.anchor_node < 0 && had_selection) {
+        SetSelectionAnchor(view, selection.start_node, selection.start_pos);
+    }
+    if (a.extend && view.anchor_node >= 0) {
+        const left_drag::TextSelect drag{ .node = view.anchor_node, .pos = view.anchor_pos, .click_x = a.click_x, .click_y = a.click_y };
+        view.drag = drag;
+        MoveTextSelectionDrag(c, drag, a.node_index, a.text_pos);
+        return;
+    }
     viewport.ClearSelection();
-    c.state.view.drag = left_drag::TextSelect{ .node = a.node_index, .pos = a.text_pos, .click_x = a.click_x, .click_y = a.click_y };
+    SetSelectionAnchor(view, a.node_index, a.text_pos);
+    view.drag = left_drag::TextSelect{ .node = a.node_index, .pos = a.text_pos, .click_x = a.click_x, .click_y = a.click_y };
     if (had_selection) {
         Invalidate(c);
+    }
+}
+
+void On(ReduceContext& c, const SelectionScrollAction& a)
+{
+    if (c.state.view.IsSelectingText()) {
+        c.state.view.viewport.DirectScrollBy(a.delta, MdMaxScroll(c.state));
     }
 }
 
@@ -875,6 +900,7 @@ void On(ReduceContext& c, const OpenDirectoryAction& a)
 void On(ReduceContext& c, const SelectAllAction&)
 {
     c.state.view.viewport.SelectAll(c.state.document.doc.GetNodes());
+    SetSelectionAnchor(c.state.view, -1, 0);
     Invalidate(c);
 }
 
@@ -889,6 +915,22 @@ void On(ReduceContext& c, const SelectWordAction& a)
         return;
     }
     c.state.view.viewport.SetSelection(TextSelection::MakeOrdered(static_cast<int>(wb.start_node), wb.start, static_cast<int>(wb.end_node), wb.end));
+    SetSelectionAnchor(c.state.view, static_cast<int>(wb.start_node), wb.start);
+    Invalidate(c);
+}
+
+void On(ReduceContext& c, const SelectLineAction& a)
+{
+    const Node* node = NodeAt(c.state.document.doc.GetNodes(), a.node_index);
+    if (!node) {
+        return;
+    }
+    const auto line = FindLineBoundaries(*node, a.text_pos);
+    if (!line.found()) {
+        return;
+    }
+    c.state.view.viewport.SetSelection(TextSelection::MakeOrdered(a.node_index, line.start, a.node_index, line.end));
+    SetSelectionAnchor(c.state.view, a.node_index, line.start);
     Invalidate(c);
 }
 
@@ -1060,6 +1102,7 @@ void ResetPerNodeTransientState(ReduceContext& c)
 {
     auto& view = c.state.view;
     view.viewport.ClearSelection();
+    SetSelectionAnchor(view, -1, 0);
     view.block_scroll_x.clear();
     view.hover = {};
     view.active_toc_index = -1;

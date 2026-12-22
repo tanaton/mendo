@@ -101,6 +101,9 @@ struct ViewState {
     // 目次クリック直後の同期 1 回だけ目次ペインを追従スクロールさせず、クリックした項目が動いて見失うのを防ぐ
     bool keep_toc_pane_once = false;
     LeftDragState drag;
+    // Shift+クリックで選択を伸ばすときの起点。最後に選択を始めた位置で、無ければ (-1) 今の選択の先頭から伸ばす。
+    int anchor_node = -1;
+    uint32_t anchor_pos = 0;
 
     bool HasPendingScroll() const noexcept
     {

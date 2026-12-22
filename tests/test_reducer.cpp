@@ -1111,6 +1111,55 @@ TEST_F(ReducerTest, TextSelectionStarted_WithHit_SetsAnchorAndCaptures)
     EXPECT_TRUE(HasEffect<effect::InvalidateWindow>(effects));
 }
 
+TEST_F(ReducerTest, TextSelectionStarted_ExtendKeepsAnchor)
+{
+    SetDocument(state, "Hello world\n\nSecond", L"test.md");
+
+    // 起点が無ければ、ふつうのクリックと同じ。
+    Reduce(state, TextSelectionStartedAction{ 0, 6u, 0, 0, true });
+    EXPECT_FALSE(state.view.viewport.GetSelection().active());
+    Reduce(state, LeftDragEndedAction{ 0, 6u });
+
+    Reduce(state, TextSelectionStartedAction{ 1, 3u, 0, 0, true });
+    EXPECT_EQ(state.view.viewport.GetSelection(), TextSelection::MakeOrdered(0, 6, 1, 3));
+    EXPECT_TRUE(state.view.IsSelectingText());
+    Reduce(state, LeftDragEndedAction{ 1, 3u });
+
+    // 起点の手前へ伸ばしても、起点は動かない。
+    Reduce(state, TextSelectionStartedAction{ 0, 1u, 0, 0, true });
+    EXPECT_EQ(state.view.viewport.GetSelection(), TextSelection::MakeOrdered(0, 1, 0, 6));
+    Reduce(state, LeftDragEndedAction{ 0, 1u });
+
+    // すべて選択の後は、選択の先頭から。
+    Reduce(state, SelectAllAction{});
+    Reduce(state, TextSelectionStartedAction{ 1, 2u, 0, 0, true });
+    EXPECT_EQ(state.view.viewport.GetSelection(), TextSelection::MakeOrdered(0, 0, 1, 2));
+}
+
+TEST_F(ReducerTest, SelectLine_SelectsBetweenBreaks)
+{
+    SetDocument(state, "first line<br>second line\n\n| a b | c |\n|---|---|\n| d e | f g |", L"test.md");
+
+    Reduce(state, SelectLineAction{ 0, 13 });
+    EXPECT_EQ(state.view.viewport.GetSelection(), TextSelection::MakeOrdered(0, 11, 0, 22));
+    Reduce(state, SelectLineAction{ 0, 10 });
+    EXPECT_EQ(state.view.viewport.GetSelection(), TextSelection::MakeOrdered(0, 0, 0, 10));
+    // 表はセルの中 ("a b\tc\nd e\tf g")。
+    Reduce(state, SelectLineAction{ 1, 7 });
+    EXPECT_EQ(state.view.viewport.GetSelection(), TextSelection::MakeOrdered(1, 6, 1, 9));
+}
+
+TEST_F(ReducerTest, SelectionScroll_OnlyWhileSelecting)
+{
+    const double before = state.view.viewport.GetScrollY();
+    Reduce(state, SelectionScrollAction{ 20.0f });
+    EXPECT_EQ(state.view.viewport.GetScrollY(), before);
+
+    state.view.drag = left_drag::TextSelect{ .node = 0, .pos = 0 };
+    Reduce(state, SelectionScrollAction{ 20.0f });
+    EXPECT_EQ(state.view.viewport.GetScrollY(), before + 20.0);
+}
+
 TEST_F(ReducerTest, TextSelectionStarted_NoHit_DoesNotStartDrag)
 {
     // ヒットなし（空白領域のクリック）では SetCapture もドラッグも始めず、対応する ReleaseCapture も省ける。

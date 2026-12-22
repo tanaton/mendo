@@ -271,6 +271,11 @@ private:
     bool HandleTitleBarClick(float dip_x, float dip_y);
     void HandleSearchBarClick(SearchBarHitZone zone, float dip_x, bool is_double_click);
     void HandleMdPaneClick(float dip_x, float dip_y, int px, int py, bool is_double_click);
+    // 直前のダブルクリックに続けて同じ場所を押したか (3 回クリック)。
+    bool IsTripleClick(int px, int py) const noexcept;
+    // テキスト選択のドラッグの終点。見えている範囲の外は端に寄せる (まだ見せていないところまで選ばない)。
+    HitResult HitTestForSelection(int px, int py);
+    void OnSelectionScrollTimer();
     void HandleOverlayButtonClick(const OverlayButtonHit& hit);
     // ホバー中ブロックの水平スクロールバー上ならドラッグを開始して true。
     bool TryStartBlockHScrollDrag(const MdPaneHitContext& hit_ctx, float dip_x);
@@ -370,8 +375,12 @@ private:
     SystemCursors cursors_;
     Tooltip tooltip_;
     bool in_modal_loop_ = false;
+    bool selection_scrolling_ = false;
     // 読み直しで、ファイルの監視を開き直す。やり直しになっても、監視を始めるまで残す。
     bool rewatch_ = false;
+    // 直前のダブルクリックの時刻 (GetMessageTime) と位置 (px)。3 回クリックの判定に使う。
+    DWORD double_click_time_ = 0;
+    POINT double_click_at_{};
     bool initialized_ = false;
     // 続けて呼ぶ先読みの計測 (OnDeferredLayout) の一連。組み終えたときに、取り込みと描き直しを決める。
     struct DeferredLayoutRun {

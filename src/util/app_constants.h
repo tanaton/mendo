@@ -17,6 +17,7 @@ enum class Id : UINT_PTR {
     TRIM_WORKING_SET,
     IMAGE_RELOAD,
     SCROLL_SETTLE,
+    SELECTION_SCROLL,
 };
 
 inline constexpr UINT FRAME_INTERVAL_MS = 16;         // ~60fps アニメーション用
@@ -30,6 +31,7 @@ inline constexpr UINT DEVICE_RECREATE_RETRY_MS = 500; // 描画デバイスの�
 inline constexpr UINT TRIM_WORKING_SET_DELAY_MS = 1000;
 // スクロールが止まったとみなし、図をビットマップからベクタの描画に戻すまでの時間
 inline constexpr UINT SCROLL_SETTLE_MS = 500;
+inline constexpr UINT SELECTION_SCROLL_MS = 30; // テキスト選択のドラッグ中に、端の外へ送る間隔
 
 } // namespace app_timer
 
