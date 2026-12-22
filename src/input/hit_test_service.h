@@ -57,7 +57,7 @@ struct HitResult {
 };
 
 HitResult HitTest(const MdPaneHitContext& ctx) noexcept;
-// HitTest と同じノードを返す。文字位置 (DirectWrite のヒットテストと UTF-16 変換) は求めない。
+// 点のあるノード。HitTest と違い、ノードの間や右の余白では近くのノードに寄せず -1 を返す。
 int HitNode(const MdPaneHitContext& ctx) noexcept;
 
 NavDirection NavButtonHitTest(float dip_x, float dip_y, const PaneRect& md_rect) noexcept;

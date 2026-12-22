@@ -68,6 +68,8 @@ struct DirectHit {
     int candidate = -1;
     // candidate の上端からの点の Y (MdPaneHitContext::LocalYExact)。
     double local_y = 0.0;
+    // 点が candidate の高さ (背景の下側のはみ出しを含む) の中にあるか。
+    bool inside = false;
 };
 
 DirectHit FindDirectHit(const MdPaneHitContext& ctx) noexcept
@@ -80,9 +82,9 @@ DirectHit FindDirectHit(const MdPaneHitContext& ctx) noexcept
     const auto c = static_cast<size_t>(hit.candidate);
     hit.local_y = ctx.LocalYExact(c);
     // 背景の下側のはみ出し (横スクロールバーを置く領域) もそのノードに含め、ホバーを切らさない。
-    const bool inside = hit.local_y <= ctx.cache[c].height + NodeBoxPadBottom(ctx.nodes[c], ctx.theme);
+    hit.inside = hit.local_y <= ctx.cache[c].height + NodeBoxPadBottom(ctx.nodes[c], ctx.theme);
     const NodeType type = ctx.nodes[c].type;
-    if (inside && (type == NodeType::Table || ctx.cache[c].text_layout())) {
+    if (hit.inside && (type == NodeType::Table || ctx.cache[c].text_layout())) {
         hit.node_index = hit.candidate;
     }
     return hit;
@@ -153,7 +155,7 @@ int hit_test::HitNode(const MdPaneHitContext& ctx) noexcept
         return -1;
     }
     const auto direct = FindDirectHit(ctx);
-    return direct.node_index >= 0 ? direct.node_index : ClampToNearestTextNode(ctx.nodes, direct.candidate).node_index;
+    return direct.inside ? direct.candidate : -1;
 }
 
 OverlayButtonHit hit_test::OverlayButtonHitTest(const MdPaneHitContext& ctx) noexcept

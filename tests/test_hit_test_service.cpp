@@ -185,7 +185,7 @@ TEST_F(HitTestTest, HitTest_InsideEmptyAltImageHitsImage)
     EXPECT_TRUE(image->alt.empty());
 }
 
-// ホバーは HitNode でノードだけ求めるので、HitTest と同じノードを返すこと。
+// ホバーは HitNode でノードだけ求める。ノードの上では HitTest と同じノードを返し、余白と文書の下の空白では -1。
 TEST_F(HitTestTest, HitNodeMatchesHitTestNodeIndex)
 {
     auto pr = ParseAndLayout("![](x.png)\n\nHello\n\n| a | b |\n|---|---|\n| 1 | 2 |\n\n```cpp\nint x;\n```\n\n---\n\nWorld");
@@ -193,7 +193,13 @@ TEST_F(HitTestTest, HitNodeMatchesHitTestNodeIndex)
     const double bottom = pr.cache.Bottom(pr.nodes.size() - 1) + 50.0f;
     for (float y = -10.0f; y < bottom; y += 3.0f) {
         const auto ctx = Ctx(pr, y, 50, 0);
-        EXPECT_EQ(hit_test::HitNode(ctx), hit_test::HitTest(ctx).node_index) << "y=" << y;
+        const int node = hit_test::HitNode(ctx);
+        const int i = static_cast<int>(FindFirstNodeBelow(pr.cache, y)) - 1;
+        const bool inside = i >= 0 && y <= pr.cache.Bottom(static_cast<size_t>(i)) + layout::NodeBoxPadBottom(pr.nodes[static_cast<size_t>(i)], theme_);
+        EXPECT_EQ(node, inside ? i : -1) << "y=" << y;
+        if (node >= 0 && pr.nodes[static_cast<size_t>(node)].type != NodeType::HorizontalRule) {
+            EXPECT_EQ(node, hit_test::HitTest(ctx).node_index) << "y=" << y;
+        }
     }
 }
 
