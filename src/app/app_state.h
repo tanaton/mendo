@@ -257,26 +257,30 @@ inline bool SidePaneRevealEnabled(const AppState& state, PaneTarget target) noex
 
 // window の寸法・ペイン・テーマから組む。数十回の浮動小数演算なので持たずに毎回求める。
 PaneLayout ComputePaneLayout(const AppState& state) noexcept;
+inline PaneRect MdPaneRect(const AppState& state) noexcept
+{
+    return ComputePaneLayout(state).md_rect;
+}
 // 計測 (LayoutEngine) と同じ本文の幅。推定の幅と図・画像の大きさは全経路でこれで求める (推定の幅がずれると推定し直しになる)。
 inline float MdContentWidth(const AppState& state) noexcept
 {
-    return state.theme->ContentWidth(ComputePaneLayout(state).md_rect.width);
+    return state.theme->ContentWidth(MdPaneRect(state).width);
 }
 // md_width は本文ペインの幅。配置を求め済みならその幅を渡す。
 BlockHScrollGeometry ResolveBlockHScrollGeometry(const AppState& state, int node_index, float md_width) noexcept;
 inline BlockHScrollGeometry ResolveBlockHScrollGeometry(const AppState& state, int node_index) noexcept
 {
-    return ResolveBlockHScrollGeometry(state, node_index, ComputePaneLayout(state).md_rect.width);
+    return ResolveBlockHScrollGeometry(state, node_index, MdPaneRect(state).width);
 }
 // 総コンテンツ高はアクションのペイロードで運ばず、都度導出する
 // (運ぶと、遅延レイアウト進行中にドラッグ開始と移動で別計測の値が混ざり、つまみの位置が跳ねる)。
 inline MdScrollbar MdScrollbarOf(const AppState& state) noexcept
 {
-    return MdPaneScrollbar(state.document.layout_cache, ComputePaneLayout(state).md_rect, state.theme->margin_bottom);
+    return MdPaneScrollbar(state.document.layout_cache, MdPaneRect(state), state.theme->margin_bottom);
 }
 inline MdScrollRange MdScrollRangeOf(const AppState& state) noexcept
 {
-    return MdPaneScrollRange(state.document.layout_cache, ComputePaneLayout(state).md_rect, state.theme->margin_bottom);
+    return MdPaneScrollRange(state.document.layout_cache, MdPaneRect(state), state.theme->margin_bottom);
 }
 inline double MdMaxScroll(const AppState& state) noexcept
 {

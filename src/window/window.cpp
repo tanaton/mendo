@@ -13,7 +13,6 @@
 #include <shellapi.h>
 #include <algorithm>
 #include <optional>
-#include <utility>
 
 namespace {
 

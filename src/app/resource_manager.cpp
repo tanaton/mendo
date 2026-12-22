@@ -6,6 +6,7 @@
 #include "image_loader.h"
 #include "inline_math.h"
 #include "layout_cache.h"
+#include "layout_computer.h"
 #include "mermaid_renderer_interface.h"
 #include "theme.h"
 #include "viewport_manager.h"
@@ -411,7 +412,7 @@ const std::wstring* ResourceManager::ImagePath(std::string_view src)
 void ResourceManager::DropQueuesIfJumped()
 {
     const double scroll_y = state_.view.viewport.GetScrollY();
-    const float viewport_height = ComputePaneLayout(state_).md_rect.height;
+    const float viewport_height = MdPaneRect(state_).height;
     if (viewport_height > 0.0f && std::abs(scroll_y - last_request_scroll_) > viewport_height * EVICT_BUFFER_SCREENS) {
         DropQueues();
     }
@@ -420,7 +421,7 @@ void ResourceManager::DropQueuesIfJumped()
 
 std::optional<ResourceManager::BufferedRange> ResourceManager::ComputeBufferedRange(float screens)
 {
-    const float viewport_height = ComputePaneLayout(state_).md_rect.height;
+    const float viewport_height = MdPaneRect(state_).height;
     if (viewport_height <= 0.0f) {
         return std::nullopt;
     }

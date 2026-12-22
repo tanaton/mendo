@@ -435,7 +435,7 @@ void App::OnInlineMathRequested()
 
 void App::OnTableMeasured()
 {
-    const auto placed = layout_service_.PlaceMeasuredTables(state_.document.doc, state_.document.layout_cache, ComputePaneLayout(state_).md_rect.width,
+    const auto placed = layout_service_.PlaceMeasuredTables(state_.document.doc, state_.document.layout_cache, MdPaneRect(state_).width,
                                                             table_jobs_.TakeResults());
     if (!placed.placed) {
         return;
@@ -960,7 +960,7 @@ void App::ReloadDocument(Document next, LayoutCache estimated, const UnchangedEn
     // 編集で画像が置かれた可能性があるので失敗記録は消す。
     image_loader_.ResetFailedPaths();
 
-    const PaneRect md = ComputePaneLayout(state_).md_rect;
+    const PaneRect md = MdPaneRect(state_);
 
     // 図の推定高さを前に描いた寸法で上書きし、CalcScrollYForDiff の Y 計算がずれないようにする
     const bool applied = resource_manager_.ApplyCachedHeights({ ends.head, ends.NewTailBegin() });
@@ -1116,7 +1116,7 @@ void App::SaveSession()
         session::SaveLastFilePath(config_, doc.GetFilePath());
         // ノードの無い文書でも書く。残すと前のファイルの位置がこのファイルの位置として復元される。
         const auto t = SnapshotVisibleTarget(state_);
-        session::SaveScrollPosition(config_, t.IsValid() ? t.node : -1, t.IsValid() ? t.offset : 0.0);
+        session::SaveScrollPosition(config_, t.node, t.offset);
     }
 
     session::SavePanes(config_, state_.view.panes);
@@ -1149,13 +1149,13 @@ void App::OnDestroy()
 
 int App::SearchInputPosAt(float dip_x)
 {
-    const auto sbl = SearchBarLayoutFor(state_, ComputePaneLayout(state_).md_rect);
+    const auto sbl = SearchBarLayoutFor(state_, MdPaneRect(state_));
     return renderer_.HitTestSearchInput(state_.search.query_wide, dip_x - sbl.text_left(), sbl.text_width());
 }
 
 int App::GetSearchImeX()
 {
-    const auto sbl = SearchBarLayoutFor(state_, ComputePaneLayout(state_).md_rect);
+    const auto sbl = SearchBarLayoutFor(state_, MdPaneRect(state_));
     const float x = sbl.text_left() + renderer_.SearchImeX(BuildSearchBarRenderState(state_), sbl.text_width());
     const float s = state_.window.cached_dpi_scale;
     // EDIT は GetSearchEditRect に置くので、同じ丸めの左端から数える。
@@ -1164,7 +1164,7 @@ int App::GetSearchImeX()
 
 RECT App::GetSearchEditRect()
 {
-    const auto sbl = SearchBarLayoutFor(state_, ComputePaneLayout(state_).md_rect);
+    const auto sbl = SearchBarLayoutFor(state_, MdPaneRect(state_));
     const float s = state_.window.cached_dpi_scale;
     return {
         DipToPixel(sbl.input_rect.left, s),
@@ -1300,12 +1300,12 @@ void App::OnLButtonUp(int px, int py)
 
 void App::OnMouseMove(int px, int py)
 {
-    const auto dip = PixelToDip(px, py);
-    LeftDragMovedAction action{ .dip_x = dip.x, .dip_y = dip.y };
-    // 入力欄とテキスト選択だけは、ポインタの位置を文字の位置に直して渡す。
     if (!state_.view.IsDragging()) {
         return;
     }
+    const auto dip = PixelToDip(px, py);
+    // 入力欄とテキスト選択だけは、ポインタの位置を文字の位置に直して渡す。
+    LeftDragMovedAction action{ .dip_x = dip.x, .dip_y = dip.y };
     if (std::holds_alternative<left_drag::SearchInput>(state_.view.drag)) {
         action.search_caret = SearchInputPosAt(dip.x);
     }
@@ -1775,7 +1775,7 @@ void App::FinishLayout(LayoutChange change, LayoutCaller caller)
     auto& viewport = state_.view.viewport;
     if (change == LayoutChange::Remeasure) {
         // 可視範囲を即時計測し、スクロールの目的地 (ScrollTarget) があれば scroll_y を再評価する。
-        const PaneRect md = ComputePaneLayout(state_).md_rect;
+        const PaneRect md = MdPaneRect(state_);
         layout_service_.ViewportLayout(state_.document.doc, state_.document.layout_cache, md.width, md.height);
     }
     // 計測や図の確定で内容が縮んだら、scroll_y を上限に収める。
@@ -1811,7 +1811,7 @@ void App::OnDeferredLayout()
     // 区切るたびに走査・Y の組み直し・ワーカーの待ち合わせが挟まる。
     constexpr auto kDeferredLayoutBudget = std::chrono::milliseconds(4);
 
-    const PaneRect md = ComputePaneLayout(state_).md_rect;
+    const PaneRect md = MdPaneRect(state_);
     auto& run = deferred_layout_;
     const auto batch = layout_service_.ProcessDirtyBatch(
         state_.document.doc, state_.document.layout_cache, md.width, std::chrono::steady_clock::now() + kDeferredLayoutBudget,
@@ -1834,7 +1834,7 @@ void App::OnDeferredLayout()
 
 void App::EnsureNodeLayout(int node_index)
 {
-    layout_service_.EnsureNodeLayout(state_.document.doc, state_.document.layout_cache, ComputePaneLayout(state_).md_rect.width, node_index);
+    layout_service_.EnsureNodeLayout(state_.document.doc, state_.document.layout_cache, MdPaneRect(state_).width, node_index);
 }
 
 void App::OnInlineImagesUpdated(bool pending_resolved, bool sizes_changed)

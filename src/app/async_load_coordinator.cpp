@@ -296,7 +296,7 @@ ReloadCommand ReloadScheduler::OnReloadRequested(bool selecting)
     if (selecting) {
         return Enter(Waiting{ Wait::Retry });
     }
-    return StartReload({});
+    return StartReload(/*growing_retries=*/0);
 }
 
 ReloadCommand ReloadScheduler::OnLoadStarted(bool same_file)
