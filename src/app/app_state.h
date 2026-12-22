@@ -266,6 +266,11 @@ inline PaneRect MdPaneRect(const AppState& state) noexcept
 {
     return ComputePaneLayout(state).md_rect;
 }
+// 本文ペインのうち、検索バーに隠れない部分。
+inline PaneRect VisibleMdRect(const AppState& state, const PaneLayout& layout) noexcept
+{
+    return AboveSearchBar(layout.md_rect, state.search.search_state.IsVisible());
+}
 // 計測 (LayoutEngine) と同じ本文の幅。推定の幅と図・画像の大きさは全経路でこれで求める (推定の幅がずれると推定し直しになる)。
 inline float MdContentWidth(const AppState& state) noexcept
 {

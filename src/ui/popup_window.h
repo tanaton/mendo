@@ -225,7 +225,7 @@ struct PopupWindow {
     LRESULT HandleMessage(UINT msg, WPARAM wParam, LPARAM lParam)
     {
         // マウスのメッセージの lParam はクライアント座標。キャプチャ中は窓の外で負にもなる。
-        const auto client_dip = [&] { return PixelToDip(static_cast<short>(LOWORD(lParam)), static_cast<short>(HIWORD(lParam)), dpi_scale); };
+        const auto client_at = [&] { return POINT{ static_cast<short>(LOWORD(lParam)), static_cast<short>(HIWORD(lParam)) }; };
         switch (msg) {
         case WM_PAINT: {
             PAINTSTRUCT ps;
@@ -236,7 +236,7 @@ struct PopupWindow {
         }
 
         case WM_MOUSEMOVE: {
-            const POINT at{ static_cast<short>(LOWORD(lParam)), static_cast<short>(HIWORD(lParam)) };
+            const POINT at = client_at();
             if (at.x != hover_at.x || at.y != hover_at.y) {
                 HoverAt(at);
             }
@@ -248,7 +248,8 @@ struct PopupWindow {
         case WM_MBUTTONDOWN: {
             // 押した時点で反応する。タイトルバーのボタンは押した時点で開くので、
             // 離す側 (WM_LBUTTONUP) は開いた後にキャプチャ経由で届く。それを押したことにしない。
-            const auto [x, y] = client_dip();
+            const POINT at = client_at();
+            const auto [x, y] = PixelToDip(at.x, at.y, dpi_scale);
             if (!PointInRect(x, y, DipRect{ 0.0f, 0.0f, width, height })) {
                 done = true;
                 return 0;

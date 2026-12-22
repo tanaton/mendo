@@ -276,7 +276,8 @@ void BM_ParseGiantText(benchmark::State& state)
 }
 BENCHMARK(BM_ParseGiantText)->UseManualTime()->Unit(benchmark::kMillisecond);
 
-// 改行も空白も無い 16MB の 1 行の段落。区切る位置を探す窓 (前後 2KB) を毎回調べ切る最悪の場合。
+// 16MB の 1 行の段落。ascii と cjk は改行も空白も無く、区切る位置を探す窓 (前後 2KB) を毎回調べ切る最悪の場合。colons は
+// 裸の URL や絵文字の短縮名ではない ':' が多い文。
 void BM_ParseLongLine(benchmark::State& state, std::string_view unit)
 {
     std::string md = RepeatTo(unit, 16 * 1024 * 1024);
@@ -284,6 +285,7 @@ void BM_ParseLongLine(benchmark::State& state, std::string_view unit)
     RunParse(state, md);
 }
 BENCHMARK_CAPTURE(BM_ParseLongLine, ascii, std::string_view{ "QUJDREVGR0hJSktMTU5PUFFSU1RVVldYWVo" })->UseManualTime()->Unit(benchmark::kMillisecond);
+BENCHMARK_CAPTURE(BM_ParseLongLine, colons, std::string_view{ "key: value 12:34:56 項目：値 " })->UseManualTime()->Unit(benchmark::kMillisecond);
 BENCHMARK_CAPTURE(BM_ParseLongLine, cjk, std::string_view{ "あいうえおかきくけこ日本語文章" })->UseManualTime()->Unit(benchmark::kMillisecond);
 
 // 同じ 20 万行の 1 つのコードブロック。コードを行の頭で区切ったノードの並びにする経路を通る。

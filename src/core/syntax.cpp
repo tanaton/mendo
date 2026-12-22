@@ -493,7 +493,6 @@ inline constexpr CharSet kTokenStartSet{ [](char c) static noexcept {
     constexpr std::pair<bool, char> rules[] = {
         { true,                                                               '"'  },
         { !Cfg.skip_single_quote || Cfg.triple_quote != MultilineQuote::None, '\'' },
-        { Cfg.char_literal,                                                   '\'' },
         { Cfg.line_comment_slash || Cfg.block_comment || Cfg.regex_literal,   '/'  },
         { Cfg.hash_comment || Cfg.preprocessor || Cfg.matlab_comment,         '#'  },
         { Cfg.angle_block_comment,                                            '<'  },
@@ -868,7 +867,6 @@ inline constexpr LexerConfig GO_LEXER_CONFIG{
 inline constexpr LexerConfig RUST_LEXER_CONFIG{
     .line_comment_slash = true,
     .block_comment = true,
-    .skip_single_quote = true,
     .char_literal = true,
     .macro_call = true,
 };
@@ -1368,8 +1366,7 @@ void TokenizeToml(std::string_view text, std::vector<SyntaxToken>& tokens)
             // 深さ 0 でキーを待つのは行頭だけ。
             if (depth == 0 && c == '[') {
                 const size_t eol = SkipToEol(text, i);
-                size_t e = text.substr(0, eol).find(']', i);
-                e = e < eol ? e + 1 : eol;
+                size_t e = SkipPast(text.substr(0, eol), i, "]");
                 if (e < eol && text[e] == ']') {
                     e++;
                 }

@@ -65,7 +65,9 @@ bool App::Init(HWND hwnd)
 
     // 書式とブラシを 1 回で作るため、保存済みテーマ/ズームを Renderer 初期化前に読む。
     state_.view.viewport.Zoom() = session::LoadZoomLevel(config_);
-    theme_service_.Init(session::LoadDarkMode(config_).value_or(IsSystemDarkMode()), state_.view.viewport.Zoom());
+    // OS の設定は WinRT に聞くので、保存済みなら聞かない。
+    const auto saved_dark = session::LoadDarkMode(config_);
+    theme_service_.Init(saved_dark ? *saved_dark : IsSystemDarkMode(), state_.view.viewport.Zoom());
     const Theme& theme = theme_service_.GetTheme();
     if (!renderer_.Init(hwnd_, theme)) {
         return false;
@@ -1247,7 +1249,7 @@ App::HitResult App::HitTest(int px, int py)
 App::HitResult App::HitTestForSelection(int px, int py)
 {
     const auto layout = ComputePaneLayout(state_);
-    const PaneRect visible = AboveSearchBar(layout.md_rect, state_.search.search_state.IsVisible());
+    const PaneRect visible = VisibleMdRect(state_, layout);
     auto dip = PixelToDip(px, py);
     dip.y = std::max(visible.y, std::min(dip.y, visible.y + visible.height - 1.0f));
     return hit_test::HitTest(app_controller::MakeMdPaneHitContext(state_, layout, dip));
@@ -1265,7 +1267,7 @@ void App::OnSelectionScrollTimer()
     POINT pt{};
     GetCursorPos(&pt);
     ScreenToClient(hwnd_, &pt);
-    const PaneRect visible = AboveSearchBar(ComputePaneLayout(state_).md_rect, state_.search.search_state.IsVisible());
+    const PaneRect visible = VisibleMdRect(state_, ComputePaneLayout(state_));
     const float step = state_.view.IsSelectingText() ? app_controller::SelectionScrollStep(visible, PixelToDip(pt.x, pt.y).y) : 0.0f;
     if (step == 0.0f) {
         KillTimer(app_timer::Id::SELECTION_SCROLL);
@@ -1367,7 +1369,7 @@ void App::OnMouseMove(int px, int py)
         const auto hit = HitTestForSelection(px, py);
         action.node_index = hit.node_index;
         action.text_pos = hit.text_pos;
-        const PaneRect visible = AboveSearchBar(ComputePaneLayout(state_).md_rect, state_.search.search_state.IsVisible());
+        const PaneRect visible = VisibleMdRect(state_, ComputePaneLayout(state_));
         if (!selection_scrolling_ && app_controller::SelectionScrollStep(visible, dip.y) != 0.0f) {
             selection_scrolling_ = true;
             SetTimer(app_timer::Id::SELECTION_SCROLL, app_timer::SELECTION_SCROLL_MS);
@@ -1631,7 +1633,7 @@ const FileEntry* App::FileEntryAt(float dip_x, float dip_y)
         return nullptr;
     }
     const auto hit = app_controller::ResolveSidePaneHit(state_, PaneTarget::File, ComputePaneLayout(state_), dip_x, dip_y);
-    if (hit.scrollbar || hit.item < 0) {
+    if (hit.item < 0) {
         return nullptr;
     }
     return &state_.file_explorer.GetEntries()[hit.item];

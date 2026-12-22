@@ -698,7 +698,6 @@ TEST_F(DWriteInlineImageTest, UnavailableImageShowsIconAndAlt)
     EXPECT_FLOAT_EQ(InlineRangeWidth(layout, 8, 1), 0.0f);
 }
 
-// 表のセルの画像は、収まれば原寸で列の自然幅に入る。寸法を待つ表も組み直す印を付ける。
 // セルの <br> は行を増やし、列の幅は長いほうの行で決まる。
 TEST_F(DWriteInlineImageTest, BreakInTableCellAddsLine)
 {
@@ -710,6 +709,7 @@ TEST_F(DWriteInlineImageTest, BreakInTableCellAddsLine)
     EXPECT_FLOAT_EQ(tl->cell_natural_widths[2], tl->cell_natural_widths[3]);
 }
 
+// 表のセルの画像は、収まれば原寸で列の自然幅に入る。寸法を待つ表も組み直す印を付ける。
 TEST_F(DWriteInlineImageTest, ImageInTableCellWidensColumn)
 {
     auto [nodes, cache] = ParseAndLayout("| h |\n|---|\n| ![i](i.png) |\n");

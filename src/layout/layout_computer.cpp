@@ -72,9 +72,9 @@ float GetSpacingAbove(const Node& node, const Theme& theme) noexcept
     switch (SpacingType(node)) {
     case NodeType::Heading:
         return theme.heading_spacing_above;
-    // 背景は文字の外へ余白の分だけ広がるので、その分を足して前後のブロックとの間を保つ。
+    // 背景がはみ出す分を足して、前後のブロックとの間を保つ。
     case NodeType::CodeBlock:
-        return theme.code_block_padding;
+        return NodeBoxPadTop(node, theme);
     case NodeType::Diagram:
         return theme.block_spacing_above;
     case NodeType::Paragraph:
@@ -98,7 +98,7 @@ float GetSpacingBelow(const Node& node, const Theme& theme) noexcept
         // h1/h2 は下線を描くため、下線と次行の余白を確保すべく大きめの値を返す。
         return (node.heading_level <= 2) ? theme.heading_spacing_below_h1h2 : theme.heading_spacing_below;
     case NodeType::CodeBlock:
-        return theme.paragraph_spacing + theme.code_block_padding;
+        return theme.paragraph_spacing + NodeBoxPadBottom(node, theme);
     case NodeType::Diagram:
         return theme.paragraph_spacing + theme.block_spacing_above;
     case NodeType::ListItem:

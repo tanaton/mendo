@@ -53,7 +53,6 @@ TEST(NodeLayoutEntryTest, CachedWidthIsHalfDipUnits)
 
     entry.forget_measured();
     EXPECT_EQ(entry.cached_width(), 0.0f);
-    EXPECT_FLOAT_EQ(entry.cached_width(), 0.0f);
 }
 
 // 図の高さと寸法 (DiagramEntry) は無効化で捨てない (ズーム→復帰で Mermaid 図が消える問題の再発防止)。

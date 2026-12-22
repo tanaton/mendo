@@ -2549,6 +2549,12 @@ struct KInherit {
 struct KLen {
     float v = 0.0f;
     bool pct = false; // v は 0〜1
+
+    // % は full に対して。
+    constexpr float Resolve(float full) const noexcept
+    {
+        return pct ? v * full : v;
+    }
 };
 
 enum class KDisplay : uint8_t {
@@ -3303,9 +3309,8 @@ void KatexLayout::Svg(uint32_t i, const KInherit& inh, float x0, float y0, float
             // 座標の % はビューポートに対して。viewBox の無い SVG だけで使われる。
             const auto coord = [&](std::string_view attr, float full) {
                 const auto a = child.Attr(attr);
-                const auto v = a ? ParseKLen(*a, em) : std::optional{ KLen{} };
-                return !v ? 0.0f : v->pct ? v->v * full
-                                          : v->v;
+                const auto v = a ? ParseKLen(*a, em) : std::nullopt;
+                return v ? v->Resolve(full) : 0.0f;
             };
             const float x1 = coord("x1", w), y1 = coord("y1", *h), x2 = coord("x2", w), y2 = coord("y2", *h);
             const float stroke = AttrLength(child, "stroke-width", em).value_or(1.0f);
@@ -3481,11 +3486,12 @@ KBox KatexLayout::Element(uint32_t i, const KInherit& parent, const KCtx& ctx, b
             out.items.emplace_back(MathDrawing::Rect{ own.margin_l, y, w, h, Side::Fill, false, own.background });
         }
     };
+    const MathDrawing::Color border_color = own.border_color ? own.border_color : inh.color;
     // 枠は外側の端に合わせる (MathDrawing::Rect の rule)。
     const auto rule = [&](Side side, float x, float y, float w, float h) {
         const auto k = std::to_underlying(side);
         if (own.border[k] > 0.0f) {
-            out.items.emplace_back(MathDrawing::Rect{ x, y, w, h, side, own.dashed[k], own.border_color ? own.border_color : inh.color });
+            out.items.emplace_back(MathDrawing::Rect{ x, y, w, h, side, own.dashed[k], border_color });
         }
     };
 
@@ -3545,7 +3551,7 @@ KBox KatexLayout::Element(uint32_t i, const KInherit& parent, const KCtx& ctx, b
             // 1 px より細ければ、細いほうの向きの枠として出して 1 px を残す。
             const Side side = bt < 1.0f ? Side::Top : br < 1.0f ? Side::Right
                                                                 : Side::Fill;
-            out.items.emplace_back(MathDrawing::Rect{ own.margin_l, outer_top, outer_w, outer_h, side, false, own.border_color ? own.border_color : inh.color });
+            out.items.emplace_back(MathDrawing::Rect{ own.margin_l, outer_top, outer_w, outer_h, side, false, border_color });
         }
         else {
             rule(Side::Top, own.margin_l, outer_top, outer_w, bt);
@@ -3593,7 +3599,7 @@ KBox KatexLayout::Element(uint32_t i, const KInherit& parent, const KCtx& ctx, b
 
 void KatexLayout::PlaceAbsolute(uint32_t i, const KInherit& inh, const AbsoluteFrame& frame, std::string_view parent_classes, KBox& out)
 {
-    const auto resolve = [&](const KLen& len) { return len.pct ? len.v * frame.cb_w.value_or(0.0f) : len.v; };
+    const auto resolve = [&](const KLen& len) { return len.Resolve(frame.cb_w.value_or(0.0f)); };
     const auto [own_inh, own] = Compute(i, inh);
     if (doc_.nodes[i].name == "svg") {
         const KLen width = own.width.value_or(KLen{ 1.0f, true });

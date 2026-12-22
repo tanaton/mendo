@@ -52,7 +52,6 @@ constexpr int8_t SaturateToInt8(int value) noexcept
     return static_cast<int8_t>(std::min(value, int{ std::numeric_limits<int8_t>::max() }));
 }
 
-// nodes・arena・tables・indices (NodeStorage) は、そのまま Document に渡す。
 // 裸の URL は空白か < まで続き、末尾の文の句読点と強調の記号、対になっていない ) を外す (cmark-gfm と同じ)。
 constexpr std::string_view kBareUrlTerminators = " \t\n\v\f\r<";
 constexpr std::string_view kBareUrlTrailers = "?!.,:;*_~'\")";
@@ -101,12 +100,19 @@ constexpr std::string_view FindBareUrl(std::string_view text, size_t begin, size
     return TrimBareUrl(text.substr(url_begin, end - url_begin));
 }
 
+// 絵文字の短縮名に使う文字 (:+1: や :e-mail:)。
+constexpr bool IsShortcodeChar(char c) noexcept
+{
+    return ascii_util::IsAsciiLower(c) || ascii_util::IsAsciiDigit(c) || c == '_' || c == '+' || c == '-';
+}
+
 // GitHub が残す属性付き (<br clear="all">) も改行にする。
 constexpr bool IsBrTag(std::string_view tag) noexcept
 {
     return tag.size() > 3 && ascii_util::istarts_with(tag, "<br") && std::string_view{ " \t/>" }.contains(tag[3]);
 }
 
+// nodes・arena・tables・indices (NodeStorage) は、そのまま Document に渡す。
 struct ParseContext : NodeStorage {
     std::stop_token stop_token;
     // md4c コールバックは 100MB 入力で 50 万回以上呼ばれるので、stop_requested() (atomic load) は 1024 回に 1 度見る。
@@ -420,8 +426,13 @@ struct ParseContext : NodeStorage {
                 done += url.size();
                 continue;
             }
-            const size_t close = chunk.find_first_not_of("abcdefghijklmnopqrstuvwxyz0123456789_+-", colon + 1);
-            if (close == std::string_view::npos || chunk[close] != ':') {
+            // 本文の ':' の後ろはたいてい短縮名でなく、すぐ終わる。文字の集合を渡す find_first_not_of は 1 回ごとの準備のほうが
+            // 高くつく (BM_ParseLongLine/colons)。
+            size_t close = colon + 1;
+            while (close < chunk.size() && IsShortcodeChar(chunk[close])) {
+                ++close;
+            }
+            if (close == chunk.size() || chunk[close] != ':') {
                 continue;
             }
             if (const auto emoji = EmojiShortcodeTable::Find(chunk.substr(colon + 1, close - colon - 1))) {
@@ -1439,15 +1450,15 @@ size_t ParseFrontMatter(ParseContext* ctx)
         return 0;
     }
     size_t close = body;
-    for (size_t next = body;; close = next) {
+    for (;;) {
         if (close == md.size()) {
             return 0;
         }
-        const auto [line, after] = line_at(close);
-        next = after;
+        const auto [line, next] = line_at(close);
         if (is_fence(line, "---") || is_fence(line, "...")) {
             break;
         }
+        close = next;
     }
     ctx->BeginNode(NodeType::CodeBlock);
     ctx->current_node->code_language = SyntaxLanguage::Yaml;

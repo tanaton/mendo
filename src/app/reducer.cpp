@@ -1145,19 +1145,19 @@ void On(ReduceContext& c, const DocumentReloadedAction& a)
     // ReloadSettledAction の検索し直しが終わるまで、変わらなかったノードのハイライトと件数を残す。
     c.state.search.search_state.KeepMatchesOfUnchangedNodes(a.unchanged);
     auto& view = c.state.view;
-    const auto block_scroll_x = std::exchange(view.block_scroll_x, {});
+    auto block_scroll_x = std::exchange(view.block_scroll_x, {});
     TextSelection selection = view.viewport.GetSelection();
     ResetPerNodeTransientState(c);
     // 横スクロールは新しい番号へ移して残す。変わった範囲も、ノードの数が同じなら同じブロックの編集とみなす (量は使うときに
     // 範囲へ収める)。
-    const bool same_count = a.unchanged.old_count == a.unchanged.new_count;
-    for (const auto& [node, x] : block_scroll_x) {
-        const auto old_index = static_cast<size_t>(node);
-        if (const auto mapped = a.unchanged.MapUnchanged(old_index)) {
-            view.block_scroll_x[static_cast<int>(*mapped)] = x;
-        }
-        else if (same_count && old_index < a.unchanged.new_count) {
-            view.block_scroll_x[node] = x;
+    if (a.unchanged.old_count == a.unchanged.new_count) {
+        view.block_scroll_x = std::move(block_scroll_x);
+    }
+    else {
+        for (const auto& [node, x] : block_scroll_x) {
+            if (const auto mapped = a.unchanged.MapUnchanged(static_cast<size_t>(node))) {
+                view.block_scroll_x[static_cast<int>(*mapped)] = x;
+            }
         }
     }
     // 選択は、両端のノードが変わらなければ残す。

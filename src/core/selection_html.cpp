@@ -468,7 +468,8 @@ private:
     {
         const bool ordered = node.list_ordered();
         const int32_t number = node.list_number();
-        const bool same_level = !open_.empty() && open_.back().is_list() && open_.back().indent == node.indent_level && open_.back().quote_depth == node.quote_depth;
+        // Enter が引用の深さをそろえてあり、引用の indent は -1 なので、段が同じなら同じ深さのリスト。
+        const bool same_level = !open_.empty() && open_.back().indent == node.indent_level;
         // 番号が続かない番号付きは別のリスト ("1. a" の後の "1) b" 等)。
         if (same_level && open_.back().ordered == ordered && (!ordered || open_.back().next_number == number)) {
             out_.append("</li>");

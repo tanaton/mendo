@@ -102,13 +102,13 @@ std::vector<ContextMenu::Target> ContextMenu::Targets() const
     for (const auto& item : items) {
         switch (item.type) {
         case ItemType::NavRow:
-            targets.push_back({ nav_layout.back_rect, MenuCommand::NavBack, nav_layout.back_enabled });
-            targets.push_back({ nav_layout.fwd_rect, MenuCommand::NavForward, nav_layout.fwd_enabled });
+            targets.push_back({ nav_layout.back_rect, MenuCommand::NavBack, nav_layout.back_enabled, GLYPH_BACK });
+            targets.push_back({ nav_layout.fwd_rect, MenuCommand::NavForward, nav_layout.fwd_enabled, GLYPH_FORWARD });
             break;
         case ItemType::ZoomRow:
-            targets.push_back({ zoom_layout.out_rect, MenuCommand::ZoomOut, zoom->CanStep(ZoomDirection::Out) });
-            targets.push_back({ zoom_layout.in_rect, MenuCommand::ZoomIn, zoom->CanStep(ZoomDirection::In) });
-            targets.push_back({ zoom_layout.reset_rect, MenuCommand::ZoomReset, zoom->CanStep(ZoomDirection::Reset) });
+            targets.push_back({ zoom_layout.out_rect, MenuCommand::ZoomOut, zoom->CanStep(ZoomDirection::Out), GLYPH_ZOOM_OUT });
+            targets.push_back({ zoom_layout.in_rect, MenuCommand::ZoomIn, zoom->CanStep(ZoomDirection::In), GLYPH_ZOOM_IN });
+            targets.push_back({ zoom_layout.reset_rect, MenuCommand::ZoomReset, zoom->CanStep(ZoomDirection::Reset), GLYPH_ZOOM_RESET });
             break;
         case ItemType::Text:
             targets.push_back({ item.rect, item.command, item.enabled });
@@ -224,7 +224,6 @@ void ContextMenu::PaintContent()
     for (const auto& item : items) {
         switch (item.type) {
         case ItemType::NavRow:
-            DrawNavRow();
             break;
         case ItemType::ZoomRow:
             DrawZoomRow(item);
@@ -239,34 +238,20 @@ void ContextMenu::PaintContent()
             std::unreachable();
         }
     }
-}
-
-void ContextMenu::DrawIconButton(const DipRect& rect, const wchar_t* glyph, bool enabled, bool highlighted)
-{
-    if (highlighted) {
-        FillHover(rect);
+    for (const auto& target : Targets()) {
+        if (!target.glyph) {
+            continue;
+        }
+        if (target.enabled && hovered == target.command) {
+            FillHover(target.rect);
+        }
+        DrawLabel(target.glyph, fmt_icon.Get(), target.rect, target.enabled ? brushes.text.Get() : brushes.gray.Get());
     }
-    DrawLabel(glyph, fmt_icon.Get(), rect, enabled ? brushes.text.Get() : brushes.gray.Get());
-}
-
-void ContextMenu::DrawNavRow()
-{
-    DrawIconButton(nav_layout.back_rect, GLYPH_BACK, nav_layout.back_enabled, hovered == MenuCommand::NavBack);
-    DrawIconButton(nav_layout.fwd_rect, GLYPH_FORWARD, nav_layout.fwd_enabled, hovered == MenuCommand::NavForward);
 }
 
 void ContextMenu::DrawZoomRow(const Item& item)
 {
     DrawLabel(item.text, fmt_text.Get(), { item.rect.left + PAD_X, item.rect.top, zoom_layout.out_rect.left, item.rect.bottom }, brushes.text.Get());
-
-    const auto draw_btn = [&](const DipRect& rect, const wchar_t* glyph, ZoomDirection direction, MenuCommand command) {
-        const bool enabled = zoom->CanStep(direction);
-        DrawIconButton(rect, glyph, enabled, enabled && hovered == command);
-    };
-    draw_btn(zoom_layout.out_rect, GLYPH_ZOOM_OUT, ZoomDirection::Out, MenuCommand::ZoomOut);
-    draw_btn(zoom_layout.in_rect, GLYPH_ZOOM_IN, ZoomDirection::In, MenuCommand::ZoomIn);
-    draw_btn(zoom_layout.reset_rect, GLYPH_ZOOM_RESET, ZoomDirection::Reset, MenuCommand::ZoomReset);
-
     DrawLabel(std::format(L"{}%", zoom->Percent()), fmt_text_center.Get(), zoom_layout.percent_rect, brushes.text.Get());
 }
 

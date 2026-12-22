@@ -128,13 +128,12 @@ struct ContextMenu : PopupWindow<ContextMenu> {
         DipRect rect{};
         MenuCommand command = MenuCommand::None;
         bool enabled = false;
+        const wchar_t* glyph = nullptr; // アイコンのボタンだけ
     };
     std::vector<Target> Targets() const;
     void Run(MenuCommand command);
 
-    void DrawNavRow();
     void DrawZoomRow(const Item& item);
-    void DrawIconButton(const DipRect& rect, const wchar_t* glyph, bool enabled, bool highlighted);
     void DrawTextItem(const Item& item);
 
     // 区切り・倍率の数字・押せない項目やボタンの上は None。

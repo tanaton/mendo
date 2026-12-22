@@ -218,10 +218,7 @@ TEST(Parser, BareUrlBecomesLink)
 // 長い段落を区切る位置の URL も、続きのノードに登録する。
 TEST(Parser, BareUrlAcrossChunks)
 {
-    std::string md;
-    while (md.size() < kTextChunkTarget * 3) {
-        md += "word http://localhost:3000/あ\n";
-    }
+    const std::string md = RepeatTo("word http://localhost:3000/あ\n", kTextChunkTarget * 3);
     const auto nodes = ParseNodes(md);
     ASSERT_GT(nodes.size(), 1u);
     EXPECT_TRUE(ParseInvariantsHold(md, nodes));

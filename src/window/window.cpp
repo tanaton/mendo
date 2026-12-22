@@ -13,6 +13,7 @@
 #include <shellapi.h>
 #include <algorithm>
 #include <optional>
+#include <utility>
 
 namespace {
 
@@ -22,7 +23,6 @@ constexpr wchar_t WINDOW_CLASS[] = L"mendoWindow";
 // 0xF000 以上はシステムのコマンド (SC_KEYMENU=0xF100 等) で、下位 4 bit はシステムが内部で使う (wParam & 0xFFF0 で比べる)
 // ので、0xF000 未満で下位 4 bit が 0 の値にする
 constexpr UINT SC_RESET_WINDOW = 0x0010;
-
 
 // 自前の枠の太さ (px)。WM_DPICHANGED の中でも新しい DPI の値が要るので、持たずに毎回求める。
 struct FrameMetrics {
@@ -423,15 +423,7 @@ std::optional<LRESULT> Win32Window::TryHandleMouseMessage(UINT msg, WPARAM wPara
         return 0;
 
     case WM_MOUSEMOVE:
-        if (!tracking_mouse_) {
-            TRACKMOUSEEVENT tme{};
-            tme.cbSize = sizeof(tme);
-            tme.dwFlags = TME_LEAVE;
-            tme.hwndTrack = hwnd_;
-            TrackMouseEvent(&tme);
-            tracking_mouse_ = true;
-        }
-        over_maximize_ = false;
+        EnterHover(HoverArea::Client);
         if (wParam & MK_LBUTTON) {
             app_->OnMouseMove(x, y);
         }
@@ -445,20 +437,17 @@ std::optional<LRESULT> Win32Window::TryHandleMouseMessage(UINT msg, WPARAM wPara
 
     case WM_NCMOUSEMOVE:
         if (wParam != HTMAXBUTTON) {
-            LeaveMaximizeButton();
+            LeaveHover(HoverArea::MaximizeButton);
             return std::nullopt;
         }
-        if (!std::exchange(over_maximize_, true)) {
-            TRACKMOUSEEVENT tme{ .cbSize = sizeof(tme), .dwFlags = TME_LEAVE | TME_NONCLIENT, .hwndTrack = hwnd_ };
-            TrackMouseEvent(&tme);
-        }
+        EnterHover(HoverArea::MaximizeButton);
         if (POINT pt{ x, y }; ScreenToClient(hwnd_, &pt)) {
             app_->OnMouseHover(pt.x, pt.y);
         }
         return 0;
 
     case WM_NCMOUSELEAVE:
-        LeaveMaximizeButton();
+        LeaveHover(HoverArea::MaximizeButton);
         return std::nullopt;
 
     case WM_NCLBUTTONDOWN:
@@ -474,11 +463,7 @@ std::optional<LRESULT> Win32Window::TryHandleMouseMessage(UINT msg, WPARAM wPara
         return 0;
 
     case WM_MOUSELEAVE:
-        tracking_mouse_ = false;
-        // 最大化ボタンへ移ったときは、そちらのホバーを消さない。
-        if (!over_maximize_) {
-            app_->Dispatch(MouseLeaveAction{});
-        }
+        LeaveHover(HoverArea::Client);
         return 0;
 
     case WM_SETCURSOR:
@@ -536,9 +521,23 @@ std::optional<LRESULT> Win32Window::TryHandleMouseMessage(UINT msg, WPARAM wPara
     }
 }
 
-void Win32Window::LeaveMaximizeButton()
+void Win32Window::EnterHover(HoverArea area)
 {
-    if (std::exchange(over_maximize_, false)) {
+    // 離れた知らせは 1 回送られると解除されるので、入るたびに頼む。
+    if (std::exchange(hover_area_, area) != area) {
+        TRACKMOUSEEVENT tme{ .cbSize = sizeof(tme), .dwFlags = TME_LEAVE, .hwndTrack = hwnd_ };
+        if (area == HoverArea::MaximizeButton) {
+            tme.dwFlags |= TME_NONCLIENT;
+        }
+        TrackMouseEvent(&tme);
+    }
+}
+
+void Win32Window::LeaveHover(HoverArea area)
+{
+    // 離れた知らせは隣の場所へ移った後に届くことがある。そちらのホバーは消さない。
+    if (hover_area_ == area) {
+        hover_area_ = HoverArea::None;
         app_->Dispatch(MouseLeaveAction{});
     }
 }

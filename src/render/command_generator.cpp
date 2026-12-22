@@ -519,7 +519,8 @@ void EmitSearchBar(CmdWriter w, IDWriteTextFormat* icon_fmt, IDWriteTextFormat* 
     draw_icon_btn(sbl.up_btn, L"\uE70E", sb.hovered == SearchBarHitZone::Up, nav_alpha);
     draw_icon_btn(sbl.down_btn, L"\uE70D", sb.hovered == SearchBarHitZone::Down, nav_alpha);
 
-    if (!sb.query.empty() && sb.total_matches >= 0 && sbl.count_rect.right > sbl.count_rect.left) {
+    // 検索語が無いか狭ければ、count_rect は空。
+    if (sb.total_matches >= 0 && sbl.count_rect.right > sbl.count_rect.left) {
         // 「N / M」形式で表示し、上限で打ち切ったら「N / M+」。M は上限 (SearchState::MAX_MATCHES) の桁までなので 32 wchar_t で足りる。
         constexpr size_t kCountBufLen = 32;
         wchar_t buf[kCountBufLen];
@@ -1028,10 +1029,10 @@ struct MdPaneEmitter : CmdWriter {
         const float scroll_max = geom.scroll_max();
         const float ratio = std::clamp(scroll_x / scroll_max, 0.0f, 1.0f);
         // サブピクセル位置だとアンチエイリアスが上下に漏れて thumb の太さがブレるため snap する。
-        const float thumb_x = SnapToPhysicalPixel(block_x + ratio * (track_w - thumb_w), dpi_scale);
-        const float thumb_y = SnapToPhysicalPixel(bar_y, dpi_scale);
-        const float w_snapped = SnapToPhysicalPixel(thumb_w, dpi_scale);
-        const float h_snapped = SnapToPhysicalPixel(PANE_SCROLLBAR_WIDTH, dpi_scale);
+        const float thumb_x = Snap(block_x + ratio * (track_w - thumb_w));
+        const float thumb_y = Snap(bar_y);
+        const float w_snapped = Snap(thumb_w);
+        const float h_snapped = Snap(PANE_SCROLLBAR_WIDTH);
         out.emplace_back(FillRoundedRectCmd{
             D2D1::RectF(thumb_x, thumb_y, thumb_x + w_snapped, thumb_y + h_snapped),
             h_snapped / 2.0f,
@@ -1077,11 +1078,11 @@ struct MdPaneEmitter : CmdWriter {
             return;
         }
 
-        const float bullet_x = SnapToPhysicalPixel(x - theme.list_bullet_offset * LIST_BULLET_X_FACTOR, dpi_scale);
-        const float bullet_y = SnapToPhysicalPixel(entry_text_top + first_line_h * 0.5f, dpi_scale);
+        const float bullet_x = Snap(x - theme.list_bullet_offset * LIST_BULLET_X_FACTOR);
+        const float bullet_y = Snap(entry_text_top + first_line_h * 0.5f);
         const float r = theme.list_bullet_radius;
         // 中心は物理ピクセル境界にあるので、四角の半辺も物理ピクセル単位にして辺をにじませない。
-        const float h = SnapToPhysicalPixel(r * LIST_SQUARE_HALF_FACTOR, dpi_scale);
+        const float h = Snap(r * LIST_SQUARE_HALF_FACTOR);
         switch (ListStyleIndex(node.list_depth(), kListBulletStyles)) {
         case 0:
             out.emplace_back(FillRoundedRectCmd{ SquareAround(bullet_x, bullet_y, r), r, brush });

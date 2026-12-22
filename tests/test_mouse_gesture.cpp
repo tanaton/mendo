@@ -10,7 +10,6 @@ void ExpectIdle(const MouseGesture& g)
     EXPECT_EQ(g.GetPhase(), GesturePhase::Idle);
     EXPECT_EQ(g.GetDirection(), NavDirection::None);
     EXPECT_FALSE(g.IsGestureActive());
-    EXPECT_EQ(g.GetDirection(), NavDirection::None);
     EXPECT_TRUE(g.GetTrailPoints().empty());
 }
 
@@ -76,7 +75,6 @@ TEST_F(MouseGestureTest, OverlayTogglesAsDirectionChanges)
     EXPECT_EQ(gesture_.GetDirection(), NavDirection::None);
 
     gesture_.OnMouseMove(0.0f, 100.0f);
-    EXPECT_NE(gesture_.GetDirection(), NavDirection::None);
     EXPECT_EQ(gesture_.GetDirection(), NavDirection::Back);
 }
 

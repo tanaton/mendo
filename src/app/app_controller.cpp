@@ -395,7 +395,7 @@ void HoverLink(const AppState& state, const PaneLayout& layout, int node, const 
     else {
         h.destination = std::make_shared<const LinkDestination>(DescribeLinkDestination(link.url, state.document.doc.GetFilePath()));
     }
-    h.dock = LinkStatusDockAt(LinkStatusBand(AboveSearchBar(layout.md_rect, state.search.search_state.IsVisible())), pointer);
+    h.dock = LinkStatusDockAt(LinkStatusBand(VisibleMdRect(state, layout)), pointer);
 }
 
 void HoverMdPane(const AppState& state, const PaneLayout& layout, float dip_x, float dip_y, PointerHoverResult& result)
@@ -533,7 +533,7 @@ MdPaneHit ResolveMdPaneHit(const AppState& state, const MdPaneHitContext& hit_ct
     // ナビボタンはどちらかへ移れるときだけ描く。
     const auto& history = state.view.nav_history;
     if (history.CanGoBack() || history.CanGoForward()) {
-        if (const auto nav = hit_test::NavButtonHitTest(dip_x, dip_y, AboveSearchBar(layout.md_rect, state.search.search_state.IsVisible())); nav != NavDirection::None) {
+        if (const auto nav = hit_test::NavButtonHitTest(dip_x, dip_y, VisibleMdRect(state, layout)); nav != NavDirection::None) {
             return { .kind = Kind::NavButton, .nav = nav };
         }
     }

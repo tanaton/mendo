@@ -532,7 +532,7 @@ TEST_F(ReducerTest, DocumentReloaded_ClearsNodeBoundState)
     state.view.viewport.SetSelection(TextSelection{ .start_node = 1, .end_node = 2, .end_pos = 3 });
     state.interaction.tooltip = kLinkTooltip;
 
-    const auto effects = Reduce(state, DocumentReloadedAction{});
+    const auto effects = Reduce(state, DocumentReloadedAction{ UnchangedEnds{ .old_count = 10, .new_count = 12 } });
 
     EXPECT_TRUE(state.view.block_scroll_x.empty());
     EXPECT_EQ(state.view.hover, HoverHighlights{});

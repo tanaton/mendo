@@ -82,10 +82,10 @@ float EvictedCellHeight(const TableLayoutData& tl, size_t ci, float cw) noexcept
     return height * std::ceil(natural / cw);
 }
 
-// セルに列幅を適用し、行高さ (上下パディング込み、base_row_height 以上) を求める
-float MeasureRowHeight(TableLayoutData& tl, const NodeTableData& tbl, size_t r, float base_row_height, float code_inset_y)
+// セルに列幅を適用し、行高さ (上下パディング込み、TableBaseRowHeight 以上) を求める
+float MeasureRowHeight(TableLayoutData& tl, const NodeTableData& tbl, size_t r, const Theme& theme)
 {
-    float height = base_row_height;
+    float height = layout::TableBaseRowHeight(theme);
     auto* const bgs = tl.MutableRowCodeBgs(r);
     if (bgs) {
         bgs->clear();
@@ -96,7 +96,7 @@ float MeasureRowHeight(TableLayoutData& tl, const NodeTableData& tbl, size_t r, 
         const float cell_height = layout ? ApplyCellWidth(tl, ci, tl.col_widths[c], tbl.CellAlign(r, c)) : EvictedCellHeight(tl, ci, tl.col_widths[c]);
         height = std::max(height, cell_height + tl.cell_padding * 2.0f);
         if (layout && bgs) {
-            ForEachInlineCodeBg(layout, tbl.GetCellText(r, c), tbl.GetCellRuns(r, c), code_inset_y, [&](const InlineCodeBg& rect) {
+            ForEachInlineCodeBg(layout, tbl.GetCellText(r, c), tbl.GetCellRuns(r, c), theme.inline_code_inset, [&](const InlineCodeBg& rect) {
                 bgs->push_back({ static_cast<uint32_t>(c), rect });
             });
         }
@@ -708,18 +708,17 @@ void DWriteTextMeasurer::FinalizeTableLayout(const Node& node, TableLayoutData& 
     }
 
     // 幅の適用 (SetMaxWidth + GetMetrics) は layout のあるセル分かかる
-    const float base_row_height = layout::TableBaseRowHeight(*theme_);
     const auto [live_begin, live_end] = tl.LiveRows();
     const size_t live_count = live_end - live_begin;
     ParallelFor(scheduler_, live_count, TableRowsPerChunk(col_count), [&](size_t begin, size_t end) {
         for (size_t r = live_begin + begin; r < live_begin + end; r++) {
-            tl.row_heights[r] = MeasureRowHeight(tl, tbl, r, base_row_height, theme_->inline_code_inset);
+            tl.row_heights[r] = MeasureRowHeight(tl, tbl, r, *theme_);
         }
     });
     ParallelFor(scheduler_, tbl.row_count - live_count, kEstimatedRowsPerChunk, [&](size_t begin, size_t end) {
         for (size_t k = begin; k < end; k++) {
             const size_t r = k < live_begin ? k : k + live_count;
-            tl.row_heights[r] = MeasureRowHeight(tl, tbl, r, base_row_height, theme_->inline_code_inset);
+            tl.row_heights[r] = MeasureRowHeight(tl, tbl, r, *theme_);
         }
     });
 
@@ -742,7 +741,6 @@ TableRestoreResult DWriteTextMeasurer::RestoreEvictedTableRows(const Node& node,
     result.restored = true;
 
     // 戻りスクロールで 1 画面分の行がまとめて戻るので、MeasureTableCells と同じく行チャンクで並列化する。
-    const float base_row_height = layout::TableBaseRowHeight(*theme_);
     std::vector<float> row_heights(rows.size());
     ParallelFor(scheduler_, rows.size(), TableRowsPerChunk(tl.col_count), [&](size_t begin, size_t end) {
         const auto& ctx = Context();
@@ -752,7 +750,7 @@ TableRestoreResult DWriteTextMeasurer::RestoreEvictedTableRows(const Node& node,
                 const size_t ci = tl.CellIndex(r, c);
                 tl.SetCellLayout(ci, CreateCellLayout(ctx, node, entry.pending_inline, r, c, tl.col_widths[c], tl.FindImageCell(ci)));
             }
-            row_heights[k] = MeasureRowHeight(tl, tbl, r, base_row_height, theme_->inline_code_inset);
+            row_heights[k] = MeasureRowHeight(tl, tbl, r, *theme_);
         }
     });
 
