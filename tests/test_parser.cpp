@@ -933,8 +933,7 @@ TEST(Parser, LatexDisplayMathInTextMarksDisplayRun)
 
 TEST(Parser, PlainDollarSignsNotMisdetectedAsMath)
 {
-    // "The price is $5 or $10." のような金額表記は LaTeX ではなくテキスト。md4c は `$` の直後に空白・数字・記号が続く
-    // ときなどはインライン数式にしないので、フラグを有効にしても既存のドル記号のテキストは壊れない。
+    // 金額は数式にしない。md4c は、直後が空白か記号の `$` だけを数式の終わりにできるので、「$10」の `$` は終わりにならない。
     auto nodes = ParseNodes("The price is $5 or $10.");
     ASSERT_EQ(nodes.size(), 1u);
     EXPECT_EQ(nodes[0].type, NodeType::Paragraph);

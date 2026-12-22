@@ -7,7 +7,16 @@
 #include <wrl/client.h>
 #include <windows.h>
 #include <cstdint>
+#include <optional>
 #include <vector>
+
+// 書体の集まりの中の family の番号。集まりが null か、入っていなければ nullopt。
+inline std::optional<UINT32> FindFontFamily(IDWriteFontCollection* fonts, const wchar_t* family) noexcept
+{
+    UINT32 index = 0;
+    BOOL exists = FALSE;
+    return fonts && SUCCEEDED(fonts->FindFamilyName(family, &index, &exists)) && exists ? std::optional{ index } : std::nullopt;
+}
 
 // テキスト書式の作り方。描画・計測・ポップアップで共有する。
 struct TextFormatSpec {

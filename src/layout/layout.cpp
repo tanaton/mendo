@@ -286,10 +286,9 @@ void LayoutService::ViewportLayout(const Document& doc, LayoutCache& cache, floa
         std::vector<size_t> changed;
         std::vector<float> col_widths;
         for (const size_t i : doc.GetTableNodeIndices()) {
-            if (const auto* tl = cache[i].table_layout()) {
-                if (layout::ComputeTableColumnWidths(col_widths, *tl, NodeContentWidth(nodes[i], theme, content_width))) {
-                    changed.push_back(i);
-                }
+            const auto* tl = cache[i].table_layout();
+            if (tl && layout::ComputeTableColumnWidths(col_widths, *tl, NodeContentWidth(nodes[i], theme, content_width))) {
+                changed.push_back(i);
             }
         }
         cache.EvictInvisibleTableRows(changed, layout::BufferedRange(scroll_y, height, 0.0f));

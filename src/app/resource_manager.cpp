@@ -1,6 +1,5 @@
 #include "resource_manager.h"
 #include "app_state.h"
-#include "document.h"
 #include "document_utils.h"
 #include "draw_command.h"
 #include "image_loader.h"

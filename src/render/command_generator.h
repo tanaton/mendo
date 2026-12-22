@@ -1,13 +1,9 @@
 #pragma once
-#include "block_h_scroll.h"
 #include "doc_dwrite_bridge.h"
 #include "draw_command.h"
-#include "document_types.h"
-#include "layout_cache.h"
 #include "render_params.h"
 #include "theme.h"
 #include "ui_types.h"
-#include "search_state.h"
 #include <d2d1.h>
 #include <dwrite.h>
 #include <wrl/client.h>

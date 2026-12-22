@@ -1,4 +1,5 @@
 #include "doc_dwrite_bridge.h"
+#include "d2d_util.h"
 #include "utf8_codec.h"
 #include "win32_util.h"
 #include <algorithm>
@@ -134,10 +135,11 @@ ComPtr<IDWriteFont> FindFont(IDWriteFactory* factory, const std::wstring& family
     ComPtr<IDWriteFontCollection> collection;
     ComPtr<IDWriteFontFamily> found;
     ComPtr<IDWriteFont> font;
-    UINT32 index = 0;
-    BOOL exists = FALSE;
-    if (!factory || FAILED(factory->GetSystemFontCollection(&collection)) || FAILED(collection->FindFamilyName(family.c_str(), &index, &exists)) || !exists ||
-        FAILED(collection->GetFontFamily(index, &found)) ||
+    if (!factory || FAILED(factory->GetSystemFontCollection(&collection))) {
+        return nullptr;
+    }
+    const auto index = FindFontFamily(collection.Get(), family.c_str());
+    if (!index || FAILED(collection->GetFontFamily(*index, &found)) ||
         FAILED(found->GetFirstMatchingFont(DWRITE_FONT_WEIGHT_NORMAL, DWRITE_FONT_STRETCH_NORMAL, DWRITE_FONT_STYLE_NORMAL, &font))) {
         return nullptr;
     }
