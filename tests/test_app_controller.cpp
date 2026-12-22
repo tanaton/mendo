@@ -426,6 +426,17 @@ TEST_F(PointerHitTest, NavButtonsComeBeforeContent)
     EXPECT_EQ(hover.cursor, app_controller::PointerCursor::Hand);
 }
 
+// 検索バーを出すと、ナビボタンはその上へ移る。
+TEST_F(PointerHitTest, NavButtonsMoveAboveSearchBar)
+{
+    h_.state.view.nav_history.Push({ .file_path = L"prev.md" });
+    h_.state.search.search_state.Show();
+    const auto [x, y] = RectCenter(NavBackButtonRect(AboveSearchBar(layout_.md_rect, true)));
+    EXPECT_EQ(ResolveMd(x, y).kind, app_controller::MdPaneHit::Kind::NavButton);
+    const auto [old_x, old_y] = RectCenter(NavBackButtonRect(layout_.md_rect));
+    EXPECT_NE(ResolveMd(old_x, old_y).kind, app_controller::MdPaneHit::Kind::NavButton);
+}
+
 // 履歴が空ならナビボタンは描かないので、その位置は本文として扱う。
 TEST_F(PointerHitTest, NavButtonsIgnoredWithoutHistory)
 {

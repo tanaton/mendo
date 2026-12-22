@@ -165,7 +165,7 @@ TEST_F(LinkHoverTest, DocksAwayFromPointerInBand)
     Load("[l](https://l.example) " + std::string(40, 'a') + " [r](https://r.example)");
     const float line_y = CharCenter(0).y - layout_.md_rect.y;
     SetPaneHeight(line_y + LINK_STATUS_HEIGHT * 0.5f);
-    const auto band = LinkStatusBand(layout_.md_rect, false);
+    const auto band = LinkStatusBand(layout_.md_rect);
     const DipPoint left = CharCenter(0);
     const DipPoint right = CharCenter(43);
     ASSERT_GE(left.y, band.top);
@@ -212,7 +212,7 @@ protected:
 
     Microsoft::WRL::ComPtr<IDWriteTextFormat> fmt_;
     TextLayoutCache text_layouts_;
-    D2D1_RECT_F band_ = LinkStatusBand(kPane, false);
+    D2D1_RECT_F band_ = LinkStatusBand(kPane);
 };
 
 } // namespace
@@ -220,13 +220,13 @@ protected:
 // 帯は本文ペインの下端 (検索バーを出していればその上) で、ナビボタンに掛からない。
 TEST(LinkStatusBandTest, SitsAtPaneBottomLeftOfNavButtons)
 {
-    const auto band = LinkStatusBand(kPane, false);
+    const auto band = LinkStatusBand(kPane);
     EXPECT_FLOAT_EQ(band.left, kPane.x);
     EXPECT_FLOAT_EQ(band.bottom, kPane.y + kPane.height);
     EXPECT_FLOAT_EQ(band.bottom - band.top, LINK_STATUS_HEIGHT);
     EXPECT_LT(band.right, NavBackButtonRect(kPane).left);
 
-    const auto above_search = LinkStatusBand(kPane, true);
+    const auto above_search = LinkStatusBand(AboveSearchBar(kPane, true));
     EXPECT_FLOAT_EQ(above_search.bottom, ComputeSearchBarLayout(kPane, false).bar_rect.top);
 }
 
@@ -289,7 +289,7 @@ TEST_F(LinkStatusDrawTest, SharesLayoutAcrossHalvesAndPanePosition)
     IDWriteTextLayout* const left = layout_of(LinkStatusDock::LeftHalf);
     ASSERT_NE(left, nullptr);
     EXPECT_EQ(layout_of(LinkStatusDock::RightHalf), left);
-    band_ = LinkStatusBand({ kPane.x + 33.3f, kPane.y, kPane.width, kPane.height }, false);
+    band_ = LinkStatusBand({ kPane.x + 33.3f, kPane.y, kPane.width, kPane.height });
     EXPECT_EQ(layout_of(LinkStatusDock::LeftHalf), left);
 }
 

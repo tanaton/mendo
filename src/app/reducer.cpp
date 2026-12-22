@@ -703,6 +703,16 @@ void ScrollToCurrentMatch(ReduceContext& c)
     if (match_y < scroll_y || match_y + match_h > effective_bottom) {
         viewport.ScrollTo(match_y - visible_height / 3.0f, range.max_scroll);
     }
+
+    // 横スクロールする表とコードブロックでは、横に隠れたマッチも見える位置まで動かす。
+    if (const auto geom = ResolveBlockHScrollGeometry(c.state, match.node_index); geom.can_scroll()) {
+        const float text_x = layout::NodeTextXOffset(c.state.document.doc.GetNodes()[match.node_index], *c.state.theme);
+        const auto [left, right] = entry.GetMatchXRange(match.table_row, match.table_col, match.start_w, match.length_w);
+        const float scroll_x = c.state.view.GetBlockScrollX(geom);
+        if (text_x + left < scroll_x || text_x + right > scroll_x + geom.visible_width) {
+            SetBlockScrollX(c, text_x + left - geom.visible_width / 3.0f, geom);
+        }
+    }
 }
 
 void ContinueSearch(ReduceContext& c, bool force_invalidate = false)

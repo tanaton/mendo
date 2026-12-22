@@ -435,6 +435,8 @@ struct NodeLayoutEntry {
     // 丸まると「次へ」でスクロールしない。text_offset_w は IDWriteTextLayout のヒットテストに渡すので
     // UTF-16 単位を渡すこと (UTF-8 byte を渡すと非 ASCII を含む段落で行 Y がずれる)。
     std::pair<double, float> GetMatchYRange(int table_row, int table_col, uint32_t text_offset_w, double entry_text_top) const noexcept;
+    // 同じマッチの左右の端。本文の左端 (表は表の左端) を 0 とし、横スクロールする前の位置。layout の無いセルでは列の左端。
+    std::pair<float, float> GetMatchXRange(int table_row, int table_col, uint32_t text_offset_w, uint32_t length_w) const noexcept;
 
 private:
     struct Aux {

@@ -72,6 +72,39 @@ TEST_F(HitTestDWriteTest, RightHalfOfCombiningClusterSkipsWholeCluster)
     EXPECT_EQ(hit_test::HitTest(Ctx(pl, PointInChar(pl, 0, 0, 0.25f))).text_pos, 0u);
 }
 
+// 検索の「次へ」が横に隠れたマッチを見せるための左右端。ヒットテストと同じ位置を指すこと。
+TEST_F(HitTestDWriteTest, MatchXRangeMatchesDrawnText)
+{
+    auto pl = ParseAndLayout("```\nabcdef\n```\n\n| a | bcd |\n|---|---|\n| x | efg |");
+    const auto [code_left, code_right] = pl.cache[0].GetMatchXRange(-1, -1, 2, 3);
+    EXPECT_GT(code_left, 0.0f);
+    EXPECT_NEAR(code_right - code_left, code_left * 1.5f, 0.1f); // 等幅の 3 文字と 2 文字
+
+    const auto* tl = pl.cache[1].table_layout();
+    ASSERT_NE(tl, nullptr);
+    const auto [left, right] = pl.cache[1].GetMatchXRange(1, 1, 0, 3);
+    EXPECT_FLOAT_EQ(left, tl->col_cum_x[1] + theme_.table_cell_padding);
+    EXPECT_GT(right, left);
+    EXPECT_LE(right, tl->col_cum_x[2]);
+}
+
+// 表の余白とインラインコードの寸法も、本文と同じ倍率で変わる。
+TEST_F(HitTestDWriteTest, TablePaddingAndInlineCodeScaleWithZoom)
+{
+    const std::string_view md = "| `ab` |\n|---|\n| `ab` |\n\n`ab`";
+    const auto width = [&] {
+        const auto pl = ParseAndLayout(md);
+        const auto& bg = pl.cache[1].view_inline_code_bgs()[0];
+        return std::pair{ pl.cache[0].table_layout()->TableWidth() - TABLE_BORDER_WIDTH * 2.0f, bg.right - bg.left };
+    };
+    const auto base = width();
+    theme_.ApplyZoom(2.0f);
+    ASSERT_TRUE(measurer_.RecreateFormats());
+    const auto zoomed = width();
+    EXPECT_NEAR(zoomed.first, base.first * 2.0f, 1.0f);
+    EXPECT_NEAR(zoomed.second, base.second * 2.0f, 1.0f);
+}
+
 // 保存済みの横スクロール量は幅が変わっても残るので、ヒットテストは描画と同じく clamp した値を使う。
 // clamp しないと、収まるようになったブロックや末尾を越えた値でクリック位置がずれる。
 TEST_F(HitTestDWriteTest, BlockScrollXIsClampedBeforeHitTest)

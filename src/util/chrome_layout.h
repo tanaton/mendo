@@ -13,7 +13,7 @@ inline constexpr float NAV_BTN_MARGIN = 16.0f;
 inline constexpr float NAV_BTN_GAP = 2.0f;
 inline constexpr float NAV_BTN_SCROLLBAR_OFFSET = 16.0f;
 
-// 描画とヒットテスト (NavButtonHitTest) が共有するナビボタン矩形。テストもこの API で座標を得る。
+// 描画とヒットテスト (NavButtonHitTest) が共有するナビボタン矩形。md_rect は検索バーを除いた本文ペイン (AboveSearchBar)。テストもこの API で座標を得る。
 inline D2D1_RECT_F NavBackButtonRect(const PaneRect& md_rect) noexcept
 {
     const float x = md_rect.x + md_rect.width - NAV_BTN_MARGIN - NAV_BTN_SIZE * 2.0f - NAV_BTN_GAP - NAV_BTN_SCROLLBAR_OFFSET;
@@ -37,6 +37,7 @@ inline constexpr float SEARCH_BAR_GAP = 4.0f;
 inline constexpr float SEARCH_INPUT_HEIGHT = 24.0f;
 inline constexpr float SEARCH_INPUT_TEXT_PAD_LEFT = 6.0f;
 inline constexpr float SEARCH_INPUT_TEXT_PAD_RIGHT = 4.0f;
+inline constexpr float SEARCH_INPUT_MIN_WIDTH = 60.0f;
 // 上限まで集めて打ち切ったときのいちばん長い件数「100000 / 100000+」が収まる幅。
 inline constexpr float SEARCH_MATCH_COUNT_WIDTH = 100.0f;
 
@@ -72,6 +73,15 @@ struct SearchBarLayout {
     }
 };
 
+// 本文ペインのうち、検索バーに隠れない部分。
+inline PaneRect AboveSearchBar(PaneRect md_rect, bool search_bar_visible) noexcept
+{
+    if (search_bar_visible) {
+        md_rect.height = std::max(0.0f, md_rect.height - SEARCH_BAR_HEIGHT);
+    }
+    return md_rect;
+}
+
 inline SearchBarLayout ComputeSearchBarLayout(const PaneRect& md_rect, bool has_query) noexcept
 {
     SearchBarLayout l;
@@ -92,11 +102,19 @@ inline SearchBarLayout ComputeSearchBarLayout(const PaneRect& md_rect, bool has_
     };
     const auto place_btn = [&] { return place(SEARCH_BTN_SIZE, center_y, center_bottom); };
 
+    // ペインが狭ければ入力欄から縮めて、ボタンを窓の中に残す。それでも足りなければ件数を省く。入力欄の幅は検索語の有無で変えない。
+    constexpr float kButtonsWidth = SEARCH_BAR_PADDING * 2.0f + SEARCH_BTN_SIZE * 6.0f + SEARCH_BAR_GAP * 6.0f; // アイコンとボタン 5 個
+    constexpr float kCountWidth = SEARCH_MATCH_COUNT_WIDTH + SEARCH_BAR_GAP;
+    const float bar_width = bar_right - bar_left;
+    const bool count_fits = bar_width >= kButtonsWidth + kCountWidth + SEARCH_INPUT_MIN_WIDTH;
+    const float room = bar_width - kButtonsWidth - (count_fits ? kCountWidth : 0.0f);
+    const float input_width = std::max(SEARCH_INPUT_MIN_WIDTH, std::min({ room, SEARCH_INPUT_MAX_WIDTH, bar_width * 0.5f }));
+
     l.icon_rect = place(SEARCH_BTN_SIZE, bar_top, bar_bottom);
-    l.input_rect = place(std::min(SEARCH_INPUT_MAX_WIDTH, (bar_right - bar_left) * 0.5f), center_y, center_bottom);
+    l.input_rect = place(input_width, center_y, center_bottom);
     l.up_btn = place_btn();
     l.down_btn = place_btn();
-    if (has_query) {
+    if (has_query && count_fits) {
         l.count_rect = place(SEARCH_MATCH_COUNT_WIDTH, bar_top, bar_bottom);
     }
     l.case_btn = place_btn();
@@ -156,13 +174,13 @@ enum class LinkStatusDock : uint8_t {
     RightHalf,
 };
 
-// 行き先の表示を置ける帯。本文ペインの下端 (検索バーを出していればその上) で、右端はナビボタンとスクロールバーの手前まで。
+// 行き先の表示を置ける帯。rect (AboveSearchBar) の下端で、右端はナビボタンとスクロールバーの手前まで。
 // 描画とホバーの判定 (ポインタが帯の高さにあるか) で共有する。
-inline D2D1_RECT_F LinkStatusBand(const PaneRect& md_rect, bool search_bar_visible) noexcept
+inline D2D1_RECT_F LinkStatusBand(const PaneRect& rect) noexcept
 {
-    const float bottom = md_rect.y + md_rect.height - (search_bar_visible ? SEARCH_BAR_HEIGHT : 0.0f);
-    const float right = std::max(md_rect.x, NavBackButtonRect(md_rect).left - NAV_BTN_GAP);
-    return D2D1::RectF(md_rect.x, bottom - LINK_STATUS_HEIGHT, right, bottom);
+    const float bottom = rect.y + rect.height;
+    const float right = std::max(rect.x, NavBackButtonRect(rect).left - NAV_BTN_GAP);
+    return D2D1::RectF(rect.x, bottom - LINK_STATUS_HEIGHT, right, bottom);
 }
 
 // 半分に寄せたときは帯の中央で分ける (EmitLinkStatus)。

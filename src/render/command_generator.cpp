@@ -519,7 +519,7 @@ void EmitSearchBar(CmdWriter w, IDWriteTextFormat* icon_fmt, IDWriteTextFormat* 
     draw_icon_btn(sbl.up_btn, L"\uE70E", sb.hovered == SearchBarHitZone::Up, nav_alpha);
     draw_icon_btn(sbl.down_btn, L"\uE70D", sb.hovered == SearchBarHitZone::Down, nav_alpha);
 
-    if (!sb.query.empty() && sb.total_matches >= 0) {
+    if (!sb.query.empty() && sb.total_matches >= 0 && sbl.count_rect.right > sbl.count_rect.left) {
         // 「N / M」形式で表示し、上限で打ち切ったら「N / M+」。M は上限 (SearchState::MAX_MATCHES) の桁までなので 32 wchar_t で足りる。
         constexpr size_t kCountBufLen = 32;
         wchar_t buf[kCountBufLen];

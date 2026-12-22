@@ -115,13 +115,14 @@ void Renderer::GenOverlays(const RenderParams& p)
     gesture_trail_.Reset();
     const CmdWriter w{ frame_cmds_, text_layouts_ };
     const PaneRect& md_pane_rect = p.md.md_pane_rect;
+    const PaneRect above_search = AboveSearchBar(md_pane_rect, p.search_bar.visible);
     const bool dark = theme_->dark;
     if (p.loading_angle) {
         overlay::EmitLoadingSpinner(frame_cmds_, *p.loading_angle, md_pane_rect);
     }
     else {
         if (p.can_go_back || p.can_go_forward) {
-            overlay::EmitNavButtons(w, fmt_.nav_button.Get(), md_pane_rect, dark, p.can_go_back, p.can_go_forward, p.nav_hovered);
+            overlay::EmitNavButtons(w, fmt_.nav_button.Get(), above_search, dark, p.can_go_back, p.can_go_forward, p.nav_hovered);
         }
         if (p.gesture.trail) {
             GenGestureTrail(*p.gesture.trail);
@@ -129,7 +130,7 @@ void Renderer::GenOverlays(const RenderParams& p)
     }
     // 読み込み中もジェスチャーとトーストは出す。
     overlay::EmitGestureOverlay(w, fmt_.gesture_overlay.Get(), md_pane_rect, dark, p.gesture.direction);
-    overlay::EmitToast(w, fmt_.toast_text.Get(), md_pane_rect, dark, p.toast_message);
+    overlay::EmitToast(w, fmt_.toast_text.Get(), above_search, dark, p.toast_message);
     if (p.loading_angle) {
         return;
     }
@@ -143,7 +144,7 @@ void Renderer::GenOverlays(const RenderParams& p)
     if (const auto thumb = VScrollThumb(md_pane_rect, bar.info, p.md.scroll_y, bar.may_grow)) {
         frame_cmds_.push_back(*thumb);
     }
-    overlay::EmitLinkStatus(w, fmt_.link_status.Get(), LinkStatusBand(md_pane_rect, p.search_bar.visible), p.link_status_dock, p.link_status);
+    overlay::EmitLinkStatus(w, fmt_.link_status.Get(), LinkStatusBand(above_search), p.link_status_dock, p.link_status);
 }
 
 void Renderer::GenGestureTrail(const std::vector<DipPoint>& points)
