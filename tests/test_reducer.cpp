@@ -543,6 +543,25 @@ TEST_F(ReducerTest, DocumentReloaded_ClearsNodeBoundState)
     EXPECT_TRUE(HidesTooltip(effects));
 }
 
+// 変わらなかったブロックの横スクロールと選択は、リロード後の番号へ移して残す。
+TEST_F(ReducerTest, DocumentReloaded_KeepsStateOfUnchangedNodes)
+{
+    // 先頭の 3 個と末尾の 4 個が変わらず、間に 2 個増えた。
+    const DocumentReloadedAction grown{ UnchangedEnds{ .head = 3, .tail = 4, .old_count = 10, .new_count = 12 } };
+    state.view.block_scroll_x = { { 2, 20.0f }, { 4, 40.0f }, { 7, 70.0f } };
+    state.view.viewport.SetSelection(TextSelection{ .start_node = 1, .start_pos = 2, .end_node = 8, .end_pos = 3 });
+    Reduce(state, grown);
+    EXPECT_EQ(state.view.block_scroll_x, (std::unordered_map<int, float>{ { 2, 20.0f }, { 9, 70.0f } }));
+    EXPECT_EQ(state.view.viewport.GetSelection(), (TextSelection{ .start_node = 1, .start_pos = 2, .end_node = 10, .end_pos = 3 }));
+
+    // ノードの数が同じなら、変わったノードの横スクロールも残す。変わったノードに掛かる選択は消す。
+    state.view.block_scroll_x = { { 4, 40.0f } };
+    state.view.viewport.SetSelection(TextSelection{ .start_node = 1, .end_node = 5, .end_pos = 3 });
+    Reduce(state, DocumentReloadedAction{ UnchangedEnds{ .head = 3, .tail = 4, .old_count = 10, .new_count = 10 } });
+    EXPECT_EQ(state.view.block_scroll_x, (std::unordered_map<int, float>{ { 4, 40.0f } }));
+    EXPECT_FALSE(state.view.viewport.GetSelection().active());
+}
+
 // 文書を対象にするドラッグはキャプチャごと終える。
 TEST_F(ReducerTest, DocumentReloaded_EndsDocumentBoundDrag)
 {

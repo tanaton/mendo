@@ -307,11 +307,8 @@ std::vector<std::pair<size_t, size_t>> PairChangedDiagrams(std::span<const Node>
 
 int MapDiagramAcrossReload(std::span<const Node> old_nodes, std::span<const Node> new_nodes, const UnchangedEnds& ends, size_t old_index)
 {
-    if (old_index < ends.head) {
-        return static_cast<int>(old_index);
-    }
-    if (old_index >= ends.OldTailBegin()) {
-        return static_cast<int>(old_index - ends.OldTailBegin() + ends.NewTailBegin());
+    if (const auto mapped = ends.MapUnchanged(old_index)) {
+        return static_cast<int>(*mapped);
     }
     const auto pairs = PairChangedDiagrams(old_nodes, new_nodes, ends);
     const auto it = std::ranges::find(pairs, old_index, &std::pair<size_t, size_t>::first);

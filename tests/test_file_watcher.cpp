@@ -437,6 +437,27 @@ TEST_F(ImageFolderWatcherTest, ForgottenFoldersAreReplacedLeastRecentlyUsedFirst
     EXPECT_TRUE(watcher.AwaitsWorker());
 }
 
+// 後から作られたフォルダは、忘れてから見直すと監視できる。
+TEST_F(ImageFolderWatcherTest, ForgetClosedFoldersReopensFolderCreatedLater)
+{
+    const auto dir = temp_dir_ / L"later";
+    const auto image = (dir / L"a.png").native();
+    ImageFolderWatcher watcher;
+    watcher.Watch(image, &scheduler_);
+    ASSERT_TRUE(WaitUntilOpened(watcher));
+    ASSERT_EQ(EventCount(watcher), 0u);
+    ASSERT_TRUE(watcher.HasFolderOf(image));
+
+    std::filesystem::create_directory(dir);
+    EXPECT_TRUE(watcher.ForgetClosedFolders());
+    EXPECT_FALSE(watcher.HasFolderOf(image));
+    watcher.Watch(image, &scheduler_);
+    ASSERT_TRUE(WaitUntilOpened(watcher));
+    EXPECT_FALSE(watcher.ForgetClosedFolders()) << "開いているフォルダは残す";
+    WriteTempFile(L"later\\a.png", "1");
+    EXPECT_FALSE(WaitForChanges(watcher).empty());
+}
+
 // NotifyBufferHasTargetChange は ReadDirectoryChangesW の生バッファを解析する。
 // 実カーネル通知では切り詰め・破損を再現できないため、FILE_NOTIFY_INFORMATION 列を手組みして検査する。
 

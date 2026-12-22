@@ -126,8 +126,9 @@ void AsyncLoadCoordinator::RunWorker(const std::wstring& path, const Theme& them
         return;
     }
 
-    // 読む前に監視を始め、読んでから UI が監視を引き継ぐまでの保存も通知で届くようにする。リロードは今の監視を続ける。
-    FileWatchTarget watch = reload_base.data ? FileWatchTarget{} : OpenWatchTarget(path);
+    // 読む前に監視を始め、読んでから UI が監視を引き継ぐまでの保存も通知で届くようにする。リロードは頼まれなければ
+    // 今の監視を続ける。
+    FileWatchTarget watch = reload_base.data && !reload_base.rewatch ? FileWatchTarget{} : OpenWatchTarget(path);
     // 差分を取らずに旧文書の表示を続けさせ、読み直させる。
     const auto publish_retry = [&](ReloadOp op) {
         Publish(stop_token, AsyncLoadResult{
@@ -161,7 +162,7 @@ void AsyncLoadCoordinator::RunWorker(const std::wstring& path, const Theme& them
         // 以降のパース中に UI が文書を差し替えても旧文書を延命しない。
         reload_base.data.reset();
         if (reload->decision.op != ReloadOp::Replace) {
-            Publish(stop_token, AsyncLoadResult{ .reload = std::move(reload) });
+            Publish(stop_token, AsyncLoadResult{ .reload = std::move(reload), .watch = std::move(watch) });
             return;
         }
     }

@@ -671,6 +671,70 @@ TEST_F(WicDecodeTest, AlphaImageScalesAfterConversion)
     ExpectPbgraOfSize(wic_util::DecodeToWicBitmap(wic_factory_.Get(), *decoded, { 100, 75 }).Get(), 100, 75);
 }
 
+// JPEG の EXIF の向きを直して返す。読んだ画素の左上の区画が、向きごとに正しい隅へ移ること。
+TEST_F(WicDecodeTest, AppliesExifOrientation)
+{
+    constexpr UINT W = 64;
+    constexpr UINT H = 32;
+    std::vector<BYTE> raw(size_t{ W } * H * 3, 0);
+    for (UINT y = 0; y < H / 2; ++y) {
+        std::fill_n(raw.begin() + static_cast<ptrdiff_t>(y * W * 3), W / 2 * 3, BYTE{ 255 });
+    }
+    for (USHORT orientation = 1; orientation <= 8; ++orientation) {
+        SCOPED_TRACE(orientation);
+        const auto name = std::format(L"exif{}.jpg", orientation);
+        {
+            ComPtr<IStream> stream;
+            ComPtr<IWICBitmapEncoder> encoder;
+            ComPtr<IWICBitmapFrameEncode> frame;
+            ComPtr<IWICMetadataQueryWriter> metadata;
+            WICPixelFormatGUID format = GUID_WICPixelFormat24bppBGR;
+            PROPVARIANT value{};
+            value.vt = VT_UI2;
+            value.uiVal = orientation;
+            ASSERT_HRESULT_SUCCEEDED(wic_factory_->CreateEncoder(GUID_ContainerFormatJpeg, nullptr, &encoder));
+            ASSERT_HRESULT_SUCCEEDED(SHCreateStreamOnFileW(GetTestImagePath(name).c_str(), STGM_CREATE | STGM_WRITE, &stream));
+            ASSERT_HRESULT_SUCCEEDED(encoder->Initialize(stream.Get(), WICBitmapEncoderNoCache));
+            ASSERT_HRESULT_SUCCEEDED(encoder->CreateNewFrame(&frame, nullptr));
+            ASSERT_HRESULT_SUCCEEDED(frame->Initialize(nullptr));
+            ASSERT_HRESULT_SUCCEEDED(frame->SetSize(W, H));
+            ASSERT_HRESULT_SUCCEEDED(frame->SetPixelFormat(&format));
+            ASSERT_HRESULT_SUCCEEDED(frame->GetMetadataQueryWriter(&metadata));
+            ASSERT_HRESULT_SUCCEEDED(metadata->SetMetadataByName(L"/app1/ifd/{ushort=274}", &value));
+            ASSERT_HRESULT_SUCCEEDED(frame->WritePixels(H, W * 3, static_cast<UINT>(raw.size()), raw.data()));
+            ASSERT_HRESULT_SUCCEEDED(frame->Commit());
+            ASSERT_HRESULT_SUCCEEDED(encoder->Commit());
+        }
+        const bool swapped = orientation >= 5;
+        const wic_util::PixelSize size = swapped ? wic_util::PixelSize{ H, W } : wic_util::PixelSize{ W, H };
+        const auto decoded = Decode(name);
+        ASSERT_TRUE(decoded);
+        EXPECT_EQ((wic_util::PixelSize{ decoded->pixel_width, decoded->pixel_height }), size);
+        EXPECT_EQ(wic_util::ReadImageFileSizeFromMemory(wic_factory_.Get(), std::as_const(files_.back())), size);
+
+        // 原寸と半分のどちらでも、白い区画は EXIF の仕様 (0 行目と 0 列目のある辺) の隅にある。
+        const bool right = orientation == 2 || orientation == 3 || orientation == 6 || orientation == 7;
+        const bool bottom = orientation == 3 || orientation == 4 || orientation == 7 || orientation == 8;
+        for (const UINT shrink : { 1u, 2u }) {
+            const wic_util::PixelSize target{ size.width / shrink, size.height / shrink };
+            const auto bitmap = wic_util::DecodeToWicBitmap(wic_factory_.Get(), *decoded, target);
+            ExpectPbgraOfSize(bitmap.Get(), target.width, target.height);
+            const auto is_white = [&](UINT x, UINT y) {
+                uint32_t pixel = 0;
+                const WICRect at{ static_cast<INT>(x), static_cast<INT>(y), 1, 1 };
+                EXPECT_HRESULT_SUCCEEDED(bitmap->CopyPixels(&at, 4, 4, reinterpret_cast<BYTE*>(&pixel)));
+                return (pixel & 0xFF) > 0x80;
+            };
+            for (const bool at_right : { false, true }) {
+                for (const bool at_bottom : { false, true }) {
+                    EXPECT_EQ(is_white(at_right ? target.width - 3 : 2, at_bottom ? target.height - 3 : 2), at_right == right && at_bottom == bottom)
+                        << shrink << at_right << at_bottom;
+                }
+            }
+        }
+    }
+}
+
 // 寸法はヘッダだけで読め、ヘッダが足りなければ違う寸法を返さずに読めないとする。
 TEST_F(WicDecodeTest, ReadImageFileSizeFromMemoryNeedsHeader)
 {

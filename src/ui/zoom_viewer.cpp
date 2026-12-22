@@ -373,9 +373,10 @@ void ZoomWindow::Paint()
         rt->DrawTextW(loading.data(), static_cast<UINT32>(loading.size()), fmt_label_.Get(), D2D1::RectF(0.0f, 0.0f, view_width_, view_height_),
                       brush_.Get());
     }
-    // デバイスを失ったら捨てる。作り直しは、本体がデバイスを作り直したとき (SetDevice) に任せる。
+    // デバイスを失ったら捨てる。作り直しは、本体がデバイスを作り直したとき (SetDevice) に任せる。本体は描くまで気付かない。
     if (!target_.EndDrawAndPresent()) {
         ReleaseTarget();
+        InvalidateRect(GetWindow(hwnd_, GW_OWNER), nullptr, FALSE);
     }
 }
 

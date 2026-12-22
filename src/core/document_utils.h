@@ -86,6 +86,17 @@ struct UnchangedEnds {
     {
         return new_count - tail;
     }
+    // 変わらなかったノードの、リロード後の番号。変わった範囲なら nullopt。
+    constexpr std::optional<size_t> MapUnchanged(size_t old_index) const noexcept
+    {
+        if (old_index < head) {
+            return old_index;
+        }
+        if (old_index >= OldTailBegin() && old_index < old_count) {
+            return old_index - OldTailBegin() + NewTailBegin();
+        }
+        return std::nullopt;
+    }
 };
 // 新旧の原文と、先頭から一致するバイト数 (FindFirstDifference)。新旧のノードのテキストが同じ位置の原文を指し、一致する範囲に
 // 収まれば、テキストを比べずに一致と分かる (リロードは差分の位置を先に求めているので、比べ直さずに済む)。

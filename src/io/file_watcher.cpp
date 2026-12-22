@@ -240,8 +240,7 @@ void ImageFolderWatcher::Clear() noexcept
 
 void ImageFolderWatcher::ForgetPaths() noexcept
 {
-    // 開けなかったフォルダと、途中で読めなくなったフォルダは、次の文書で開き直させる。
-    std::erase_if(folders_, [](const Folder& f) { return !f.opening && !f.read; });
+    ForgetClosedFolders();
     for (Folder& f : folders_) {
         f.paths.clear();
     }

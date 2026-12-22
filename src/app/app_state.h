@@ -89,7 +89,7 @@ struct ViewState {
     NavHistory nav_history;
 
     // ブロック単位の横スクロール。キーは BlockHScrollGeometry::scroll_key (区切ったコードブロックは並びの先頭のノード)。
-    // ファイルロード/リロードでクリア (永続化しない)。スクロールバーはホバー中とドラッグ中の
+    // 別の文書を開いたらクリアし、リロードでは変わらなかったブロックの分を残す (永続化しない)。スクロールバーはホバー中とドラッグ中の
     // 対象のみ描画するため、map サイズはユーザー操作分に限定される。
     std::unordered_map<int, float> block_scroll_x;
     HoverHighlights hover;

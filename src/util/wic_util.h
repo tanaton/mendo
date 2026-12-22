@@ -5,6 +5,7 @@
 #include <algorithm>
 #include <cstdint>
 #include <initializer_list>
+#include <iterator>
 #include <limits>
 #include <optional>
 #include <span>
@@ -52,8 +53,11 @@ inline Microsoft::WRL::ComPtr<IWICFormatConverter> ConvertBitmapSource(
 struct DecodeResult {
     Microsoft::WRL::ComPtr<IWICFormatConverter> converter;
     Microsoft::WRL::ComPtr<IWICBitmapSource> opaque_frame;
+    // 向きを直した後の大きさ。
     UINT pixel_width = 0;
     UINT pixel_height = 0;
+    // 読んだ画素の向きを直す回転と反転 (JPEG の EXIF)。
+    WICBitmapTransformOptions transform = WICBitmapTransformRotate0;
 };
 
 // 文書から指定された画像のコンテナ形式
@@ -107,6 +111,39 @@ inline Microsoft::WRL::ComPtr<IWICBitmapFrameDecode> DecodeFirstFrame(IWICImagin
     return frame;
 }
 
+// JPEG の EXIF の向き (Orientation) を直す回転と反転。ブラウザと同じく、向きを直して出す。
+inline WICBitmapTransformOptions ReadJpegTransform(IWICBitmapFrameDecode* frame) noexcept
+{
+    GUID container{};
+    Microsoft::WRL::ComPtr<IWICMetadataQueryReader> metadata;
+    PROPVARIANT value;
+    PropVariantInit(&value);
+    if (FAILED(frame->GetMetadataQueryReader(&metadata)) || FAILED(metadata->GetContainerFormat(&container)) || container != GUID_ContainerFormatJpeg ||
+        FAILED(metadata->GetMetadataByName(L"/app1/ifd/{ushort=274}", &value))) {
+        return WICBitmapTransformRotate0;
+    }
+    const UINT orientation = value.vt == VT_UI2 ? value.uiVal : 1u;
+    PropVariantClear(&value);
+    // 1〜8 の順。WIC は反転してから回す。
+    constexpr int kTransforms[]{
+        WICBitmapTransformRotate0,
+        WICBitmapTransformFlipHorizontal,
+        WICBitmapTransformRotate180,
+        WICBitmapTransformFlipVertical,
+        WICBitmapTransformRotate270 | WICBitmapTransformFlipHorizontal,
+        WICBitmapTransformRotate90,
+        WICBitmapTransformRotate90 | WICBitmapTransformFlipHorizontal,
+        WICBitmapTransformRotate270,
+    };
+    return static_cast<WICBitmapTransformOptions>(orientation >= 1 && orientation <= std::size(kTransforms) ? kTransforms[orientation - 1] : 0);
+}
+
+// 90 度か 270 度回すので、縦横が入れ替わるか。
+constexpr bool SwapsAxes(WICBitmapTransformOptions transform) noexcept
+{
+    return (transform & WICBitmapTransformRotate90) != 0;
+}
+
 // 文書から指定された画像ファイルを、bytes をコピーせずに参照してデコードし、32bpp PBGRA の FormatConverter とピクセルサイズを返す。
 inline std::optional<DecodeResult> DecodeImageFileFromMemory(IWICImagingFactory* wic, std::span<const uint8_t> bytes)
 {
@@ -123,6 +160,10 @@ inline std::optional<DecodeResult> DecodeImageFileFromMemory(IWICImagingFactory*
     DecodeResult result{ std::move(converter) };
     if (FAILED(frame->GetSize(&result.pixel_width, &result.pixel_height))) {
         return std::nullopt;
+    }
+    result.transform = ReadJpegTransform(frame.Get());
+    if (SwapsAxes(result.transform)) {
+        std::swap(result.pixel_width, result.pixel_height);
     }
     WICPixelFormatGUID frame_format{};
     if (SUCCEEDED(frame->GetPixelFormat(&frame_format)) &&
@@ -145,7 +186,7 @@ inline std::optional<PixelSize> ReadImageFileSizeFromMemory(IWICImagingFactory* 
     if (!frame || FAILED(frame->GetSize(&size.width, &size.height))) {
         return std::nullopt;
     }
-    return size;
+    return SwapsAxes(ReadJpegTransform(frame.Get())) ? PixelSize{ size.height, size.width } : size;
 }
 
 // 表示に要る解像度までアスペクト比を保って縮小したサイズ。拡大はしない。
@@ -171,16 +212,17 @@ constexpr PixelSize ComputeDecodeSize(UINT width, UINT height, UINT max_width, U
     return { scaled(width), scaled(height) };
 }
 
-// PBGRA へのデコードをこのスレッドで確定させた IWICBitmap を作る
+// PBGRA へのデコードをこのスレッドで確定させた、向きを直した IWICBitmap を作る。target は向きを直した後の大きさ。
 inline Microsoft::WRL::ComPtr<IWICBitmap> DecodeToWicBitmap(IWICImagingFactory* wic, const DecodeResult& decoded, PixelSize target)
 {
     Microsoft::WRL::ComPtr<IWICBitmapSource> src = decoded.converter;
     if (target != PixelSize{ decoded.pixel_width, decoded.pixel_height }) {
+        const auto [width, height] = SwapsAxes(decoded.transform) ? PixelSize{ target.height, target.width } : target;
         // 縮小できなければ失敗扱いにする。原寸へ倒すとサイズ上限を素通りしてメモリが跳ねる。
         IWICBitmapSource* scale_src = decoded.opaque_frame ? decoded.opaque_frame.Get() : decoded.converter.Get();
         Microsoft::WRL::ComPtr<IWICBitmapScaler> scaler;
         if (FAILED(wic->CreateBitmapScaler(&scaler)) ||
-            FAILED(scaler->Initialize(scale_src, target.width, target.height, WICBitmapInterpolationModeFant))) {
+            FAILED(scaler->Initialize(scale_src, width, height, WICBitmapInterpolationModeFant))) {
             return nullptr;
         }
         src = scaler;
@@ -192,10 +234,17 @@ inline Microsoft::WRL::ComPtr<IWICBitmap> DecodeToWicBitmap(IWICImagingFactory* 
         }
     }
     Microsoft::WRL::ComPtr<IWICBitmap> bitmap;
-    if (FAILED(wic->CreateBitmapFromSource(src.Get(), WICBitmapCacheOnLoad, &bitmap))) {
+    if (FAILED(wic->CreateBitmapFromSource(src.Get(), WICBitmapCacheOnLoad, &bitmap)) || decoded.transform == WICBitmapTransformRotate0) {
+        return bitmap;
+    }
+    // 回転は行をまたいで読むので、デコードを終えたビットマップに掛ける。
+    Microsoft::WRL::ComPtr<IWICBitmapFlipRotator> rotator;
+    Microsoft::WRL::ComPtr<IWICBitmap> rotated;
+    if (FAILED(wic->CreateBitmapFlipRotator(&rotator)) || FAILED(rotator->Initialize(bitmap.Get(), decoded.transform)) ||
+        FAILED(wic->CreateBitmapFromSource(rotator.Get(), WICBitmapCacheOnLoad, &rotated))) {
         return nullptr;
     }
-    return bitmap;
+    return rotated;
 }
 
 } // namespace wic_util

@@ -553,6 +553,8 @@ void App::RunCommand(AppCommand command)
         return;
     case AppCommand::Reload:
         if (state_.document.doc.HasBackingFile()) {
+            // フォルダの名前が変わると、今の監視は移った先を見続ける。途切れたかは分からないので、頼まれたら必ず開き直す。
+            rewatch_ = true;
             RunReloadCommand(reload_.OnReloadRequested(state_.view.IsSelectingText()));
         }
         return;
@@ -779,6 +781,7 @@ void App::BeginAsyncLoad(std::wstring path, bool show_animation)
         ScheduleLoadingAnimation();
     }
     ReloadBase reload_base = ReloadBaseFor(state_.document.doc, path, reload_.AcceptGrowing());
+    reload_base.rewatch = rewatch_ || !file_watcher_.GetEventHandle();
     // 進行中の読み込み (preload を含む) は置き換える。
     load_coordinator_.Start(std::move(path), theme_service_.GetTheme(), MdContentWidth(state_), std::move(reload_base));
 }
@@ -877,10 +880,16 @@ void App::OnParseComplete()
     const auto dispose_result = [&] {
         DisposeOnWorker(scheduler_, std::move(outcome));
     };
+    if (result && result->watch.read && (step == ParseCompleteStep::ReloadUnchanged || step == ParseCompleteStep::ApplyReload)) {
+        StartFileWatch(std::move(result->watch));
+    }
     switch (step) {
     case ParseCompleteStep::IgnoreStale:
     case ParseCompleteStep::RetryLocked:
+        break;
     case ParseCompleteStep::ReloadUnchanged:
+        // 文書は同じでも、画像は後から置かれたかもしれない。
+        resource_manager_.RetryFailedImages();
         break;
     case ParseCompleteStep::Fail:
         MENDO_TRACE("OnParseComplete: load failed");
@@ -957,8 +966,7 @@ void App::ReloadDocument(Document next, LayoutCache estimated, const UnchangedEn
     ReplaceDocument(std::move(next), std::move(estimated));
 
     // 図と画像はコードやパスがキーなので、描画・デコード待ちも結果もそのまま使える。
-    // 編集で画像が置かれた可能性があるので失敗記録は消す。
-    image_loader_.ResetFailedPaths();
+    resource_manager_.RetryFailedImages();
 
     const PaneRect md = MdPaneRect(state_);
 
@@ -1011,6 +1019,7 @@ void App::FollowViewerNode(const Document& next, const UnchangedEnds& ends)
 
 void App::StartFileWatch(FileWatchTarget target)
 {
+    rewatch_ = false;
     file_watcher_.StartWatching(std::move(target), [this] {
         RunReloadCommand(reload_.OnFileChanged());
     });

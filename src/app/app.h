@@ -366,6 +366,8 @@ private:
     SystemCursors cursors_;
     Tooltip tooltip_;
     bool in_modal_loop_ = false;
+    // 読み直しで、ファイルの監視を開き直す。やり直しになっても、監視を始めるまで残す。
+    bool rewatch_ = false;
     bool initialized_ = false;
     // 続けて呼ぶ先読みの計測 (OnDeferredLayout) の一連。組み終えたときに、取り込みと描き直しを決める。
     struct DeferredLayoutRun {

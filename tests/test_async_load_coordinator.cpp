@@ -121,6 +121,23 @@ TEST_F(AsyncLoadCoordinatorTest, PreparesFileWatchOnlyForNewDocument)
     EXPECT_FALSE(reload->watch.read);
 }
 
+// 監視が途切れていれば、中身が同じでも開き直して返す (F5 で自動更新が戻る)。
+TEST_F(AsyncLoadCoordinatorTest, ReloadReopensLostFileWatch)
+{
+    const auto tmp = WriteTempFile(L"aload_rewatch", "# Title\n\nbody\n");
+    for (const char* old_text : { "# Title\n\nbody\n", "# Title\n\nold\n" }) {
+        SCOPED_TRACE(old_text);
+        const auto old_doc = Document::FromMarkdown(std::string(old_text), tmp.native());
+        AsyncLoadCoordinator c{ scheduler_ };
+        c.Start(tmp.native(), GetLightTheme(), 0.0f, ReloadBase{ .data = old_doc.ShareData(), .rewatch = true });
+        const auto outcome = WaitForOutcome(scheduler_, c);
+        ASSERT_TRUE(outcome.has_value());
+        ASSERT_TRUE(outcome->has_value());
+        EXPECT_TRUE((*outcome)->reload);
+        EXPECT_TRUE((*outcome)->watch.read);
+    }
+}
+
 // 旧文書のノードを渡すと、変わらなかったノードを worker で数えて返す。UI が旧文書を手放していれば数えない。
 TEST_F(AsyncLoadCoordinatorTest, ReloadCountsUnchangedNodesOnWorker)
 {

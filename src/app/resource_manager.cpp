@@ -242,6 +242,17 @@ void ResourceManager::ForgetInlineImages()
     inline_drawings_.images = {};
     resolved_image_paths_.clear();
     image_watcher_.ForgetPaths();
+    image_loader_.ResetFailedPaths();
+}
+
+void ResourceManager::RetryFailedImages()
+{
+    image_loader_.ResetFailedPaths();
+    // フォルダが無くて監視できなかった画像は、次の走査でフォルダから開き直す。
+    if (image_watcher_.ForgetClosedFolders()) {
+        std::erase_if(resolved_image_paths_, [this](const auto& resolved) { return !resolved.second.empty() && !image_watcher_.HasFolderOf(resolved.second); });
+    }
+    ScheduleResourceManage();
 }
 
 void ResourceManager::OnRenderDeviceRecreated()
