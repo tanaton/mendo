@@ -253,9 +253,8 @@ private:
 
     // drawing の文字を worker で組み、UI では組んだ文字で記録するだけにする (文字の組みが記録の大半を占める)。
     void StartLayout(RenderRequest req, std::shared_ptr<const mermaid_util::DiagramDrawing> drawing);
-    // 戻り値: on_update で要求し直させるか。
-    bool ApplyDisplayResult(Job& r);
-    bool SettleDisplayError(uint64_t request_hash, const DiagramError& error);
+    void ApplyDisplayResult(Job& r);
+    void PutDisplayError(uint64_t request_hash, const DiagramError& error);
 
     HWND hwnd_ = nullptr;
     ID2D1RenderTarget* render_target_ = nullptr;

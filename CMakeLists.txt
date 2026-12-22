@@ -75,12 +75,7 @@ if(MENDO_USE_TRACY)
         URL https://github.com/wolfpld/tracy/archive/refs/tags/v0.15.0.tar.gz
     )
     FetchContent_MakeAvailable(tracy)
-    # CRT 設定をプロジェクト全体と揃える（/MT[d]）。
-    if(TARGET TracyClient)
-        set_target_properties(TracyClient PROPERTIES
-            MSVC_RUNTIME_LIBRARY "MultiThreaded$<$<CONFIG:Debug>:Debug>")
-        target_compile_options(TracyClient PRIVATE /W0)
-    endif()
+    target_compile_options(TracyClient PRIVATE /W0)
 endif()
 
 # ---- QuickJS-ng（mermaid と KaTeX を動かす） ----
@@ -275,7 +270,6 @@ if(MENDO_ASM_LISTING)
         target_compile_options(${_mendo_target} PRIVATE
             /FAs "/Fa${CMAKE_BINARY_DIR}/asm/$<CONFIG>/")
     endforeach()
-    unset(_mendo_target)
 endif()
 
 # ---- テスト ----

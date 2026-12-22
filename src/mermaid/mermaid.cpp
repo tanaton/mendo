@@ -310,26 +310,22 @@ void MermaidRenderer::ApplyMathResult(Job& r)
     cb(std::move(result));
 }
 
-bool MermaidRenderer::SettleDisplayError(uint64_t request_hash, const DiagramError& error)
+void MermaidRenderer::PutDisplayError(uint64_t request_hash, const DiagramError& error)
 {
     // 枠に収まらない分は描くときに省略記号で切る (placeholder_text の書式)。mermaid の文言は長さに上限が無いので、
     // キャッシュと TextLayoutCache のキーに丸ごと持つ量だけをここで抑える。
     constexpr size_t MAX_ERROR_LEN = 1024;
     cache_.Put(request_hash, { .error = { error.kind, mermaid_util::SanitizeErrorMessage(error.message, MAX_ERROR_LEN) } });
-    inflight_.erase(request_hash);
-    return true;
 }
 
-bool MermaidRenderer::ApplyDisplayResult(Job& r)
+void MermaidRenderer::ApplyDisplayResult(Job& r)
 {
     const uint64_t key = std::get<DisplayTarget>(r.req.target).request_hash;
+    inflight_.erase(key);
     // clang-format off
-    return std::visit(overloaded{
-        // 取り消してから戻るまでに来た同じ要求は inflight_ で断っているので、要求し直させる。
-        [&](JobDropped&) {
-            inflight_.erase(key);
-            return true;
-        },
+    std::visit(overloaded{
+        // 取り消してから戻るまでに来た同じ要求は inflight_ で断っていて、通知 (Hooks::on_update) で要求し直される。
+        [](const JobDropped&) static {},
         [&](JobDrawing& d) {
             // 描画中の Renderer とは別の DeviceContext で記録する。記録できなければ null。
             DiagramResult result{ .commands = RecordDiagram(record_dc_.Get(), dw_factory_.Get(), wic_factory_.Get(), *d.drawing, i18n::TextLocale(), &d.texts),
@@ -342,18 +338,17 @@ bool MermaidRenderer::ApplyDisplayResult(Job& r)
             // 覚えていた図も、同じコードを描き直せば同じ描画命令になって記録できないので、エラーで確定させる。デバイスが
             // 変われば ResetDevice がこのエラーを捨てる。
             if (!result.commands) {
-                return SettleDisplayError(key, { DiagramError::Kind::Render });
+                PutDisplayError(key, { DiagramError::Kind::Render });
+                return;
             }
             result.drawing = std::move(d.drawing);
             cache_.Put(key, std::move(result));
-            inflight_.erase(key);
-            return true;
         },
         [&](const JobFailed& f) {
-            return SettleDisplayError(key, f.error);
+            PutDisplayError(key, f.error);
         },
         // 表示用の要求には来ない。
-        [](const JobMaths&) -> bool { std::unreachable(); },
+        [](const JobMaths&) static { std::unreachable(); },
     }, r.outcome);
     // clang-format on
 }
@@ -378,7 +373,8 @@ void MermaidRenderer::ProcessJobResults(std::chrono::steady_clock::time_point de
             ApplyMathResult(r);
         }
         else {
-            resolved |= ApplyDisplayResult(r);
+            ApplyDisplayResult(r);
+            resolved = true;
         }
     });
     if (render_done) {

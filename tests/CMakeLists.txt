@@ -1,7 +1,6 @@
 # tests/ の test_*.cpp をすべて入れる。足したファイルも cmake をやり直さずにビルドへ入る (CONFIGURE_DEPENDS)。
 file(GLOB _mendo_test_sources CONFIGURE_DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/test_*.cpp")
 add_executable(mendo_tests ${_mendo_test_sources})
-unset(_mendo_test_sources)
 
 # tests/ のヘルパーを使うターゲット (mendo_tests / mendo_bench) 共通の設定。
 add_library(mendo_test_support INTERFACE)
