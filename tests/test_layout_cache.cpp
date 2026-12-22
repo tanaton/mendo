@@ -25,7 +25,7 @@ TEST(LayoutCacheTest, InvalidateAllLayoutsDropsMeasurement)
         SCOPED_TRACE(i);
         EXPECT_TRUE(cache[i].view_inline_code_bgs().empty());
         EXPECT_EQ(cache[i].text_layout(), nullptr);
-        EXPECT_FALSE(cache[i].is_measured());
+        EXPECT_EQ(cache[i].cached_width(), 0.0f);
         EXPECT_FLOAT_EQ(cache[i].height, 0.0f);
         EXPECT_DOUBLE_EQ(cache.Top(i), 100.0 + static_cast<double>(i) * 50.0);
     }
@@ -39,7 +39,7 @@ TEST(LayoutCacheTest, InvalidateAllLayoutsDropsMeasurement)
 TEST(NodeLayoutEntryTest, CachedWidthIsHalfDipUnits)
 {
     NodeLayoutEntry entry;
-    EXPECT_FALSE(entry.is_measured());
+    EXPECT_EQ(entry.cached_width(), 0.0f);
     EXPECT_FALSE(entry.measured_at(600.0f));
     entry.CommitMeasured(600.2f, 10.0f);
     EXPECT_TRUE(entry.measured_at(600.0f));
@@ -52,7 +52,7 @@ TEST(NodeLayoutEntryTest, CachedWidthIsHalfDipUnits)
     EXPECT_FALSE(entry.measured_at(600.0f));
 
     entry.forget_measured();
-    EXPECT_FALSE(entry.is_measured());
+    EXPECT_EQ(entry.cached_width(), 0.0f);
     EXPECT_FLOAT_EQ(entry.cached_width(), 0.0f);
 }
 
@@ -86,7 +86,7 @@ TEST(LayoutComputerTest, EstimateAfterInvalidateAllLayoutsCanShrink)
     cache[0].height = 5000.0f;
 
     cache.InvalidateAllLayouts(nodes);
-    layout::EstimateInvisibleNodeHeight(nodes[0], cache[0], theme, 600.0f);
+    layout::RaiseHeightToEstimate(nodes[0], cache[0], theme, 600.0f);
 
     EXPECT_FLOAT_EQ(cache[0].height, layout::EstimateNodeHeight(nodes[0], theme, 0.0f));
 }
@@ -327,8 +327,8 @@ TEST(LayoutCacheTops, PartialWriteKeepsOtherTops)
     }
 }
 
-using layout::EstimateInvisibleNodeHeight;
 using layout::EstimateNodeHeight;
+using layout::RaiseHeightToEstimate;
 
 namespace {
 
@@ -362,7 +362,7 @@ Node MakeTwoByTwoTableNode()
 } // namespace
 
 // 計測済みで幅が同じなら実測を残す。それ以外は推定まで伸ばすが、縮めはしない。図のコードブロックは高さに触らない。
-TEST(EstimateInvisibleNodeHeight, GrowsToEstimateUnlessMeasuredAtSameWidth)
+TEST(RaiseHeightToEstimate, GrowsToEstimateUnlessMeasuredAtSameWidth)
 {
     const auto& theme = GetLightTheme();
     struct Case {
@@ -387,12 +387,12 @@ TEST(EstimateInvisibleNodeHeight, GrowsToEstimateUnlessMeasuredAtSameWidth)
         NodeLayoutEntry entry;
         entry.height = c.height;
         entry.set_cached_width(c.cached_width);
-        EstimateInvisibleNodeHeight(c.node, entry, theme, c.node_width);
+        RaiseHeightToEstimate(c.node, entry, theme, c.node_width);
         EXPECT_FLOAT_EQ(entry.height, c.expected.value_or(EstimateNodeHeight(c.node, theme, 0.0f)));
     }
 }
 
-TEST(EstimateInvisibleNodeHeight, TableCacheHitPreservesTableLayout)
+TEST(RaiseHeightToEstimate, TableCacheHitPreservesTableLayout)
 {
     auto node = MakeTwoByTwoTableNode();
     NodeLayoutEntry entry;
@@ -403,7 +403,7 @@ TEST(EstimateInvisibleNodeHeight, TableCacheHitPreservesTableLayout)
     tl.CommitGeometry(300.0f);
     const auto& theme = GetLightTheme();
     // 同じ幅で計測済みなので推定せず、table_layout も保持する。
-    EstimateInvisibleNodeHeight(node, entry, theme, 300.0f);
+    RaiseHeightToEstimate(node, entry, theme, 300.0f);
     EXPECT_FLOAT_EQ(entry.height, 200.0f);
     EXPECT_EQ(entry.table_layout(), &tl);
 }

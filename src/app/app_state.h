@@ -143,7 +143,7 @@ inline GestureRenderState ResolveGestureOverlay(const MouseGesture& gesture, con
     GestureRenderState gs;
     gs.trail = gesture.IsGestureActive() ? &gesture.GetTrailPoints() : nullptr;
     // マウスジェスチャーを優先する。None ならオーバーレイは出さない。
-    gs.direction = gesture.IsOverlayVisible() ? gesture.GetDirection() : swipe.GetOverlayDirection();
+    gs.direction = gesture.GetDirection() != NavDirection::None ? gesture.GetDirection() : swipe.GetOverlayDirection();
     return gs;
 }
 

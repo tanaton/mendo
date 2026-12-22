@@ -88,6 +88,39 @@ DirectHit FindDirectHit(const MdPaneHitContext& ctx) noexcept
     return hit;
 }
 
+// ノード i のブロック横スクロール。幅は描画と同じ NodeContentWidth で求める。
+BlockHScrollGeometry BlockGeometry(const MdPaneHitContext& ctx, size_t i) noexcept
+{
+    return GetBlockHScrollGeometry(ctx.nodes, ctx.cache, i, NodeContentWidth(ctx.nodes[i], ctx.theme, ctx.content_width));
+}
+
+hit_test::HitResult HitTestTable(const MdPaneHitContext& ctx, const DirectHit& direct, float h_scroll_x) noexcept
+{
+    const auto& node = ctx.nodes[direct.node_index];
+    const auto* const tl = ctx.cache[direct.node_index].table_layout();
+    const int hit_row = tl ? tl->RowIndexAt(direct.local_y) : -1;
+    // 計測前の表と、下端の罫線の上。
+    if (hit_row < 0) {
+        return { direct.node_index, static_cast<uint32_t>(node.GetText().size()) };
+    }
+
+    // 表は scroll_x 分左にずれて見えるので、base_x も同じだけ左にずらして列の自然座標に合わせる。
+    const float base_x = NodeBlockX(node, ctx.theme) - h_scroll_x;
+    const auto r = static_cast<size_t>(hit_row);
+    const size_t c = tl->ColIndexAt(ctx.point.x - base_x);
+    // 表の上端からの Y は巨大な表で float の刻みが粗くなるので、行の上端からの差にしてから float にする。
+    const auto row_y = static_cast<float>(direct.local_y - tl->row_cum_y[r]);
+
+    const auto* const tbl = node.table_data();
+    const uint32_t flat_offset = tbl->CellTextStart(r, c);
+    hit_test::HitResult result{ direct.node_index, flat_offset };
+    if (IDWriteTextLayout* const cell_layout = tl->GetCellLayout(r, c)) {
+        const auto [text_x, text_y] = TableCellTextOrigin(base_x + tl->col_cum_x[c], 0.0f);
+        ResolveTextHit(result, cell_layout, ctx.point.x - text_x, row_y - text_y, tbl->GetCellText(r, c), flat_offset, node.has_images());
+    }
+    return result;
+}
+
 } // namespace
 
 hit_test::HitResult hit_test::HitTest(const MdPaneHitContext& ctx) noexcept
@@ -102,17 +135,15 @@ hit_test::HitResult hit_test::HitTest(const MdPaneHitContext& ctx) noexcept
     }
 
     const auto& node = ctx.nodes[direct.node_index];
-    const auto& entry = ctx.cache[direct.node_index];
-    const float h_scroll_x = LookupBlockScrollX(
-        ctx.block_scroll_x, GetBlockHScrollGeometry(ctx.nodes, ctx.cache, static_cast<size_t>(direct.node_index), NodeContentWidth(node, ctx.theme, ctx.content_width)));
+    const float h_scroll_x = LookupBlockScrollX(ctx.block_scroll_x, BlockGeometry(ctx, static_cast<size_t>(direct.node_index)));
     if (node.type == NodeType::Table) {
-        return HitTestTable(node, entry, direct.node_index, ctx.theme, ctx.point.x, direct.local_y, h_scroll_x);
+        return HitTestTable(ctx, direct, h_scroll_x);
     }
     // FindDirectHit は表か、text_layout を持つノードしか返さない。
     const float local_x = ctx.point.x - NodeBlockX(node, ctx.theme) - NodeTextXOffset(node, ctx.theme) + h_scroll_x;
 
     HitResult result{ direct.node_index };
-    ResolveTextHit(result, entry.text_layout(), local_x, static_cast<float>(direct.local_y), node.GetText(), 0, node.has_images());
+    ResolveTextHit(result, ctx.cache[direct.node_index].text_layout(), local_x, static_cast<float>(direct.local_y), node.GetText(), 0, node.has_images());
     return result;
 }
 
@@ -123,50 +154,6 @@ int hit_test::HitNode(const MdPaneHitContext& ctx) noexcept
     }
     const auto direct = FindDirectHit(ctx);
     return direct.node_index >= 0 ? direct.node_index : ClampToNearestTextNode(ctx.nodes, direct.candidate).node_index;
-}
-
-hit_test::HitResult hit_test::HitTestTable(
-    const Node& node, const NodeLayoutEntry& entry,
-    int node_index,
-    const Theme& theme,
-    float dip_x, double table_y, float h_scroll_x) noexcept
-{
-    HitResult result;
-    result.node_index = node_index;
-
-    const auto* tl_ptr = entry.table_layout();
-    if (!tl_ptr) {
-        result.text_pos = static_cast<uint32_t>(node.GetText().size());
-        return result;
-    }
-    const auto& tl = *tl_ptr;
-
-    // 表は scroll_x 分左にずれて見えるので、base_x も同じだけ左にずらして列の自然座標に合わせる。
-    const float base_x = NodeBlockX(node, theme) - h_scroll_x;
-
-    const auto* tbl = node.table_data();
-    const auto [hit_row, row_top] = FindTableRow(tl, table_y);
-    if (hit_row < 0) {
-        result.text_pos = static_cast<uint32_t>(node.GetText().size());
-        return result;
-    }
-    // 表の上端からの Y は巨大な表で float の刻みが粗くなるので、行の上端からの差にしてから float にする。
-    const auto row_y = static_cast<float>(table_y - row_top);
-
-    const auto [hit_col, cell_left] = FindTableCol(tl, dip_x - base_x);
-    const float cell_left_x = base_x + cell_left;
-
-    const auto r = static_cast<size_t>(hit_row);
-    const auto c = static_cast<size_t>(hit_col);
-    const uint32_t flat_offset = tbl->CellTextStart(r, c);
-    if (IDWriteTextLayout* cell_layout = tl.GetCellLayout(r, c)) {
-        const auto [text_x, text_y] = TableCellTextOrigin(cell_left_x, 0.0f);
-        ResolveTextHit(result, cell_layout, dip_x - text_x, row_y - text_y, tbl->GetCellText(r, c), flat_offset, node.has_images());
-    }
-    else {
-        result.text_pos = flat_offset;
-    }
-    return result;
 }
 
 OverlayButtonHit hit_test::OverlayButtonHitTest(const MdPaneHitContext& ctx) noexcept
@@ -223,14 +210,14 @@ NavDirection hit_test::NavButtonHitTest(float dip_x, float dip_y, const PaneRect
     return NavDirection::None;
 }
 
-bool hit_test::BlockHScrollbarHitTest(const MdPaneHitContext& ctx, int node_index, float visible_width) noexcept
+bool hit_test::BlockHScrollbarHitTest(const MdPaneHitContext& ctx, int node_index) noexcept
 {
     const auto i = static_cast<size_t>(node_index);
     if (i >= ctx.cache.size()) {
         return false;
     }
+    const auto geom = BlockGeometry(ctx, i);
     const auto& node = ctx.nodes[i];
     const float bar_y = BlockHScrollbarBarY(ctx.cache[i].height, NodeBoxPadBottom(node, ctx.theme));
-    const float block_x = NodeBlockX(node, ctx.theme);
-    return PointInRect(ctx.point.x, ctx.LocalY(i), BlockHScrollbarHitRect(block_x, visible_width, bar_y));
+    return geom.can_scroll() && PointInRect(ctx.point.x, ctx.LocalY(i), BlockHScrollbarHitRect(NodeBlockX(node, ctx.theme), geom.visible_width, bar_y));
 }

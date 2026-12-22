@@ -62,6 +62,12 @@ int TableLayoutData::RowIndexAt(double local_y) const noexcept
     return static_cast<int>(idx);
 }
 
+size_t TableLayoutData::ColIndexAt(float local_x) const noexcept
+{
+    const auto it = std::ranges::upper_bound(col_cum_x, local_x + TABLE_BORDER_WIDTH);
+    return std::clamp(static_cast<size_t>(it - col_cum_x.begin()), size_t{ 1 }, static_cast<size_t>(col_count)) - 1;
+}
+
 std::pair<double, float> NodeLayoutEntry::GetMatchYRange(
     int table_row, int table_col, uint32_t text_offset_w, double entry_text_top) const noexcept
 {

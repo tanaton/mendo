@@ -155,7 +155,7 @@ TEST_F(HitTestDWriteTest, RightHalfOfLastLinkCharInTableCellHitsLink)
 }
 
 // テーブルの hit test。LayoutEngine + DWriteTextMeasurer を通した cache の table_layout には
-// row_cum_y / col_cum_x が積まれ、HitTestTable はそれを upper_bound で参照する。
+// row_cum_y / col_cum_x が積まれ、RowIndexAt / ColIndexAt はそれを upper_bound で参照する。
 TEST_F(HitTestDWriteTest, TableHitDetectsRowAndColumn)
 {
     auto pl = ParseAndLayout("| H1 | H2 |\n|---|---|\n| 11 | 12 |\n| 21 | 22 |");
@@ -176,7 +176,7 @@ TEST_F(HitTestDWriteTest, TableHitDetectsRowAndColumn)
     EXPECT_LE(r.text_pos, cell_start + 2);
 }
 
-// ---- FindTableRow / FindTableCol ----
+// ---- RowIndexAt / ColIndexAt ----
 
 namespace {
 
@@ -198,7 +198,7 @@ struct VariedTable {
 
 } // namespace
 
-class FindTableCellTest : public HitTestDWriteTest {
+class TableCellIndexTest : public HitTestDWriteTest {
 protected:
     ParsedLayout pl_;
     VariedTable t_{};
@@ -216,7 +216,7 @@ protected:
 };
 
 // 罫線上の点は、描画でその罫線を発行しているセル (列は左罫線、行は上罫線の持ち主) に帰属する。
-TEST_F(FindTableCellTest, BordersAttributedLikeDrawing)
+TEST_F(TableCellIndexTest, BordersAttributedLikeDrawing)
 {
     const size_t col_count = t_.tl->col_widths.size();
     ASSERT_GE(col_count, 2u);
@@ -247,13 +247,13 @@ TEST_F(FindTableCellTest, BordersAttributedLikeDrawing)
 
     const auto& tl = *t_.tl;
     for (size_t c = 0; c < col_count; c++) {
-        EXPECT_EQ(FindTableCol(tl, col_lines[c]).col, static_cast<int>(c)) << "col line " << c;
+        EXPECT_EQ(tl.ColIndexAt(col_lines[c]), c) << "col line " << c;
         if (c > 0) {
-            EXPECT_EQ(FindTableCol(tl, col_lines[c] - 0.25f).col, static_cast<int>(c) - 1) << "col line " << c;
+            EXPECT_EQ(tl.ColIndexAt(col_lines[c] - 0.25f), c - 1) << "col line " << c;
         }
     }
     for (size_t r = 0; r < t_.row_count; r++) {
-        EXPECT_EQ(FindTableRow(tl, row_lines[r]).row, static_cast<int>(r)) << "row line " << r;
-        EXPECT_EQ(FindTableRow(tl, row_lines[r] - 0.25f).row, static_cast<int>(r) - 1) << "row line " << r;
+        EXPECT_EQ(tl.RowIndexAt(row_lines[r]), static_cast<int>(r)) << "row line " << r;
+        EXPECT_EQ(tl.RowIndexAt(row_lines[r] - 0.25f), static_cast<int>(r) - 1) << "row line " << r;
     }
 }

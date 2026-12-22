@@ -97,12 +97,6 @@ constexpr float TOAST_OVERLAY_WIDTH = 320.0f;
 constexpr float TOAST_OVERLAY_CORNER = 8.0f;
 constexpr float TOAST_OVERLAY_BOTTOM_OFFSET = 16.0f;
 
-// 可視 Y 範囲 (ペインローカル) と重なるか。
-constexpr bool OverlapsY(const D2D1_RECT_F& r, YRange visible) noexcept
-{
-    return !IsOffscreen(r.top, r.bottom - r.top, visible.top, visible.bottom);
-}
-
 // executor に可視範囲の外のグリフランを飛ばさせる。画面より低くても、端に掛かるレイアウトの画面の外の行は描かない
 // (画面の端に掛かる 30 行のコードブロックが並ぶ文書の 1 フレームが 511 → 419µs。BM_DocFrameDraw/code_edges)。
 DrawTextLayoutCmd MakeTextLayoutCmd(D2D1_POINT_2F origin, IDWriteTextLayout* layout, BrushId brush_id, YRange visible) noexcept
@@ -124,7 +118,7 @@ void GenInlineCodeBgs(DrawCommandList& cmds, std::span<const InlineCodeBg> bgs, 
 {
     for (const auto& bg : bgs) {
         const auto r = OffsetRectF(bg, origin_x, origin_y);
-        if (OverlapsY(r, visible)) {
+        if (visible.Overlaps(r.top, r.bottom)) {
             cmds.emplace_back(MakeInlineCodeBgCmd(r));
         }
     }
@@ -1260,7 +1254,7 @@ struct MdPaneEmitter : CmdWriter {
         const BrushId cell_brush = GetNodeBaseBrush(node);
         const BrushId header_brush = UsesBlockquoteText(node) ? cell_brush : BrushId::Heading;
 
-        // 可視行帯を row_cum_y の二分探索で求め、その範囲だけループする (FindTableRow と同じパターン)。巨大テーブルで
+        // 可視行帯を row_cum_y の二分探索で求め、その範囲だけループする (TableLayoutData::RowIndexAt と同じパターン)。巨大テーブルで
         // 毎フレーム row_count 回の continue ループが走るのを防ぐ。
         const YRange local_visible = visible.ToLocal(entry_top);
         const auto [r_begin, r_end] = tl.VisibleRowRange(local_visible.top, local_visible.bottom);
@@ -1322,7 +1316,7 @@ struct MdPaneEmitter : CmdWriter {
         // フレームをまたいで容量を使い回す。
         thread_local std::vector<DWRITE_HIT_TEST_METRICS> buffer;
         for (const auto& m : FetchHitTestMetrics(layout, range.startPosition, range.length, buffer)) {
-            if (const auto r = RectFromHitTest(m, origin_x, origin_y); OverlapsY(r, visible)) {
+            if (const auto r = RectFromHitTest(m, origin_x, origin_y); visible.Overlaps(r.top, r.bottom)) {
                 out.emplace_back(FillRectCmd{ r, brush });
             }
         }

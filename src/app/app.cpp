@@ -1489,8 +1489,7 @@ void App::HandleOverlayButtonClick(const OverlayButtonHit& hit)
 bool App::TryStartBlockHScrollDrag(const MdPaneHitContext& hit_ctx, float dip_x)
 {
     const int hover = state_.view.hover.h_block;
-    const auto geom = ResolveBlockHScrollGeometry(state_, hover);
-    if (!geom.can_scroll() || !hit_test::BlockHScrollbarHitTest(hit_ctx, hover, geom.visible_width)) {
+    if (!hit_test::BlockHScrollbarHitTest(hit_ctx, hover)) {
         return false;
     }
     Dispatch(BlockHScrollDragStartedAction{ hover, dip_x });

@@ -237,7 +237,7 @@ protected:
         for (const auto& m : search_.GetMatches()) {
             for (const auto& hit : FetchHitTestMetrics(layout, m.start_w, m.length_w, buf)) {
                 const auto r = RectFromHitTest(hit, text_cmd->origin.x, text_cmd->origin.y);
-                if (!IsOffscreen(r.top, r.bottom - r.top, 0.0f, PANE.height)) {
+                if (YRange{ 0.0, PANE.height }.Overlaps(r.top, r.bottom)) {
                     expected.push_back(r);
                 }
             }

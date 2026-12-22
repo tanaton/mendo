@@ -71,8 +71,8 @@ TEST(ViewportManagerTest, FindFirstVisibleNodeUsesScrollAndReportsNone)
     ViewportManager vm;
     auto cache = MakeUniformCache(10, 50.0f);
     vm.ScrollTo(120.0f, MaxScroll(500.0f, 200.0f));
-    EXPECT_EQ(vm.FindFirstVisibleNode(cache), 2);
-    EXPECT_EQ(vm.FindFirstVisibleNode(LayoutCache{}), -1);
+    EXPECT_EQ(vm.CurrentTarget(cache).node, 2);
+    EXPECT_EQ(vm.CurrentTarget(LayoutCache{}).node, -1);
 }
 
 TEST(ViewportManagerTest, ApplyScrollTargetIsNoOpWhenInvalid)
@@ -257,7 +257,7 @@ TEST(ViewportManagerTest, EnsureScrollTargetSkipsFreshCache)
     LayoutCache cache(5);
     ViewportManager vm;
 
-    EXPECT_EQ(vm.FindFirstVisibleNode(cache), -1);
+    EXPECT_EQ(vm.CurrentTarget(cache).node, -1);
     vm.EnsureScrollTarget(cache);
     EXPECT_FALSE(vm.GetScrollTarget().IsValid());
 }

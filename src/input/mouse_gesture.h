@@ -80,14 +80,11 @@ public:
     {
         return phase_ == GesturePhase::Tracking;
     }
-    constexpr bool IsOverlayVisible() const noexcept
-    {
-        return phase_ == GesturePhase::Tracking && direction_ != NavDirection::None;
-    }
     constexpr const std::vector<DipPoint>& GetTrailPoints() const noexcept
     {
         return trail_points_;
     }
+    // 方向が決まるまでは None。
     constexpr NavDirection GetDirection() const noexcept
     {
         return direction_;

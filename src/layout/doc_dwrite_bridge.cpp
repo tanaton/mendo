@@ -1,6 +1,6 @@
 #include "doc_dwrite_bridge.h"
-#include "brush_id.h"
 #include "utf8_codec.h"
+#include "win32_util.h"
 #include <algorithm>
 #include <bit>
 #include <dwrite_2.h>

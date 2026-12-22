@@ -46,13 +46,6 @@ public:
         scroll_y_ = std::clamp(scroll_y_, 0.0, max_scroll);
     }
 
-    // 下端が scroll_y_ より下にある最初のノード。無ければ -1。
-    constexpr int FindFirstVisibleNode(const LayoutCache& cache) const noexcept
-    {
-        const int idx = FindFirstVisibleNodeIndex(cache, scroll_y_);
-        return idx < static_cast<int>(cache.size()) ? idx : -1;
-    }
-
     // scroll_target_ を明示設定する。scroll_y_ は更新しないので、
     // 呼び出し側は直後に ApplyScrollTarget を呼ぶか、レイアウト操作経由のフックで再評価されるのを待つ。
     constexpr void SetScrollTarget(int node, double offset) noexcept
@@ -85,12 +78,12 @@ public:
         }
     }
 
-    // 可視先頭ノード基準の現在位置。ノードが無ければ node=-1, offset=scroll_y。
+    // 可視先頭ノード (下端が scroll_y_ より下にある最初のノード) 基準の現在位置。ノードが無ければ node=-1, offset=scroll_y。
     constexpr ScrollTarget CurrentTarget(const LayoutCache& cache) const noexcept
     {
-        const int idx = FindFirstVisibleNode(cache);
-        const double top = idx >= 0 ? cache.Top(static_cast<size_t>(idx)) : 0.0;
-        return { idx, scroll_y_ - top };
+        const int idx = FindFirstVisibleNodeIndex(cache, scroll_y_);
+        const auto i = static_cast<size_t>(idx);
+        return i < cache.size() ? ScrollTarget{ idx, scroll_y_ - cache.Top(i) } : ScrollTarget{ -1, scroll_y_ };
     }
 
     // scroll_target_ を無効にし、クランプせずに書く。max_scroll が未確定な段階 (ファイルロード直後など) のシードに使う。

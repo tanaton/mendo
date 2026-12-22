@@ -134,9 +134,8 @@ void ComputeColumnWidths(std::vector<float>& out, std::span<const float> natural
 
 bool ComputeTableColumnWidths(std::vector<float>& out, const TableLayoutData& tl, float max_width)
 {
-    const float borders_width = (static_cast<float>(tl.col_count) + 1.0f) * TABLE_BORDER_WIDTH;
-    const float paddings_width = static_cast<float>(tl.col_count) * TABLE_CELL_PADDING * 2.0f;
-    ComputeColumnWidths(out, tl.natural_col_widths, tl.min_col_widths, max_width - borders_width - paddings_width);
+    const float frame_width = static_cast<float>(tl.col_count) * TABLE_COLUMN_FRAME + TABLE_BORDER_WIDTH;
+    ComputeColumnWidths(out, tl.natural_col_widths, tl.min_col_widths, max_width - frame_width);
     // 列幅を配列に作ってから前の列幅と比べる。作らずに比べても、幅を変えるたびの差は表 1 つあたりわずかしか無い。
     return out != tl.col_widths;
 }
@@ -207,7 +206,7 @@ void ReestimateNodeHeights(std::span<const Node> nodes, LayoutCache& cache, cons
     AccumulateTops(nodes, cache, theme, 0, nodes.size(), y, [&](size_t i) {
         auto& entry = cache[i];
         entry.layout_dirty = true;
-        EstimateInvisibleNodeHeight(nodes[i], entry, theme, NodeContentWidth(nodes[i], theme, content_width));
+        RaiseHeightToEstimate(nodes[i], entry, theme, NodeContentWidth(nodes[i], theme, content_width));
         return entry.height;
     });
 }
@@ -240,7 +239,7 @@ LayoutCache MakeEstimatedLayoutCache(std::span<const Node> nodes, const Theme& t
     return cache;
 }
 
-void EstimateInvisibleNodeHeight(const Node& node, NodeLayoutEntry& entry, const Theme& theme, float node_width) noexcept
+void RaiseHeightToEstimate(const Node& node, NodeLayoutEntry& entry, const Theme& theme, float node_width) noexcept
 {
     // 図の高さは寸法が届いた時点で DiagramNodeHeight が決める。推定で上書きすると図が後続ノードへはみ出すので触らない。
     if (node.type == NodeType::Diagram) {

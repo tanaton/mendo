@@ -230,14 +230,18 @@ struct TableLayoutData {
         return static_cast<float>(row_cum_y[row_count] + TABLE_BORDER_WIDTH);
     }
 
-    // local_y (エントリ上端からのローカル座標) がヒットする行インデックスを返す。ヒットなしは -1。
+    // 点のある行と列。座標は表の原点 (エントリ上端 / base_x) からのローカル系で、罫線の帰属は描画 (GenTable) に合わせる:
+    // 行 r は上罫線を含む [row_cum_y[r], row_cum_y[r+1])、列 c は左罫線を含む [col_cum_x[c] - border, col_cum_x[c+1] - border)。
+    // 行が無ければ -1。
     int RowIndexAt(double local_y) const noexcept;
+    // 表の左右の外側は端の列にする。
+    size_t ColIndexAt(float local_x) const noexcept;
 
 private:
     // 列 c の左端から次の列の左端までの幅 (列幅 + 左右パディング + 罫線)。col_cum_x の刻み幅。
     float ColumnStep(size_t c) const noexcept
     {
-        return col_widths[c] + TABLE_CELL_PADDING * 2.0f + TABLE_BORDER_WIDTH;
+        return col_widths[c] + TABLE_COLUMN_FRAME;
     }
     void RebuildColCumX();
     // セル layout とインラインコードの背景を一緒に捨てる (背景は復元するときの行の計測で必ず作り直す)。
@@ -285,6 +289,11 @@ struct YRange {
     {
         return { top - entry_top, bottom - entry_top };
     }
+    // [t, b] と重なるか。端が接しているのも重なりとする。物理ピクセルに揃えた後で接する行は、実際には 1 px 分見えるため。
+    constexpr bool Overlaps(double t, double b) const noexcept
+    {
+        return b >= top && t <= bottom;
+    }
 };
 
 namespace layout {
@@ -306,10 +315,6 @@ struct NodeLayoutEntry {
     // 表はセルを並列に作るので std::atomic_ref で書く。
     bool pending_inline = false;
 
-    constexpr bool is_measured() const noexcept
-    {
-        return cached_width_ != 0;
-    }
     // width (NodeLayoutWidth) で組んだか。0.5 DIP 刻みで比べる。
     bool measured_at(float width) const noexcept
     {
@@ -476,7 +481,7 @@ private:
         return units >= static_cast<float>(kNoWrapWidthUnits) ? kNoWrapWidthUnits : static_cast<uint16_t>(std::max(units, 1.0f));
     }
 
-    // 直近に組んだ幅 (NodeLayoutWidth)。同じ幅へ戻った際に EstimateInvisibleNodeHeight の上書きを避け、MeasureNode が同じ幅で
+    // 直近に組んだ幅 (NodeLayoutWidth)。同じ幅へ戻った際に RaiseHeightToEstimate の上書きを避け、MeasureNode が同じ幅で
     // 組んだ layout を組み直さないのに使う。全ノード分並ぶので 0.5 DIP 刻みの 2 バイトにしてエントリを 16B に収める。
     // 0.5 DIP 未満の幅の違いは同じ幅とみなして前の layout を使い (折り返しが 1 画素未満ずれうる)、全ノード分のメモリを減らす
     // ほうを選んだ。
@@ -569,7 +574,7 @@ struct DiagramEntry : DiagramResult {
     void ReleaseImage() noexcept
     {
         if (drawing) {
-            SetResult({ .width = width, .height = height });
+            EvictForRetry();
         }
     }
 
@@ -794,13 +799,6 @@ constexpr double ComputeTotalContentHeight(const LayoutCache& cache, float margi
         return 0.0;
     }
     return cache.Bottom(cache.size() - 1) + margin_bottom;
-}
-
-// ノードの Y 範囲 [y, y+h] が [range_top, range_bottom] と重ならなければ true。端が接している (y+h == range_top 等) のは
-// 重なり扱い (false = 描画対象)。ピクセル境界 (DIP→物理 px のスナップ後) で接する行は実際には 1 px 分見えるため。
-constexpr bool IsOffscreen(float y, float h, double range_top, double range_bottom) noexcept
-{
-    return y + h < range_top || y > range_bottom;
 }
 
 // 下端が viewport_top を超える最初のノードを二分探索で見つける。該当なしの場合は cache.size() を返す。

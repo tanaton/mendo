@@ -160,7 +160,7 @@ float EstimateNodeHeight(const Node& node, const Theme& theme, float node_width)
 void EstimateNodeHeights(std::span<const Node> nodes, LayoutCache& cache, const Theme& theme,
                          float content_width, std::stop_token stop_token);
 
-// 全ノードを dirty にして高さを推定値で更新し (EstimateInvisibleNodeHeight)、Y を組み直す。
+// 全ノードを dirty にして高さを推定値で更新し (RaiseHeightToEstimate)、Y を組み直す。
 void ReestimateNodeHeights(std::span<const Node> nodes, LayoutCache& cache, const Theme& theme, float content_width);
 
 // リロードで、中身が変わらないノード (FindUnchangedEnds) の計測結果を旧キャッシュから新キャッシュへ移す。
@@ -176,8 +176,8 @@ size_t CarryOverUnchanged(
 LayoutCache MakeEstimatedLayoutCache(std::span<const Node> nodes, const Theme& theme,
                                      float content_width = 0.0f, std::stop_token stop_token = {});
 
-// 不可視ノードに対し、現在の高さを下回らない範囲で推定値で更新する。図は触らない。
-void EstimateInvisibleNodeHeight(const Node& node, NodeLayoutEntry& entry, const Theme& theme, float node_width) noexcept;
+// 同じ幅で計測していないノードの高さを、推定値まで上げる (下げない)。図は触らない。
+void RaiseHeightToEstimate(const Node& node, NodeLayoutEntry& entry, const Theme& theme, float node_width) noexcept;
 
 // safe_exit_after は高さが変わった最後のノード。以降のノードは一定量のシフトで済むので、再計算をここまでに限る。
 void RecomputeYPositions(

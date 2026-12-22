@@ -6,7 +6,6 @@
 #include "worker_latch.h"
 #include <chrono>
 #include <cstdint>
-#include <functional>
 #include <memory>
 #include <optional>
 #include <span>
@@ -86,7 +85,7 @@ protected:
     TaskScheduler* scheduler_ = nullptr;
 };
 
-// 測れたら組んだ幅 (NodeLayoutWidth) を cached_width に残し、同じ幅へ戻ったときに EstimateInvisibleNodeHeight が
+// 測れたら組んだ幅 (NodeLayoutWidth) を cached_width に残し、同じ幅へ戻ったときに RaiseHeightToEstimate が
 // 推定値で上書きしないようにする。測れなければ何も確定せず、推定の高さを実測値として残さない。
 // diagram は図のノードの DiagramEntry (無ければ nullptr)。
 inline void MeasureEntry(
