@@ -369,7 +369,8 @@ LayoutService::PlacedTables LayoutService::PlaceMeasuredTables(const Document& d
             if (current_width) {
                 // 推定の高さのまま表の中を見ていたら、表の中の同じ割合の位置を見せる。推定は折り返しを少なく見積もるので、
                 // ピクセルの位置を保つと別の行へずれる (リロードの差分の位置 CalcScrollYForDiff も、表の中は割合で決めている)。
-                if (const ScrollTarget target = viewport_.GetScrollTarget(); target.node == static_cast<int>(r.node) && entry.height > 0.0f) {
+                // 見ていた行が分かっていれば (ズームの前に測ってあった表)、その行に合わせる。
+                if (const ScrollTarget target = viewport_.GetScrollTarget(); target.node == static_cast<int>(r.node) && target.row < 0 && entry.height > 0.0f) {
                     viewport_.SetScrollTarget(target.node, target.offset * height / entry.height);
                 }
                 entry.CommitMeasured(layout::NodeLayoutWidth(node, node_width), height);

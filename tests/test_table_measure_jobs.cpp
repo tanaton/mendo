@@ -189,6 +189,27 @@ TEST_F(TableMeasureJobsTest, KeepsRelativePositionInsidePlacedTable)
     EXPECT_NEAR(viewport_.GetScrollY(), cache_.Top(table_) + measured * 0.5f, 1.0f);
 }
 
+// 折り返す表の途中を見ているとき、幅が変わって上の行の高さが変わっても、同じ行が画面の上端に残る。
+TEST_F(TableMeasureJobsTest, KeepsVisibleRowWhenRowsAboveChangeHeight)
+{
+    std::string md = "| A | B |\n|---|---|\n";
+    for (int r = 0; r < 200; ++r) {
+        md += "| " + std::to_string(r) + " | 折り返しの起きる長さの説明文をここに書いておき、幅が狭くなると行が増えるようにする。もう少しだけ続ける |\n";
+    }
+    Open(std::move(md));
+    const auto& entry = cache_[table_];
+    ASSERT_NE(entry.table_layout(), nullptr);
+    constexpr size_t kRow = 120;
+    viewport_.ScrollTo(cache_.Top(table_) + entry.table_layout()->row_cum_y[kRow] + 5.0, 1e9);
+    viewport_.EnsureScrollTarget(cache_);
+
+    const double before = entry.table_layout()->row_cum_y[kRow];
+    service_.ViewportLayout(*doc_, cache_, 420.0f, kScreen);
+    const double after = cache_[table_].table_layout()->row_cum_y[kRow];
+    ASSERT_GT(after, before + 100.0);
+    EXPECT_NEAR(viewport_.GetScrollY(), cache_.Top(table_) + after + 5.0, 0.01);
+}
+
 // 組む間に幅が変わったら、表は置くが dirty のまま残し、次の計測で今の幅に組み直させる。
 TEST_F(TableMeasureJobsTest, WidthChangedDuringJobLeavesDirty)
 {

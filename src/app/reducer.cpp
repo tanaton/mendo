@@ -941,7 +941,7 @@ void On(ReduceContext& c, const ZoomAction& a)
     // サイドペインは別に倍率を持つので、幅・スクロール位置もペイン配置もそのまま。
     if (anchor.IsValid()) {
         // offset もズーム比でスケールしないと、ノード内の同じ位置が可視先頭に残らない。
-        c.state.view.viewport.SetScrollTarget(anchor.node, anchor.offset * zoom_ratio);
+        c.state.view.viewport.SetScrollTarget({ anchor.node, anchor.offset * zoom_ratio, anchor.row, anchor.row_offset * zoom_ratio });
     }
     PushEffect(c.effects, effect::ApplyZoom{});
 }
