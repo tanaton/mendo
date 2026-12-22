@@ -74,6 +74,195 @@ TEST(Parser, HeadingLevels)
     }
 }
 
+// ---- front matter ----
+
+TEST(Parser, FrontMatterBecomesYamlCodeBlock)
+{
+    for (const std::string_view close : { "---", "...", "---  " }) {
+        SCOPED_TRACE(close);
+        const std::string md = std::format("---\ntitle: Hello\n\ntags: [a, b]\n{}\n# T\n\n[x]\n\n[x]: /u\n", close);
+        const auto nodes = ParseNodes(md);
+        ASSERT_EQ(nodes.size(), 3u);
+        EXPECT_EQ(nodes[0].type, NodeType::CodeBlock);
+        EXPECT_EQ(nodes[0].code_language, SyntaxLanguage::Yaml);
+        EXPECT_EQ(nodes[0].GetText(), "title: Hello\n\ntags: [a, b]");
+        EXPECT_EQ(nodes[1].type, NodeType::Heading);
+        ASSERT_EQ(nodes[2].view_link_urls().size(), 1u);
+        EXPECT_EQ(nodes[2].view_link_urls()[0], "/u");
+    }
+    EXPECT_EQ(ParseNodes("---\nkey:\n---").size(), 1u);
+}
+
+TEST(Parser, HorizontalRuleAtTopIsNotFrontMatter)
+{
+    for (const std::string_view md : { "---\n# T\n---\n", "---\n\nkey: a\n\n---\n", "---\nkey: a\n\nb", "---\nkey:a\n---\n", "---\nTwo words: a\n---\n",
+                                       "---\n- a: b\n---\n", "---\n---\n", "----\nkey: a\n---\n", " ---\nkey: a\n---\n", "---" }) {
+        SCOPED_TRACE(md);
+        const auto nodes = ParseNodes(md);
+        ASSERT_FALSE(nodes.empty());
+        EXPECT_EQ(nodes[0].type, NodeType::HorizontalRule);
+    }
+}
+
+// ---- <br> ----
+
+TEST(Parser, BrTagBreaksLine)
+{
+    struct Case {
+        std::string_view md;
+        std::string_view text;
+    };
+    constexpr Case kCases[] = {
+        { "a<br>b", "a\nb" },
+        { "a<BR/>b<br />c<br clear=\"all\">d", "a\nb\nc\nd" },
+        // HTML と同じく、<br> の後ろの空白と原文の改行は表示しない。
+        { "a<br>  b", "a\nb" },
+        { "a<br>\nb", "a\nb" },
+        { "a<br> \n b", "a\nb" },
+        { "a<br><br>b", "a\n\nb" },
+        // ブロックの末尾の <br> は行を増やさない。
+        { "a<br>", "a" },
+        { "a<br><br>", "a\n" },
+        { "# a<br>", "a" },
+        // ほかのタグは出さない。
+        { "a<b>b</b><brx>c", "abc" },
+    };
+    for (const auto& c : kCases) {
+        SCOPED_TRACE(c.md);
+        const auto nodes = ParseNodes(c.md);
+        ASSERT_EQ(nodes.size(), 1u);
+        EXPECT_EQ(nodes[0].GetText(), c.text);
+        EXPECT_EQ(nodes[0].line_count, std::ranges::count(c.text, '\n'));
+        EXPECT_TRUE(ParseInvariantsHold(c.md, nodes));
+    }
+    // 装飾の末尾の <br> は run が覆っているので残す。
+    const auto bold = ParseNodes("**a<br>**");
+    EXPECT_EQ(bold[0].GetText(), "a\n");
+    // 画像の alt と、項目の中の HTML ブロックでは改行にしない。
+    EXPECT_EQ(ParseNodes("![a<br>b](x.png)")[0].GetText(), "ab");
+    EXPECT_EQ(ParseNodes("- a\n\n  <br>\n")[0].GetText(), "a");
+    // 項目の末尾にあり、入れ子のリストが続く。
+    const auto nested = ParseNodes("- a<br>\n  - b");
+    ASSERT_EQ(nested.size(), 2u);
+    EXPECT_EQ(nested[0].GetText(), "a");
+}
+
+TEST(Parser, BrTagInTableCell)
+{
+    const auto nodes = ParseNodes("| a<br>b | c<br> |\n|---|---|\n| **d<br>e** | f |");
+    ASSERT_EQ(nodes.size(), 1u);
+    const auto* const tbl = nodes[0].table_data();
+    EXPECT_EQ(tbl->GetCellText(0, 0), "a\nb");
+    EXPECT_EQ(tbl->GetCellText(0, 1), "c");
+    EXPECT_EQ(tbl->GetCellText(1, 0), "d\ne");
+    EXPECT_EQ(tbl->GetCellText(1, 1), "f");
+}
+
+// ---- 裸の URL ----
+
+// md4c が拾わない裸の URL を GFM の規則でリンクにする。
+TEST(Parser, BareUrlBecomesLink)
+{
+    struct Case {
+        std::string_view md;
+        std::string_view url; // 空ならリンクにしない
+    };
+    constexpr Case kCases[] = {
+        { "x http://localhost:3000/foo y", "http://localhost:3000/foo" },
+        { "https://example.com:8080/foo", "https://example.com:8080/foo" },
+        { "https://example.com/日本語 を見る", "https://example.com/日本語" },
+        { "詳細はhttps://example.com/foo。続き", "https://example.com/foo。続き" },
+        { "https://example.com/s?q=%E3%81%82", "https://example.com/s?q=%E3%81%82" },
+        { "(https://example.com/wiki/Foo_(bar))", "https://example.com/wiki/Foo_(bar)" },
+        { "https://example.com/a:b, c", "https://example.com/a:b" },
+        { "https://example.com/#/route.", "https://example.com/#/route" },
+        { "**http://localhost:3000**", "http://localhost:3000" },
+        { "*http://localhost/a*, b", "http://localhost/a" },
+        { "HTTP://localhost/A", "HTTP://localhost/A" },
+        { "http://localhost<br>x", "http://localhost" },
+        { "http://localhost/a\nb", "http://localhost/a" },
+        // リンクにしない: ホスト名が無い、スキームが違う、強調で分かれる、コードの中
+        { "http:// a", "" },
+        { "xhttp://localhost", "" },
+        { "file://localhost/a", "" },
+        { "http://my_host/a", "" },
+        { "http://localhost/*a*/b", "" },
+        { "`http://localhost`", "" },
+    };
+    for (const auto& c : kCases) {
+        SCOPED_TRACE(c.md);
+        const auto nodes = ParseNodes(c.md);
+        ASSERT_EQ(nodes.size(), 1u);
+        EXPECT_TRUE(ParseInvariantsHold(c.md, nodes));
+        const auto urls = nodes[0].view_link_urls();
+        if (c.url.empty()) {
+            EXPECT_TRUE(urls.empty());
+            continue;
+        }
+        ASSERT_EQ(urls.size(), 1u);
+        EXPECT_EQ(urls[0], c.url);
+        const auto run = std::ranges::find_if(nodes[0].runs(), &TextRun::has_link);
+        EXPECT_EQ(nodes[0].GetText().substr(run->start, run->length), c.url);
+    }
+    // リンクの文字の中の URL は、外側のリンクのまま。
+    const auto inner = ParseNodes("[http://localhost:1](http://localhost:2)");
+    ASSERT_EQ(inner[0].view_link_urls().size(), 1u);
+    EXPECT_EQ(inner[0].view_link_urls()[0], "http://localhost:2");
+    // 1 つの段落の複数の URL と、表のセル。
+    EXPECT_EQ(ParseNodes("http://localhost:1 http://localhost:2,")[0].view_link_urls().size(), 2u);
+    const auto table = ParseNodes("|http://localhost:1|b|\n|---|---|\n| http://localhost:2 | c |");
+    EXPECT_EQ(CellLinkUrl(table[0], 0, 0), "http://localhost:1");
+    EXPECT_EQ(CellLinkUrl(table[0], 1, 0), "http://localhost:2");
+}
+
+// 長い段落を区切る位置の URL も、続きのノードに登録する。
+TEST(Parser, BareUrlAcrossChunks)
+{
+    const std::string md = RepeatTo("word http://localhost:3000/あ\n", kTextChunkTarget * 3);
+    const auto nodes = ParseNodes(md);
+    ASSERT_GT(nodes.size(), 1u);
+    EXPECT_TRUE(ParseInvariantsHold(md, nodes));
+    for (const auto& node : nodes) {
+        EXPECT_EQ(node.view_link_urls().size(), 1u);
+        EXPECT_FALSE(node.runs().empty());
+    }
+}
+
+// ---- 絵文字の短縮名 ----
+
+TEST(Parser, EmojiShortcode)
+{
+    struct Case {
+        std::string_view md;
+        std::string_view text;
+    };
+    constexpr Case kCases[] = {
+        { ":rocket: a:+1:b :white_check_mark:", "🚀 a👍b ✅" },
+        { "::rocket::", ":🚀:" },
+        { "**:rocket:** [:tada:](/u)", "🚀 🎉" },
+        // 表に無い名前・GitHub だけの画像・コードの中は文字のまま。
+        { "12:30:45 :no_such_name: :octocat: :rocket", "12:30:45 :no_such_name: :octocat: :rocket" },
+        { "`:rocket:`", ":rocket:" },
+    };
+    for (const auto& c : kCases) {
+        SCOPED_TRACE(c.md);
+        const auto nodes = ParseNodes(c.md);
+        ASSERT_EQ(nodes.size(), 1u);
+        EXPECT_EQ(nodes[0].GetText(), c.text);
+        EXPECT_TRUE(ParseInvariantsHold(c.md, nodes));
+    }
+}
+
+// GitHub は見出しのアンカーを、短縮名のままの文字から作る。
+TEST(Parser, EmojiShortcodeInHeadingAnchor)
+{
+    auto doc = Document::FromMarkdown("# :rocket: Launch\n\n# 🚀 Launch\n\n# A ![:tada:](x.png)B :+1::bug: C\n", L"");
+    EXPECT_EQ(doc.GetNodes()[0].GetText(), "🚀 Launch");
+    EXPECT_EQ(doc.FindAnchorIndex("rocket-launch"), 0);
+    EXPECT_EQ(doc.FindAnchorIndex("-launch"), 1);
+    EXPECT_EQ(doc.FindAnchorIndex("a-b-1bug-c"), 2);
+}
+
 // ---- インライン書式 ----
 
 // 書式の span はマークアップを除いたテキスト全体を覆う 1 つの run になる。
@@ -248,9 +437,10 @@ TEST(Parser, ListItemDoesNotAbsorbQuotedParagraph)
     EXPECT_EQ(quoted[1].quote_depth, 1);
     EXPECT_TRUE(ParseInvariantsHold(kQuoted, quoted));
 
-    const auto alert = ParseNodes("1. > [!NOTE]\n   > body");
-    ASSERT_EQ(alert.size(), 2u);
-    EXPECT_EQ(alert[1].alert_type, AlertType::Note);
+    // リストの中のマーカーは GitHub と同じく Alert にせず、通常の引用のまま。
+    const auto marker = ParseNodes("1. > [!NOTE]\n   > body");
+    ASSERT_EQ(marker.size(), 2u);
+    EXPECT_EQ(marker[1].alert_type, AlertType::None);
 }
 
 // loose の項目の段落も段落と同じく長いと区切り、続きは段落にする (記号は 1 つ)。
@@ -644,6 +834,11 @@ TEST(Parser, TableAlignment)
     EXPECT_EQ(tbl->ColAlign(0), TableAlign::Left);
     EXPECT_EQ(tbl->ColAlign(1), TableAlign::Center);
     EXPECT_EQ(tbl->ColAlign(2), TableAlign::Right);
+    // 揃えの指定が無ければ、見出しだけ中央に置く。
+    const auto plain = ParseNodes("| A |\n|---|\n| a |");
+    EXPECT_EQ(plain[0].table_data()->CellAlign(0, 0), TableAlign::Center);
+    EXPECT_EQ(plain[0].table_data()->CellAlign(1, 0), TableAlign::Default);
+    EXPECT_EQ(tbl->CellAlign(0, 0), TableAlign::Left);
 }
 
 TEST(Parser, TableMultipleRows)
@@ -868,6 +1063,18 @@ TEST(Parser, LatexInlineMathKeepsTextAndMarksRun)
     EXPECT_EQ(MathRunTexts(nodes[0]), (std::vector<std::string_view>{ "$x^2$" }));
 }
 
+// GitHub の $`…`$。原文はそのまま残し、区切りをバッククォートまで含めて数える。
+TEST(Parser, LatexInlineMathWithBackticks)
+{
+    const auto nodes = ParseNodes("inline $`x^2 * y * z`$ end");
+    ASSERT_EQ(nodes.size(), 1u);
+    EXPECT_EQ(nodes[0].GetText(), "inline $`x^2 * y * z`$ end");
+    ASSERT_EQ(nodes[0].runs().size(), 1u);
+    EXPECT_TRUE(nodes[0].runs()[0].math());
+    EXPECT_EQ(MathDelimiterLength(nodes[0].GetText(), nodes[0].runs()[0]), 2u);
+    EXPECT_EQ(MathDelimiterLength("$`$", TextRun{ .length = 3, .flags = TextRun::kMath }), 1u);
+}
+
 TEST(Parser, LatexInlineMathRunsCombineWithDecorationAndStaySeparate)
 {
     auto nodes = ParseNodes("**a $x$ b** $y$ [$z$](https://example.com)");
@@ -933,8 +1140,7 @@ TEST(Parser, LatexDisplayMathInTextMarksDisplayRun)
 
 TEST(Parser, PlainDollarSignsNotMisdetectedAsMath)
 {
-    // "The price is $5 or $10." のような金額表記は LaTeX ではなくテキスト。md4c は `$` の直後に空白・数字・記号が続く
-    // ときなどはインライン数式にしないので、フラグを有効にしても既存のドル記号のテキストは壊れない。
+    // 金額は数式にしない。md4c は、直後が空白か記号の `$` だけを数式の終わりにできるので、「$10」の `$` は終わりにならない。
     auto nodes = ParseNodes("The price is $5 or $10.");
     ASSERT_EQ(nodes.size(), 1u);
     EXPECT_EQ(nodes[0].type, NodeType::Paragraph);
@@ -1129,7 +1335,7 @@ TEST(Parser, AlertFollowedByRegularBlockquote)
 // GitHub は blockquote の先頭行のマーカーだけを Alert として扱う。
 TEST(Parser, AlertMarkerAfterLeadingContentIsPlainQuote)
 {
-    for (const char* md : { "> intro\n>\n> [!NOTE] x", "> # T\n> [!NOTE] x", "> - item\n>\n> [!TIP]\n> y" }) {
+    for (const char* md : { "> intro\n>\n> [!NOTE] x", "> # T\n> [!NOTE] x", "> - item\n>\n> [!TIP]\n> y", "- > [!NOTE]\n  > y", "> [!NOTE]<br>y" }) {
         SCOPED_TRACE(md);
         auto nodes = ParseNodes(md);
         for (const auto& node : nodes) {
@@ -1559,7 +1765,9 @@ std::string JoinChunks(std::span<const Node> nodes, size_t first)
 {
     std::string out{ nodes[first].GetText() };
     for (size_t i = first + 1; i < nodes.size() && nodes[i].continues_prev(); ++i) {
-        out += ChunkSeparator(nodes[i]);
+        if (nodes[i].newline_before_chunk()) {
+            out += '\n';
+        }
         out += nodes[i].GetText();
     }
     return out;

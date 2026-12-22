@@ -162,6 +162,11 @@ struct NodeTableData {
     {
         return aligns[c];
     }
+    // 揃えの指定が無い見出しのセルは中央に置く (ブラウザの <th> の既定)。
+    constexpr TableAlign CellAlign(size_t r, size_t c) const noexcept
+    {
+        return aligns[c] == TableAlign::Default && IsHeaderRow(r) ? TableAlign::Center : aligns[c];
+    }
 
     bool operator==(const NodeTableData& other) const noexcept
     {
@@ -423,12 +428,6 @@ constexpr const Node* NodeOfType(std::span<const Node> nodes, int i, NodeType ty
     return node && node->type == type ? node : nullptr;
 }
 
-// 区切ったノードの間に戻す文字。next は続きのノード。
-constexpr std::string_view ChunkSeparator(const Node& next) noexcept
-{
-    return next.newline_before_chunk() ? "\n" : "";
-}
-
 // next が前のノードに改行を挟まずつながる (同じ行の続き) か。
 constexpr bool JoinsPrevInline(const Node& next) noexcept
 {
@@ -457,6 +456,16 @@ constexpr bool IsEmptyListItemContainer(const Node& node) noexcept
 constexpr bool IsLooseListItem(const Node& node) noexcept
 {
     return IsListItem(node) && node.HasText() && node.has_child_blocks();
+}
+
+// $$..$$ だけの段落と ```math (パーサが $$ で囲む)。段落いっぱいの数式を 1 つだけ持つ。
+// 長い $$..$$ を区切った途中のノードも run が段落いっぱいになるが、区切りがそろわないので数式ではない。
+constexpr bool IsBlockMath(const Node& node) noexcept
+{
+    const auto runs = node.runs();
+    const std::string_view text = node.GetText();
+    return runs.size() == 1 && runs[0].double_dollar_math() && runs[0].start == 0 && runs[0].length == text.size() &&
+           MathDelimiterLength(text, runs[0]) > 0;
 }
 
 // 目次は文書順の見出しの列 (パーサが見出しの終わりで積む)。段は見出しのノードから取る。

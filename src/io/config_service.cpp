@@ -472,9 +472,10 @@ void session::SaveDarkMode(ConfigService& config, bool dark)
     config.SaveBool(kSectionView, kKeyDarkMode, dark);
 }
 
-bool session::LoadDarkMode(const ConfigService& config)
+std::optional<bool> session::LoadDarkMode(const ConfigService& config)
 {
-    return config.LoadBool(kSectionView, kKeyDarkMode, false);
+    const int dark = config.LoadInt(kSectionView, kKeyDarkMode, -1, 0, std::numeric_limits<int>::max());
+    return dark >= 0 ? std::optional{ dark != 0 } : std::nullopt;
 }
 
 void session::SaveZoomLevel(ConfigService& config, ZoomLevel zoom)

@@ -55,12 +55,8 @@ constexpr uint32_t EncodeUtf16(uint32_t cp, wchar_t* out) noexcept
 
 constexpr uint32_t SnapToCpStart(std::wstring_view text, uint32_t pos) noexcept
 {
-    if (pos > 0) {
-        if (IsLowSurrogate(static_cast<uint16_t>(text[pos])) && IsHighSurrogate(static_cast<uint16_t>(text[pos - 1]))) {
-            return pos - 1;
-        }
-    }
-    return pos;
+    const bool inside_pair = pos > 0 && IsLowSurrogate(static_cast<uint16_t>(text[pos])) && IsHighSurrogate(static_cast<uint16_t>(text[pos - 1]));
+    return inside_pair ? pos - 1 : pos;
 }
 
 constexpr DecodedCp DecodeAt(std::string_view text, uint32_t pos) noexcept

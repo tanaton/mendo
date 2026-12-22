@@ -264,7 +264,7 @@ inline Theme MakeLayoutTestTheme()
     theme.heading_spacing_above = 8.0f;
     theme.heading_spacing_below = 4.0f;
     theme.heading_spacing_below_h1h2 = 6.0f;
-    theme.code_block_spacing_above = 12.0f;
+    theme.block_spacing_above = 12.0f;
     theme.paragraph_spacing = 5.0f;
     theme.font_size_body = 14.0f;
     theme.font_size_code = 12.0f;

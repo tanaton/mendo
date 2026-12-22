@@ -62,9 +62,9 @@ struct SidePaneHit {
     // ヘッダーの上。ボタンの外でもクリックは消費する。
     bool in_header = false;
     PaneHeaderButton button = PaneHeaderButton::None;
-    // スクロールバーの上 (ヘッダーの外だけ見る)。項目より優先する。
+    // スクロールバーの上 (ヘッダーの外だけ見る)。
     bool scrollbar = false;
-    // 点の高さにある項目。無ければ -1。
+    // 点の高さにある項目。スクロールバーの上か、無ければ -1。
     int item = -1;
 };
 SidePaneHit ResolveSidePaneHit(const AppState& state, PaneTarget target, const PaneLayout& layout, float dip_x, float dip_y) noexcept;
@@ -81,6 +81,10 @@ struct PointerHoverResult {
     PointerHoverAction hover;
     PointerCursor cursor = PointerCursor::Arrow;
 };
+// テキスト選択のドラッグ中、ポインタが本文の見えている範囲 visible の端か外にあるときに、SELECTION_SCROLL タイマーの 1 回で送る量。
+// 離れるほど速い。中にあれば 0。
+float SelectionScrollStep(const PaneRect& visible, float dip_y) noexcept;
+
 // maximized は最大化ボタンの文言 (元に戻す) に使う。
 PointerHoverResult ResolvePointerHover(const AppState& state, const PaneLayout& layout, int px, int py, bool maximized);
 

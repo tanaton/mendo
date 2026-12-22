@@ -92,7 +92,7 @@ TEST(GetBlockHScrollGeometry, TableUsesLaidOutTableWidth)
 {
     const Theme theme = GetLightTheme();
     OneNodeDoc doc{ NodeType::Table };
-    auto& tl = doc.entry().set_table_layout(std::make_unique<TableLayoutData>(0, 2, false));
+    auto& tl = doc.entry().set_table_layout(std::make_unique<TableLayoutData>(0, 2, false, 8.0f));
     tl.col_widths = { 1000.0f, 1000.0f };
     tl.CommitGeometry(2000.0f);
 

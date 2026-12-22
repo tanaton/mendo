@@ -7,7 +7,16 @@
 #include <wrl/client.h>
 #include <windows.h>
 #include <cstdint>
+#include <optional>
 #include <vector>
+
+// 書体の集まりの中の family の番号。集まりが null か、入っていなければ nullopt。
+inline std::optional<UINT32> FindFontFamily(IDWriteFontCollection* fonts, const wchar_t* family) noexcept
+{
+    UINT32 index = 0;
+    BOOL exists = FALSE;
+    return fonts && SUCCEEDED(fonts->FindFamilyName(family, &index, &exists)) && exists ? std::optional{ index } : std::nullopt;
+}
 
 // テキスト書式の作り方。描画・計測・ポップアップで共有する。
 struct TextFormatSpec {
@@ -191,19 +200,13 @@ HRESULT BindSwapChainTarget(ID2D1DeviceContext* dc, IDXGISwapChain1* swap_chain,
 // 本体の描画デバイスで、ほかの窓 (ポップアップ・拡大表示) を描くスワップチェーンと DeviceContext。
 class WindowSwapTarget {
 public:
-    enum class Mode : uint8_t {
-        // 伸ばさずに左上に置き、窓の大きさは Resize (ResizeBuffers) で合わせる。FLIP_DISCARD の 2 枚。
-        Flip,
-        // 角を丸める region (SetWindowRgn) が効く BitBlt 方式。DISCARD の 1 枚。
-        BitBlt,
-    };
-
     WindowSwapTarget() noexcept;
     ~WindowSwapTarget();
     WindowSwapTarget(const WindowSwapTarget&) = delete;
     WindowSwapTarget& operator=(const WindowSwapTarget&) = delete;
 
-    bool Create(ID3D11Device* d3d, ID2D1Device* device, HWND hwnd, UINT width, UINT height, float dpi, Mode mode);
+    // hwnd のクライアント領域の大きさで作る。伸ばさずに左上に置くので、窓の大きさが変わったら Resize で合わせる。
+    bool Create(ID3D11Device* d3d, ID2D1Device* device, HWND hwnd, float dpi);
     bool Resize(UINT width, UINT height, float dpi);
     bool EndDrawAndPresent();
     void Reset() noexcept;

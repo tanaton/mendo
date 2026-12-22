@@ -313,7 +313,7 @@ TEST_F(ThrowingMeasureTest, ThrowingNodeIsNotRetried)
         const size_t i = kFirstDirty + k;
         EXPECT_FALSE(cache[i].layout_dirty) << "i=" << i;
         if (i != kThrower) {
-            EXPECT_TRUE(cache[i].is_measured()) << "i=" << i << " は例外を投げたノードと同じ chunk でも計測される";
+            EXPECT_NE(cache[i].cached_width(), 0.0f) << "i=" << i << " は例外を投げたノードと同じ chunk でも計測される";
         }
     }
     EXPECT_EQ(measurer_.attempts.load(), 1);
@@ -347,7 +347,7 @@ TEST_F(ThrowingMeasureTest, UnmeasurableNodeIsNotRetried)
 }
 
 // 測れなかった (例外でなく nullopt) ノードは推定の高さを実測値として残さない。
-// 残すと同じ幅に戻ったとき EstimateInvisibleNodeHeight が推定値を実測値とみなす。
+// 残すと同じ幅に戻ったとき RaiseHeightToEstimate が推定値を実測値とみなす。
 TEST(MeasureEntryTest, UnmeasurableNodeCommitsNothing)
 {
     struct FailingMeasurer : MockTextMeasurer {
@@ -363,7 +363,7 @@ TEST(MeasureEntryTest, UnmeasurableNodeCommitsNothing)
     MeasureEntry(measurer, nodes[0], entry, 300.0f, nullptr);
 
     EXPECT_TRUE(entry.layout_dirty);
-    EXPECT_FALSE(entry.is_measured());
+    EXPECT_EQ(entry.cached_width(), 0.0f);
     EXPECT_FLOAT_EQ(entry.height, 42.0f);
 }
 

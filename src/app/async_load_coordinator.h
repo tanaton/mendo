@@ -8,7 +8,6 @@
 #include <atomic>
 #include <cstdint>
 #include <expected>
-#include <functional>
 #include <memory>
 #include <mutex>
 #include <optional>
@@ -59,6 +58,8 @@ struct ReloadBase {
     std::shared_ptr<const DocumentData> data;
     // 読み終えた後に伸びていても StillGrowing にせず、読めたところまでで差し替える (書き続けられているファイル)。
     bool accept_growing = false;
+    // 変更が無くても監視を開き直す (F5 と、フォルダが消えるなどで監視が途切れているとき)。
+    bool rewatch = false;
 };
 
 // 同一ファイルのリロードで、worker がパース前に差分判定まで済ませた結果。NoChange / StillGrowing / Locked は
@@ -79,7 +80,7 @@ struct AsyncLoadResult {
     Document doc;
     LayoutCache cache;
     std::optional<ReloadCheck> reload;
-    // 開いた文書の変更の監視に使う。リロードは今の監視を続けるので作らない。
+    // 開いた文書の変更の監視に使う。リロードは今の監視を続けるので、頼まれたとき (ReloadBase::rewatch) だけ作る。
     FileWatchTarget watch;
 };
 

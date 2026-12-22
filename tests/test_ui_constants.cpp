@@ -164,18 +164,28 @@ TEST(SearchBarLayoutTest, CloseButtonRightAlignedWhenWide)
     EXPECT_GT(l.close_btn.left, l.highlight_btn.right + SEARCH_BAR_GAP);
 }
 
-// 狭幅では右寄せをやめ、highlight の右隣 (左詰め) にフォールバックする。
-// 件数表示なし (has_query=false) では count_rect が消えて詰まるが、それでもフォールバックする。
-TEST(SearchBarLayoutTest, CloseButtonFallsBackToLeftPackedWhenNarrow)
+// 狭ければ入力欄から縮め、件数も省いて、ボタンを窓の中に残す。入力欄の幅は検索語の有無で変わらない。
+TEST(SearchBarLayoutTest, InputShrinksToKeepButtonsInsideWhenNarrow)
 {
-    constexpr float md_width = 300.0f;
-    for (const bool has_query : { true, false }) {
-        SCOPED_TRACE(has_query);
-        const auto l = SearchBarAt(md_width, has_query);
-        EXPECT_FLOAT_EQ(l.close_btn.left, l.highlight_btn.right + SEARCH_BAR_GAP);
-        // 右寄せ位置よりも右側に居る = フォールバックが発動している証拠
-        EXPECT_GT(l.close_btn.left, md_width - SEARCH_BAR_PADDING - SEARCH_BTN_SIZE);
+    for (float w = 270.0f; w < 700.0f; w += 1.0f) {
+        SCOPED_TRACE(w);
+        const auto l = SearchBarAt(w);
+        ASSERT_LE(l.close_btn.right, w - SEARCH_BAR_PADDING + 0.01f);
+        ASSERT_GE(l.close_btn.left, l.highlight_btn.right + SEARCH_BAR_GAP - 0.01f);
+        ASSERT_GE(l.input_rect.right - l.input_rect.left, SEARCH_INPUT_MIN_WIDTH - 0.01f);
+        ASSERT_FLOAT_EQ(l.input_rect.right, SearchBarAt(w, false).input_rect.right);
     }
+    EXPECT_FLOAT_EQ(SearchBarAt(300.0f).count_rect.right, 0.0f);
+    EXPECT_GT(SearchBarAt(400.0f).count_rect.right, 0.0f);
+}
+
+// ナビボタン・トースト・リンクの行き先は、検索バーに隠れない範囲に置く。
+TEST(SearchBarLayoutTest, OverlaysStayAboveSearchBar)
+{
+    constexpr PaneRect md{ .x = 10.0f, .y = 20.0f, .width = 800.0f, .height = 600.0f };
+    EXPECT_FLOAT_EQ(AboveSearchBar(md, false).height, md.height);
+    EXPECT_LE(NavBackButtonRect(AboveSearchBar(md, true)).bottom, ComputeSearchBarLayout(md, true).bar_rect.top);
+    EXPECT_FLOAT_EQ(AboveSearchBar({ .height = 20.0f }, true).height, 0.0f);
 }
 
 // しきい値の幅は SEARCH_* 定数やボタンの並びで動くので、決め打ちの幅ではなく ComputeSearchBarLayout を走査して

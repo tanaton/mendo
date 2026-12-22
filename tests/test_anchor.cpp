@@ -56,6 +56,15 @@ constexpr AnchorCase kAnchorCases[] = {
     { "LeadingAndTrailingSpaces", " hello ", "-hello-" },
     { "NumbersOnly", "123", "123" },
     { "HyphenAndUnderscore", "a-b_c", "a-b_c" },
+    // 以下は GitHub の表示で確かめた。
+    { "CjkIterationMarksPreserved", "様々な使い方 締〆切 〇番", "様々な使い方-締〆切-〇番" },
+    { "KatakanaMiddleDotStripped", "インストール・設定", "インストール設定" },
+    { "EmojiStripped", "🚀 Launch", "-launch" },
+    { "SquaredLatinPreserved", "🅰 a", "🅰-a" },
+    { "EnclosedCjkStripped", "㈱会社", "会社" },
+    { "RomanNumeralLowered", "Ⅲ 方法", "ⅲ-方法" },
+    { "Latin1LettersPreserved", "ª µ º", "ª-µ-º" },
+    { "FullWidthUnderscorePreserved", "ａ＿ｂ", "ａ＿ｂ" },
 };
 
 } // namespace

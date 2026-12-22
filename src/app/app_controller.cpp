@@ -23,7 +23,7 @@ int SidePaneItemAt(const AppState& state, PaneTarget pane, const PaneRect& rect,
     return HitTestUniformList(local_y, item_h, SidePaneItemCount(state, pane));
 }
 
-// 入力欄が編集に使うキー: キャレット移動・削除・Insert (Shift+Insert の貼り付け) と、Ctrl を付けた貼り付け・切り取り・元に戻す・やり直し。
+// 入力欄が編集に使うキー: キャレット移動・削除・空白・Insert (Shift+Insert の貼り付け) と、Ctrl を付けた貼り付け・切り取り・元に戻す・やり直し。
 // コピー (Ctrl+C・Ctrl+Insert) は本体の割り当てに回し、HandleSearchEditKeyDown が欄の選択で振り分ける。
 // 単行 EDIT の ↑↓ は ←→ と同じ動きしかしないので、本体のスクロールに回す。
 constexpr bool IsSearchEditOwnKey(const KeyDownEvent& event) noexcept
@@ -38,6 +38,7 @@ constexpr bool IsSearchEditOwnKey(const KeyDownEvent& event) noexcept
     case VK_END:
     case VK_BACK:
     case VK_DELETE:
+    case VK_SPACE:
         return true;
     case VK_INSERT:
         return !event.ctrl;
@@ -132,6 +133,10 @@ std::optional<AppBinding> HandleKeyDown(const KeyDownEvent& event)
         case '0':
         case VK_NUMPAD0:
             return ZoomAction{ ZoomDirection::Reset };
+        case VK_HOME:
+            return KeyScrollAction{ ScrollType::Home };
+        case VK_END:
+            return KeyScrollAction{ ScrollType::End };
         }
         return std::nullopt;
     }
@@ -145,6 +150,8 @@ std::optional<AppBinding> HandleKeyDown(const KeyDownEvent& event)
         return KeyScrollAction{ ScrollType::PageUp };
     case VK_NEXT:
         return KeyScrollAction{ ScrollType::PageDown };
+    case VK_SPACE:
+        return KeyScrollAction{ event.shift ? ScrollType::PageUp : ScrollType::PageDown };
     case VK_HOME:
         return KeyScrollAction{ ScrollType::Home };
     case VK_END:
@@ -388,7 +395,7 @@ void HoverLink(const AppState& state, const PaneLayout& layout, int node, const 
     else {
         h.destination = std::make_shared<const LinkDestination>(DescribeLinkDestination(link.url, state.document.doc.GetFilePath()));
     }
-    h.dock = LinkStatusDockAt(LinkStatusBand(layout.md_rect, state.search.search_state.IsVisible()), pointer);
+    h.dock = LinkStatusDockAt(LinkStatusBand(VisibleMdRect(state, layout)), pointer);
 }
 
 void HoverMdPane(const AppState& state, const PaneLayout& layout, float dip_x, float dip_y, PointerHoverResult& result)
@@ -526,7 +533,7 @@ MdPaneHit ResolveMdPaneHit(const AppState& state, const MdPaneHitContext& hit_ct
     // ナビボタンはどちらかへ移れるときだけ描く。
     const auto& history = state.view.nav_history;
     if (history.CanGoBack() || history.CanGoForward()) {
-        if (const auto nav = hit_test::NavButtonHitTest(dip_x, dip_y, layout.md_rect); nav != NavDirection::None) {
+        if (const auto nav = hit_test::NavButtonHitTest(dip_x, dip_y, VisibleMdRect(state, layout)); nav != NavDirection::None) {
             return { .kind = Kind::NavButton, .nav = nav };
         }
     }
@@ -551,9 +558,25 @@ SidePaneHit ResolveSidePaneHit(const AppState& state, PaneTarget target, const P
     // スクロールしていると、ヘッダーの位置にもその下に隠れた項目が並んでいる。
     else {
         hit.scrollbar = IsOverPaneScrollbar(dip_x, rect, SidePaneScrollInfo(state, target, layout));
-        hit.item = SidePaneItemAt(state, target, rect, dip_y);
+        if (!hit.scrollbar) {
+            hit.item = SidePaneItemAt(state, target, rect, dip_y);
+        }
     }
     return hit;
+}
+
+float SelectionScrollStep(const PaneRect& visible, float dip_y) noexcept
+{
+    // 最大化した窓の下端は画面の端で、ポインタが外へ出られない。
+    constexpr float kEdge = 2.0f;
+    const auto speed = [](float distance) static { return std::min(4.0f + distance * 0.5f, 60.0f); };
+    if (const float above = visible.y - dip_y; above > 0.0f) {
+        return -speed(above);
+    }
+    if (const float below = dip_y - (visible.y + visible.height - kEdge); below > 0.0f) {
+        return speed(below);
+    }
+    return 0.0f;
 }
 
 PointerHoverResult ResolvePointerHover(const AppState& state, const PaneLayout& layout, int px, int py, bool maximized)
@@ -565,6 +588,10 @@ PointerHoverResult ResolvePointerHover(const AppState& state, const PaneLayout& 
         hover.titlebar = state.window.titlebar.HitTest(dip.x, dip.y);
         // 最大化ボタンは状態で文言が変わるため key を分ける。
         const uint64_t key = std::to_underlying(hover.titlebar) * 2ull + (hover.titlebar == TitleBarHitZone::Maximize && maximized);
+        // スナップレイアウトの候補と重なるので、出る OS では最大化ボタンの説明を出さない。
+        if (hover.titlebar == TitleBarHitZone::Maximize && state.window.snap_layouts) {
+            return result;
+        }
         hover.tooltip = MakeTooltip(state.interaction.tooltip, TooltipTarget::Zone::TitleBarButton, key, TitleBarTooltipText(hover.titlebar, maximized));
         return result;
     }

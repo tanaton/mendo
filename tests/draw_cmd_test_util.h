@@ -75,10 +75,10 @@ inline TextLayoutCache& NoTextLayouts()
     return text_layouts;
 }
 
-inline void InitWithoutText(CommandGenerator& gen, const Theme& theme)
+// 文字列の要らないテストで本文を描く命令を積む。
+inline void GenerateMdPaneWithoutText(DrawCommandList& out, const Theme& theme, const MdPaneParams& p, float dpi_scale = 1.0f)
 {
-    static const MdPaneFormats formats{};
-    gen.Init(theme, formats, NoTextLayouts());
+    GenerateMdPane({ out, NoTextLayouts() }, {}, theme, p, dpi_scale);
 }
 
 // ファイル一覧を閉じ、目次だけを rect に出すサイドペイン。toc と nodes は使い終わるまで生かしておく。
@@ -95,12 +95,12 @@ inline SidePaneState TocOnlySidePane(PaneRect rect, float item_height, const std
 }
 
 // 選択も検索も無い本文を pane に等倍で描いた命令。
-inline DrawCommandList GenerateMdPaneAt(CommandGenerator& gen, std::span<const Node> nodes, const LayoutCache& cache, PaneRect pane,
-                                        double scroll_y = 0.0, int hovered_diagram = -1)
+inline DrawCommandList GenerateMdPaneAt(const Theme& theme, std::span<const Node> nodes, const LayoutCache& cache, PaneRect pane,
+                                        double scroll_y = 0.0, int hovered_diagram = -1, const MdPaneFormats& formats = {}, TextLayoutCache& text_layouts = NoTextLayouts())
 {
-    static const TextSelection no_selection{};
     DrawCommandList cmds;
-    gen.GenerateMdPane(cmds, { .nodes = nodes, .cache = cache, .selection = no_selection, .md_pane_rect = pane, .scroll_y = scroll_y, .hovered_diagram = hovered_diagram }, 1.0f);
+    GenerateMdPane({ cmds, text_layouts }, formats, theme,
+                   { .nodes = nodes, .cache = cache, .selection = TextSelection{}, .md_pane_rect = pane, .scroll_y = scroll_y, .hovered_diagram = hovered_diagram }, 1.0f);
     return cmds;
 }
 

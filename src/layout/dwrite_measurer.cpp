@@ -2,7 +2,6 @@
 #include "brush_id.h"
 #include "d2d_util.h"
 #include "doc_dwrite_bridge.h"
-#include "document_utils.h"
 #include "inline_math.h"
 #include "layout_computer.h"
 #include "task_scheduler.h"
@@ -22,12 +21,6 @@
 using Microsoft::WRL::ComPtr;
 
 namespace {
-
-// 背景を行の高さから上下に縮める量。行送り 24 DIP で背景の高さと隙間を GitHub と同じ 21 / 3 DIP にする。
-constexpr float INLINE_CODE_INSET_Y = 1.5f;
-// コード範囲の両端に足す字間で、背景の左右パディングになる。背景はこの字間までに留め、
-// GitHub と同じく前後の空白を背景の外にまるごと残す。
-constexpr float INLINE_CODE_SPACING = 5.0f;
 
 bool IsBlank(std::string_view s) noexcept
 {
@@ -56,10 +49,10 @@ float ApplyCellWidth(const TableLayoutData& tl, size_t ci, float cw, TableAlign 
     return metrics.height;
 }
 
-// インラインコードの run の矩形 (字間のパディング込み、レイアウト原点基準) を add に渡す。折り返した run は行ごとに 1 つ。
+// インラインコードの run の矩形 (字間のパディング込みで上下を inset_y 縮め、レイアウト原点基準) を add に渡す。折り返した run は行ごとに 1 つ。
 // 折り返しに依存するので、幅を変えて計測し直すたびに作り直す。
 template <class Add>
-void ForEachInlineCodeBg(IDWriteTextLayout* layout, std::string_view text, std::span<const TextRun> runs, Add&& add)
+void ForEachInlineCodeBg(IDWriteTextLayout* layout, std::string_view text, std::span<const TextRun> runs, float inset_y, Add&& add)
 {
     thread_local std::vector<DWRITE_HIT_TEST_METRICS> buffer;
     Utf16OffsetCursor cursor{ text };
@@ -69,7 +62,7 @@ void ForEachInlineCodeBg(IDWriteTextLayout* layout, std::string_view text, std::
         }
         const auto range = cursor.WideRange(run.start, run.length);
         for (const auto& m : FetchHitTestMetrics(layout, range.startPosition, range.length, buffer)) {
-            add(D2D1::RectF(m.left, m.top + INLINE_CODE_INSET_Y, m.left + m.width, m.top + m.height - INLINE_CODE_INSET_Y));
+            add(D2D1::RectF(m.left, m.top + inset_y, m.left + m.width, m.top + m.height - inset_y));
         }
     }
 }
@@ -89,10 +82,10 @@ float EvictedCellHeight(const TableLayoutData& tl, size_t ci, float cw) noexcept
     return height * std::ceil(natural / cw);
 }
 
-// セルに列幅を適用し、行高さ (上下パディング込み、base_row_height 以上) を求める
-float MeasureRowHeight(TableLayoutData& tl, const NodeTableData& tbl, size_t r, float base_row_height)
+// セルに列幅を適用し、行高さ (上下パディング込み、TableBaseRowHeight 以上) を求める
+float MeasureRowHeight(TableLayoutData& tl, const NodeTableData& tbl, size_t r, const Theme& theme)
 {
-    float height = base_row_height;
+    float height = layout::TableBaseRowHeight(theme);
     auto* const bgs = tl.MutableRowCodeBgs(r);
     if (bgs) {
         bgs->clear();
@@ -100,10 +93,10 @@ float MeasureRowHeight(TableLayoutData& tl, const NodeTableData& tbl, size_t r, 
     for (size_t c = 0; c < tl.col_count; c++) {
         const size_t ci = tl.CellIndex(r, c);
         auto* const layout = tl.CellLayout(ci);
-        const float cell_height = layout ? ApplyCellWidth(tl, ci, tl.col_widths[c], tbl.ColAlign(c)) : EvictedCellHeight(tl, ci, tl.col_widths[c]);
-        height = std::max(height, cell_height + TABLE_CELL_PADDING * 2.0f);
+        const float cell_height = layout ? ApplyCellWidth(tl, ci, tl.col_widths[c], tbl.CellAlign(r, c)) : EvictedCellHeight(tl, ci, tl.col_widths[c]);
+        height = std::max(height, cell_height + tl.cell_padding * 2.0f);
         if (layout && bgs) {
-            ForEachInlineCodeBg(layout, tbl.GetCellText(r, c), tbl.GetCellRuns(r, c), [&](const InlineCodeBg& rect) {
+            ForEachInlineCodeBg(layout, tbl.GetCellText(r, c), tbl.GetCellRuns(r, c), theme.inline_code_inset, [&](const InlineCodeBg& rect) {
                 bgs->push_back({ static_cast<uint32_t>(c), rect });
             });
         }
@@ -171,7 +164,7 @@ float FinishTextMeasure(const Node& node, NodeLayoutEntry& entry, const DWRITE_T
         entry.set_natural_code_width(metrics.widthIncludingTrailingWhitespace + 2.0f * layout::NodeTextXOffset(node, theme));
     }
     entry.clear_inline_code_bgs();
-    ForEachInlineCodeBg(entry.text_layout(), node.GetText(), node.runs(), [&entry](const InlineCodeBg& rect) {
+    ForEachInlineCodeBg(entry.text_layout(), node.GetText(), node.runs(), theme.inline_code_inset, [&entry](const InlineCodeBg& rect) {
         entry.ensure_inline_code_bgs().push_back(rect);
     });
     return metrics.height;
@@ -330,7 +323,7 @@ DWriteTextMeasurer::RunFormatResult DWriteTextMeasurer::ApplyRunFormatting(IDWri
     AttrRangeBuilder italic{ [layout](DWRITE_TEXT_RANGE r) noexcept {
         layout->SetFontStyle(DWRITE_FONT_STYLE_ITALIC, r);
     } };
-    // 末尾の字間 (INLINE_CODE_SPACING) は最後の文字の位置に置くので、サロゲートペアなら 2 単位ぶん指定する。
+    // 末尾の字間は最後の文字の位置に置くので、サロゲートペアなら 2 単位ぶん指定する。
     ComPtr<IDWriteTextLayout1> layout1;
     layout->QueryInterface(IID_PPV_ARGS(&layout1));
     UINT32 code_tail_units = 1;
@@ -344,8 +337,9 @@ DWriteTextMeasurer::RunFormatResult DWriteTextMeasurer::ApplyRunFormatting(IDWri
         }
         // 1 文字だけの範囲は 2 回目の指定が 1 回目を上書きするので、先頭の字間も 2 回目に含める。
         const UINT32 tail = code_tail_units;
-        layout1->SetCharacterSpacing(INLINE_CODE_SPACING, 0.0f, 0.0f, { r.startPosition, 1 });
-        layout1->SetCharacterSpacing(tail == r.length ? INLINE_CODE_SPACING : 0.0f, INLINE_CODE_SPACING, 0.0f, { r.startPosition + r.length - tail, tail });
+        const float spacing = theme_->inline_code_spacing;
+        layout1->SetCharacterSpacing(spacing, 0.0f, 0.0f, { r.startPosition, 1 });
+        layout1->SetCharacterSpacing(tail == r.length ? spacing : 0.0f, spacing, 0.0f, { r.startPosition + r.length - tail, tail });
     } };
     AttrRangeBuilder strike{ [layout](DWRITE_TEXT_RANGE r) noexcept {
         layout->SetStrikethrough(TRUE, r);
@@ -565,7 +559,7 @@ ComPtr<IDWriteTextLayout> DWriteTextMeasurer::CreateCellLayout(const DWriteConte
             image_cell->image_width = formatted.widest_image;
         }
         // 揃えは折り返さない幅に影響しないので、自然幅の計測前に付けてよい。
-        if (const TableAlign align = tbl.ColAlign(c); align == TableAlign::Center) {
+        if (const TableAlign align = tbl.CellAlign(r, c); align == TableAlign::Center) {
             cell_layout->SetTextAlignment(DWRITE_TEXT_ALIGNMENT_CENTER);
         }
         else if (align == TableAlign::Right) {
@@ -714,18 +708,17 @@ void DWriteTextMeasurer::FinalizeTableLayout(const Node& node, TableLayoutData& 
     }
 
     // 幅の適用 (SetMaxWidth + GetMetrics) は layout のあるセル分かかる
-    const float base_row_height = layout::TableBaseRowHeight(*theme_);
     const auto [live_begin, live_end] = tl.LiveRows();
     const size_t live_count = live_end - live_begin;
     ParallelFor(scheduler_, live_count, TableRowsPerChunk(col_count), [&](size_t begin, size_t end) {
         for (size_t r = live_begin + begin; r < live_begin + end; r++) {
-            tl.row_heights[r] = MeasureRowHeight(tl, tbl, r, base_row_height);
+            tl.row_heights[r] = MeasureRowHeight(tl, tbl, r, *theme_);
         }
     });
     ParallelFor(scheduler_, tbl.row_count - live_count, kEstimatedRowsPerChunk, [&](size_t begin, size_t end) {
         for (size_t k = begin; k < end; k++) {
             const size_t r = k < live_begin ? k : k + live_count;
-            tl.row_heights[r] = MeasureRowHeight(tl, tbl, r, base_row_height);
+            tl.row_heights[r] = MeasureRowHeight(tl, tbl, r, *theme_);
         }
     });
 
@@ -748,7 +741,6 @@ TableRestoreResult DWriteTextMeasurer::RestoreEvictedTableRows(const Node& node,
     result.restored = true;
 
     // 戻りスクロールで 1 画面分の行がまとめて戻るので、MeasureTableCells と同じく行チャンクで並列化する。
-    const float base_row_height = layout::TableBaseRowHeight(*theme_);
     std::vector<float> row_heights(rows.size());
     ParallelFor(scheduler_, rows.size(), TableRowsPerChunk(tl.col_count), [&](size_t begin, size_t end) {
         const auto& ctx = Context();
@@ -758,7 +750,7 @@ TableRestoreResult DWriteTextMeasurer::RestoreEvictedTableRows(const Node& node,
                 const size_t ci = tl.CellIndex(r, c);
                 tl.SetCellLayout(ci, CreateCellLayout(ctx, node, entry.pending_inline, r, c, tl.col_widths[c], tl.FindImageCell(ci)));
             }
-            row_heights[k] = MeasureRowHeight(tl, tbl, r, base_row_height);
+            row_heights[k] = MeasureRowHeight(tl, tbl, r, *theme_);
         }
     });
 
@@ -806,7 +798,7 @@ BuiltTable DWriteTextMeasurer::BuildTable(const Node& node, float max_width, std
     const bool has_inline_code = std::ranges::any_of(tbl->all_runs, [](const TextRun& r) static noexcept {
         return r.code() && r.length > 0;
     });
-    BuiltTable built{ .table = std::make_unique<TableLayoutData>(tbl->row_count, tbl->col_count, has_inline_code) };
+    BuiltTable built{ .table = std::make_unique<TableLayoutData>(tbl->row_count, tbl->col_count, has_inline_code, theme_->table_cell_padding) };
     auto& tl = *built.table;
     // 画像の無い表 (大半) はセルを回らない。
     if (node.has_images()) {

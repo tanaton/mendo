@@ -68,8 +68,6 @@ struct SyntaxToken {
     uint32_t start = 0;
     uint32_t length = 0;
     SyntaxTokenType type = SyntaxTokenType::Plain;
-
-    constexpr bool operator==(const SyntaxToken&) const noexcept = default;
 };
 
 SyntaxLanguage DetectLanguage(std::string_view info_string) noexcept;

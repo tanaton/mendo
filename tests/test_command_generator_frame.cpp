@@ -40,10 +40,11 @@ TEST_F(CmdGenFrameTest, TransformTranslatesByPaneOriginOnly)
     EXPECT_FLOAT_EQ(first_xform->transform._31, origin_x);
     EXPECT_FLOAT_EQ(first_xform->transform._32, 0.0f);
 
-    const auto line = FindFirst<DrawLineCmd>(cmds);
+    const auto line = FindFirst<FillRectCmd>(cmds);
     ASSERT_TRUE(line.has_value());
     const float expected_y = static_cast<float>(cache_.Top(0) - scroll_y) + theme_.paragraph_spacing * 0.5f;
-    EXPECT_FLOAT_EQ(line->p0.y, expected_y);
+    EXPECT_FLOAT_EQ(line->rect.top, expected_y);
+    EXPECT_FLOAT_EQ(line->rect.bottom - line->rect.top, theme_.hr_thickness);
     EXPECT_EQ(line->brush_id, BrushId::Hr);
 }
 
@@ -56,11 +57,11 @@ TEST_F(CmdGenFrameTest, ScrollSnapsToPixelWithDpi)
     ASSERT_TRUE(xform.has_value());
     EXPECT_FLOAT_EQ(xform->transform._32, 0.0f);
 
-    const auto line = FindFirst<DrawLineCmd>(cmds);
+    const auto line = FindFirst<FillRectCmd>(cmds);
     ASSERT_TRUE(line.has_value());
     const float snapped_scroll = 0.5f; // round(0.3 * 2) / 2
     const float expected_y = static_cast<float>(cache_.Top(0) - snapped_scroll) + theme_.paragraph_spacing * 0.5f;
-    EXPECT_FLOAT_EQ(line->p0.y, expected_y);
+    EXPECT_FLOAT_EQ(line->rect.top, expected_y);
 }
 
 // ═══════════════════════════════════════════════
@@ -71,7 +72,7 @@ TEST_F(CmdGenFrameTest, ScrolledBeyondBottomProducesOnlyFrameCommands)
 {
     const auto cmds = Generate("---\n\n---\n\n---", { 0.0f, 0.0f, 800.0f, 100.0f }, 10000.0f);
 
-    EXPECT_EQ(CountCmd<DrawLineCmd>(cmds), 0) << "すべてのノードがビューポート上ならDrawLineCmdは生成されない";
+    EXPECT_EQ(CountCmd<FillRectCmd>(cmds), 0) << "すべてのノードがビューポート上なら水平線は生成されない";
     // PushClip + SetTransform×2 + PopClip のみ
     EXPECT_EQ(cmds.size(), 4u);
 }

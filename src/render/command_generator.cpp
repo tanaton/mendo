@@ -81,8 +81,7 @@ constexpr D2D1_RECT_F SquareAround(float cx, float cy, float half) noexcept
 // DIP。
 constexpr float NAV_BTN_CORNER = 6.0f;
 constexpr float OVERLAY_BTN_CORNER = 4.0f;
-constexpr float INLINE_CODE_CORNER = 6.0f;
-constexpr float CODE_BLOCK_CORNER = 4.0f;
+constexpr float CODE_BLOCK_CORNER = 6.0f;
 constexpr float LIST_BULLET_X_FACTOR = 0.6f;
 // 円と同じ直径の四角は面積が 4/π 倍あって重く見えるので、半辺を半径より少し小さくする。
 constexpr float LIST_SQUARE_HALF_FACTOR = 0.85f;
@@ -97,12 +96,6 @@ constexpr float TOAST_OVERLAY_WIDTH = 320.0f;
 constexpr float TOAST_OVERLAY_CORNER = 8.0f;
 constexpr float TOAST_OVERLAY_BOTTOM_OFFSET = 16.0f;
 
-// 可視 Y 範囲 (ペインローカル) と重なるか。
-constexpr bool OverlapsY(const D2D1_RECT_F& r, YRange visible) noexcept
-{
-    return !IsOffscreen(r.top, r.bottom - r.top, visible.top, visible.bottom);
-}
-
 // executor に可視範囲の外のグリフランを飛ばさせる。画面より低くても、端に掛かるレイアウトの画面の外の行は描かない
 // (画面の端に掛かる 30 行のコードブロックが並ぶ文書の 1 フレームが 511 → 419µs。BM_DocFrameDraw/code_edges)。
 DrawTextLayoutCmd MakeTextLayoutCmd(D2D1_POINT_2F origin, IDWriteTextLayout* layout, BrushId brush_id, YRange visible) noexcept
@@ -114,28 +107,23 @@ DrawTextLayoutCmd MakeTextLayoutCmd(D2D1_POINT_2F origin, IDWriteTextLayout* lay
     return cmd;
 }
 
-FillRoundedRectCmd MakeInlineCodeBgCmd(const D2D1_RECT_F& r) noexcept
-{
-    return { r, INLINE_CODE_CORNER, BrushId::InlineCodeBg };
-}
-
 // bgs はレイアウト原点相対矩形。
-void GenInlineCodeBgs(DrawCommandList& cmds, std::span<const InlineCodeBg> bgs, float origin_x, float origin_y, YRange visible)
+void GenInlineCodeBgs(DrawCommandList& cmds, std::span<const InlineCodeBg> bgs, float corner, float origin_x, float origin_y, YRange visible)
 {
     for (const auto& bg : bgs) {
         const auto r = OffsetRectF(bg, origin_x, origin_y);
-        if (OverlapsY(r, visible)) {
-            cmds.emplace_back(MakeInlineCodeBgCmd(r));
+        if (visible.Overlaps(r.top, r.bottom)) {
+            cmds.emplace_back(FillRoundedRectCmd{ r, corner, BrushId::InlineCodeBg });
         }
     }
 }
 
 // row_bgs は列の昇順なので、col 以下を先頭から消費し col のセルの背景だけを描く。列を昇順に渡せば行全体で O(背景数)。
-void GenCellInlineCodeBgs(DrawCommandList& cmds, std::span<const CellInlineCodeBg>& row_bgs, size_t col, float origin_x, float origin_y)
+void GenCellInlineCodeBgs(DrawCommandList& cmds, std::span<const CellInlineCodeBg>& row_bgs, size_t col, float corner, float origin_x, float origin_y)
 {
     while (!row_bgs.empty() && row_bgs.front().col <= col) {
         if (row_bgs.front().col == col) {
-            cmds.emplace_back(MakeInlineCodeBgCmd(OffsetRectF(row_bgs.front().rect, origin_x, origin_y)));
+            cmds.emplace_back(FillRoundedRectCmd{ OffsetRectF(row_bgs.front().rect, origin_x, origin_y), corner, BrushId::InlineCodeBg });
         }
         row_bgs = row_bgs.subspan(1);
     }
@@ -162,7 +150,7 @@ static_assert(std::to_underlying(BrushId::AlertCaution) - std::to_underlying(Bru
 // 記号を 1 行目の中央に置くための 1 行目の高さ。描くたびに layout から引く (計測のときに覚えても、減るのは見えている項目ごとの
 // GetLineMetrics 1 回で、覚える値と覚え直しが要る)。text_layout の無いゆるいリストと空の項目は、続く段落の 1 行目と同じ本文の
 // 行送りにする。
-float GetFirstLineHeight(const NodeLayoutEntry& entry, float font_size) noexcept
+float GetFirstLineHeight(const NodeLayoutEntry& entry, const Theme& theme) noexcept
 {
     if (auto* const layout = entry.text_layout()) {
         DWRITE_LINE_METRICS lm{};
@@ -173,7 +161,7 @@ float GetFirstLineHeight(const NodeLayoutEntry& entry, float font_size) noexcept
             return lm.height;
         }
     }
-    return font_size * BODY_LINE_HEIGHT_FACTOR;
+    return layout::BodyLineHeight(theme);
 }
 
 // 失敗していなければ空。
@@ -399,11 +387,12 @@ void EmitNavButtons(CmdWriter w, IDWriteTextFormat* fmt, const PaneRect& md_pane
 }
 
 namespace {
-// ジェスチャー/トーストの背景パネルと文言。box は rect の大きさ (矩形の差から求めると丸めでキャッシュが外れる)。
-void EmitPanel(CmdWriter w, IDWriteTextFormat* fmt, const D2D1_RECT_F& rect, D2D1_SIZE_F box, float corner, float alpha, std::wstring_view text)
+// ジェスチャー/トーストの背景パネルと文言。
+void EmitPanel(CmdWriter w, IDWriteTextFormat* fmt, D2D1_POINT_2F origin, D2D1_SIZE_F box, float corner, float alpha, std::wstring_view text)
 {
+    const auto rect = D2D1::RectF(origin.x, origin.y, origin.x + box.width, origin.y + box.height);
     w.out.push_back(FillRoundedRectCmd{ .rect = rect, .radius = corner, .brush_id = BrushId::OverlayGestureBg, .opacity = alpha });
-    w.Text(text, fmt, D2D1::Point2F(rect.left, rect.top), box, BrushId::OverlayWhite);
+    w.Text(text, fmt, origin, box, BrushId::OverlayWhite);
 }
 } // namespace
 
@@ -415,8 +404,7 @@ void EmitGestureOverlay(CmdWriter w, IDWriteTextFormat* fmt, const PaneRect& md_
     constexpr float h = GESTURE_OVERLAY_HEIGHT;
     const auto [cx, cy] = RectCenter(ToD2DRect(md_pane_rect));
     const auto& text = (direction == NavDirection::Back) ? i18n::S().gesture_back : i18n::S().gesture_forward;
-    EmitPanel(w, fmt, D2D1::RectF(cx - GESTURE_OVERLAY_WIDTH / 2, cy - h / 2, cx + GESTURE_OVERLAY_WIDTH / 2, cy + h / 2),
-              D2D1::SizeF(GESTURE_OVERLAY_WIDTH, h), GESTURE_OVERLAY_CORNER, dark ? 0.8f : 0.6f, text);
+    EmitPanel(w, fmt, D2D1::Point2F(cx - GESTURE_OVERLAY_WIDTH / 2, cy - h / 2), D2D1::SizeF(GESTURE_OVERLAY_WIDTH, h), GESTURE_OVERLAY_CORNER, dark ? 0.8f : 0.6f, text);
 }
 
 void EmitToast(CmdWriter w, IDWriteTextFormat* fmt, const PaneRect& md_pane_rect, bool dark, std::wstring_view message)
@@ -427,8 +415,7 @@ void EmitToast(CmdWriter w, IDWriteTextFormat* fmt, const PaneRect& md_pane_rect
     constexpr float h = TOAST_OVERLAY_HEIGHT;
     const float cx = RectCenter(ToD2DRect(md_pane_rect)).x;
     const float bottom_y = NavBackButtonRect(md_pane_rect).top - TOAST_OVERLAY_BOTTOM_OFFSET;
-    EmitPanel(w, fmt, D2D1::RectF(cx - TOAST_OVERLAY_WIDTH / 2, bottom_y - h, cx + TOAST_OVERLAY_WIDTH / 2, bottom_y),
-              D2D1::SizeF(TOAST_OVERLAY_WIDTH, h), TOAST_OVERLAY_CORNER, dark ? 0.85f : 0.7f, message);
+    EmitPanel(w, fmt, D2D1::Point2F(cx - TOAST_OVERLAY_WIDTH / 2, bottom_y - h), D2D1::SizeF(TOAST_OVERLAY_WIDTH, h), TOAST_OVERLAY_CORNER, dark ? 0.85f : 0.7f, message);
 }
 
 void EmitLinkStatus(CmdWriter w, IDWriteTextFormat* fmt, const D2D1_RECT_F& band, LinkStatusDock dock, std::wstring_view text)
@@ -532,7 +519,8 @@ void EmitSearchBar(CmdWriter w, IDWriteTextFormat* icon_fmt, IDWriteTextFormat* 
     draw_icon_btn(sbl.up_btn, L"\uE70E", sb.hovered == SearchBarHitZone::Up, nav_alpha);
     draw_icon_btn(sbl.down_btn, L"\uE70D", sb.hovered == SearchBarHitZone::Down, nav_alpha);
 
-    if (!sb.query.empty() && sb.total_matches >= 0) {
+    // 検索語が無いか狭ければ、count_rect は空。
+    if (sb.total_matches >= 0 && sbl.count_rect.right > sbl.count_rect.left) {
         // 「N / M」形式で表示し、上限で打ち切ったら「N / M+」。M は上限 (SearchState::MAX_MATCHES) の桁までなので 32 wchar_t で足りる。
         constexpr size_t kCountBufLen = 32;
         wchar_t buf[kCountBufLen];
@@ -809,9 +797,10 @@ struct NodeOverhang {
 
 NodeOverhang MaxNodeOverhang(const Theme& theme) noexcept
 {
-    const float underline = HeadingUnderlineGap(theme) + std::max(theme.GetHeadingUnderlineThickness(1), theme.GetHeadingUnderlineThickness(2));
+    // 下線は細くても 1 物理ピクセル (1 DIP 以下) で描く。
+    const float underline = HeadingUnderlineGap(theme) + std::max(theme.heading_underline_thickness, 1.0f);
     // 空 LI は height=0 だが bullet/checkbox は text_top より下に描かれる。
-    const float empty_li = layout::EmptyListItemHeight(theme);
+    const float empty_li = layout::BodyLineHeight(theme);
     // コードブロックの padding 内の装飾・アラート背景・引用バーは上下両方へ出る。
     const float box = std::max({ theme.code_block_padding, ALERT_BG_PAD, BAR_EXTEND });
     // コピー/保存ボタンはズームに依らない固定サイズで box 上端から下へ伸びるため、縮小表示の
@@ -832,7 +821,6 @@ struct MdPaneEmitter : CmdWriter {
     const MdPaneParams& p;
     const Theme& theme;
     const MdPaneFormats& formats;
-    std::vector<DWRITE_HIT_TEST_METRICS>& hit_test_buffer;
     float content_width;
     float dpi_scale;
     // 文書の Y。ペインローカルへの差は double で取ってから float にする (LocalTop)。
@@ -854,6 +842,21 @@ struct MdPaneEmitter : CmdWriter {
         return static_cast<float>(LocalTopExact(i));
     }
 
+    float Snap(float v) const noexcept
+    {
+        return SnapToPhysicalPixel(v, dpi_scale);
+    }
+    // 罫線の太さを物理ピクセルの整数 (1 以上) に切り捨てる。ブラウザの枠線と同じ丸め方で、位置もそろえれば滲まない。
+    float RuleThickness(float v) const noexcept
+    {
+        return std::max(1.0f, std::floor(v * dpi_scale)) / dpi_scale;
+    }
+    void GenHorizontalLine(float left, float right, float top, float thickness)
+    {
+        const float y = Snap(top);
+        out.emplace_back(FillRectCmd{ D2D1::RectF(Snap(left), y, Snap(right), y + RuleThickness(thickness)), BrushId::Hr });
+    }
+
     // entry_top はペインローカルの上端。巨大な表では float の刻みが粗くなる大きさになるので、表の中 (GenTable) と
     // 下端は double のまま求める。
     void GenerateNode(const Node& node, const NodeLayoutEntry& entry, int node_index, double entry_top)
@@ -871,10 +874,11 @@ struct MdPaneEmitter : CmdWriter {
             const float scroll_x = LookupBlockScrollX(p.block_h_scroll.scroll_x, geom);
             // スクロールできるなら scroll_x が 0 でも右端で切る (ペインの余白に内容がはみ出る)。
             if (geom.can_scroll()) {
-                out.emplace_back(PushClipCmd{ clip });
+                // 端の罫線は物理ピクセルにそろえて描くので、クリップもそろえて欠けないようにする。
+                out.emplace_back(PushClipCmd{ D2D1::RectF(Snap(clip.left), Snap(clip.top), Snap(clip.right), Snap(clip.bottom)) });
             }
             if (scroll_x > 0.0f) {
-                out.emplace_back(SetTransformCmd{ pane_transform * D2D1::Matrix3x2F::Translation(-scroll_x, 0) });
+                out.emplace_back(SetTransformCmd{ pane_transform * D2D1::Matrix3x2F::Translation(-Snap(scroll_x), 0) });
             }
             gen_content(scroll_x);
             if (scroll_x > 0.0f) {
@@ -933,10 +937,7 @@ struct MdPaneEmitter : CmdWriter {
         case NodeType::Heading: {
             const int8_t lv = node.heading_level;
             if (lv <= 2) {
-                const float line_y = entry_bottom + HeadingUnderlineGap(theme);
-                out.emplace_back(DrawLineCmd{
-                    D2D1::Point2F(x, line_y), D2D1::Point2F(x + cw, line_y),
-                    theme.GetHeadingUnderlineThickness(lv), BrushId::Hr });
+                GenHorizontalLine(x, x + cw, entry_bottom + HeadingUnderlineGap(theme), theme.heading_underline_thickness);
             }
             break;
         }
@@ -958,7 +959,7 @@ struct MdPaneEmitter : CmdWriter {
             return;
         }
 
-        GenInlineCodeBgs(out, entry.view_inline_code_bgs(), text_x, entry_text_top, visible);
+        GenInlineCodeBgs(out, entry.view_inline_code_bgs(), theme.inline_code_corner, text_x, entry_text_top, visible);
 
         // 背の高いノードでは検索と選択を可視範囲の前後の行に絞って引き、全行選択でも矩形を可視行数ぶんで済ませる。
         const auto nm = FindNodeSearchMatches(node_index);
@@ -989,15 +990,12 @@ struct MdPaneEmitter : CmdWriter {
         const float icon_size = theme.font_size_body;
         const float cb_x = x - theme.list_bullet_offset;
         Text(icon, formats.checkbox.Get(), D2D1::Point2F(cb_x, entry_text_top),
-             D2D1::SizeF(icon_size, icon_size * TASK_CHECKBOX_HEIGHT_FACTOR), GetNodeBaseBrush(node));
+             D2D1::SizeF(icon_size, layout::BodyLineHeight(theme)), GetNodeBaseBrush(node));
     }
 
     void GenHorizontalRule(float x, float w, float entry_text_top)
     {
-        const float y = entry_text_top + theme.paragraph_spacing * 0.5f;
-        out.emplace_back(DrawLineCmd{
-            D2D1::Point2F(x, y), D2D1::Point2F(x + w, y),
-            theme.hr_thickness, BrushId::Hr });
+        GenHorizontalLine(x, x + w, entry_text_top + theme.paragraph_spacing * 0.5f, theme.hr_thickness);
     }
 
     // box は padding 込みの矩形 (ペインローカル)。区切ったコードブロックの継ぎ目の側は角を丸めず、隣の背景とつなげる。
@@ -1031,10 +1029,10 @@ struct MdPaneEmitter : CmdWriter {
         const float scroll_max = geom.scroll_max();
         const float ratio = std::clamp(scroll_x / scroll_max, 0.0f, 1.0f);
         // サブピクセル位置だとアンチエイリアスが上下に漏れて thumb の太さがブレるため snap する。
-        const float thumb_x = SnapToPhysicalPixel(block_x + ratio * (track_w - thumb_w), dpi_scale);
-        const float thumb_y = SnapToPhysicalPixel(bar_y, dpi_scale);
-        const float w_snapped = SnapToPhysicalPixel(thumb_w, dpi_scale);
-        const float h_snapped = SnapToPhysicalPixel(PANE_SCROLLBAR_WIDTH, dpi_scale);
+        const float thumb_x = Snap(block_x + ratio * (track_w - thumb_w));
+        const float thumb_y = Snap(bar_y);
+        const float w_snapped = Snap(thumb_w);
+        const float h_snapped = Snap(PANE_SCROLLBAR_WIDTH);
         out.emplace_back(FillRoundedRectCmd{
             D2D1::RectF(thumb_x, thumb_y, thumb_x + w_snapped, thumb_y + h_snapped),
             h_snapped / 2.0f,
@@ -1068,7 +1066,7 @@ struct MdPaneEmitter : CmdWriter {
 
     void GenListBullet(const Node& node, const NodeLayoutEntry& entry, float x, float entry_text_top)
     {
-        const float first_line_h = GetFirstLineHeight(entry, theme.font_size_body);
+        const float first_line_h = GetFirstLineHeight(entry, theme);
         // 記号と番号は本文と同じ色 (引用の中では引用の文字色)。
         const BrushId brush = GetNodeBaseBrush(node);
         if (node.list_ordered()) {
@@ -1080,11 +1078,11 @@ struct MdPaneEmitter : CmdWriter {
             return;
         }
 
-        const float bullet_x = SnapToPhysicalPixel(x - theme.list_bullet_offset * LIST_BULLET_X_FACTOR, dpi_scale);
-        const float bullet_y = SnapToPhysicalPixel(entry_text_top + first_line_h * 0.5f, dpi_scale);
+        const float bullet_x = Snap(x - theme.list_bullet_offset * LIST_BULLET_X_FACTOR);
+        const float bullet_y = Snap(entry_text_top + first_line_h * 0.5f);
         const float r = theme.list_bullet_radius;
         // 中心は物理ピクセル境界にあるので、四角の半辺も物理ピクセル単位にして辺をにじませない。
-        const float h = SnapToPhysicalPixel(r * LIST_SQUARE_HALF_FACTOR, dpi_scale);
+        const float h = Snap(r * LIST_SQUARE_HALF_FACTOR);
         switch (ListStyleIndex(node.list_depth(), kListBulletStyles)) {
         case 0:
             out.emplace_back(FillRoundedRectCmd{ SquareAround(bullet_x, bullet_y, r), r, brush });
@@ -1254,7 +1252,6 @@ struct MdPaneEmitter : CmdWriter {
 
         const float border = TABLE_BORDER_WIDTH;
         const auto& tl = *tl_ptr;
-        const auto row_count = tbl->row_count;
 
         const float table_width = tl.TableWidth();
 
@@ -1262,7 +1259,7 @@ struct MdPaneEmitter : CmdWriter {
         const BrushId cell_brush = GetNodeBaseBrush(node);
         const BrushId header_brush = UsesBlockquoteText(node) ? cell_brush : BrushId::Heading;
 
-        // 可視行帯を row_cum_y の二分探索で求め、その範囲だけループする (FindTableRow と同じパターン)。巨大テーブルで
+        // 可視行帯を row_cum_y の二分探索で求め、その範囲だけループする (TableLayoutData::RowIndexAt と同じパターン)。巨大テーブルで
         // 毎フレーム row_count 回の continue ループが走るのを防ぐ。
         const YRange local_visible = visible.ToLocal(entry_top);
         const auto [r_begin, r_end] = tl.VisibleRowRange(local_visible.top, local_visible.bottom);
@@ -1275,22 +1272,26 @@ struct MdPaneEmitter : CmdWriter {
 
         const auto search_nm = FindNodeSearchMatches(node_index);
 
+        // 罫線は、行と列の間に取ってある幅の中に塗る。
+        const float line = RuleThickness(border);
+        const float left = Snap(offset_x);
+        const float right = Snap(offset_x + table_width);
+        const auto fill = [&](float l, float t, float r, float b, BrushId brush) { out.emplace_back(FillRectCmd{ D2D1::RectF(l, t, r, b), brush }); };
+
         for (size_t r = r_begin; r < r_end; r++) {
             const float y = row_top(r);
-            const float row_h = tl.row_heights[r];
             const bool is_header_row = tbl->IsHeaderRow(r);
-            if (is_header_row || r % 2 == 0) {
-                out.emplace_back(FillRectCmd{ D2D1::RectF(offset_x, y, offset_x + table_width, y + row_h + border),
-                                              is_header_row ? BrushId::CodeBg : BrushId::TableStripe });
+            const float line_y = Snap(y);
+            if (!is_header_row && r % 2 == 0) {
+                fill(left, line_y, right, Snap(row_top(r + 1)), BrushId::TableStripe);
             }
-
-            out.emplace_back(DrawLineCmd{ D2D1::Point2F(offset_x, y), D2D1::Point2F(offset_x + table_width, y), border, BrushId::Hr });
+            fill(left, line_y, right, line_y + line, BrushId::Hr);
 
             std::span<const CellInlineCodeBg> row_bgs = tl.RowCodeBgs(r);
             for (size_t c = c_begin; c < c_end; c++) {
-                const auto [text_x, text_y] = TableCellTextOrigin(offset_x + tl.col_cum_x[c], y);
+                const auto [text_x, text_y] = tl.CellTextOrigin(offset_x + tl.col_cum_x[c], y);
 
-                GenCellInlineCodeBgs(out, row_bgs, c, text_x, text_y);
+                GenCellInlineCodeBgs(out, row_bgs, c, theme.inline_code_corner, text_x, text_y);
 
                 // evict 中のセルは layout が復元されてから描く。
                 if (IDWriteTextLayout* const cell_layout = tl.GetCellLayout(r, c)) {
@@ -1304,25 +1305,25 @@ struct MdPaneEmitter : CmdWriter {
         }
 
         // r_end で打ち切った場合も下端線はテーブル全体の底に置く (可視外ならクリップされる)
-        const float table_top = row_top(0);
-        const float table_bottom = row_top(row_count);
-        out.emplace_back(DrawLineCmd{ D2D1::Point2F(offset_x, table_bottom), D2D1::Point2F(offset_x + table_width, table_bottom), border, BrushId::Hr });
+        const float table_top = Snap(row_top(0));
+        const float table_bottom = Snap(row_top(tbl->row_count)) + line;
+        fill(left, table_bottom - line, right, table_bottom, BrushId::Hr);
 
         // 縦罫線は可視列ごとに表の上端から下端まで 1 本で引く (行ごとに引くと 行×列 本になる)。可視外はクリップされる。
-        const auto vline = [&](float x) {
-            out.emplace_back(DrawLineCmd{ D2D1::Point2F(x, table_top), D2D1::Point2F(x, table_bottom), border, BrushId::Hr });
-        };
         for (size_t c = c_begin; c < c_end; c++) {
-            vline(offset_x + tl.col_cum_x[c] - border);
+            const float x = Snap(offset_x + tl.col_cum_x[c] - border);
+            fill(x, table_top, x + line, table_bottom, BrushId::Hr);
         }
-        vline(offset_x + table_width);
+        fill(right - line, table_top, right, table_bottom, BrushId::Hr);
     }
 
     // range の矩形のうち可視 Y 範囲と重なるものを塗る。
     void EmitRangeRects(IDWriteTextLayout* layout, DWRITE_TEXT_RANGE range, float origin_x, float origin_y, BrushId brush)
     {
-        for (const auto& m : FetchHitTestMetrics(layout, range.startPosition, range.length, hit_test_buffer)) {
-            if (const auto r = RectFromHitTest(m, origin_x, origin_y); OverlapsY(r, visible)) {
+        // フレームをまたいで容量を使い回す。
+        thread_local std::vector<DWRITE_HIT_TEST_METRICS> buffer;
+        for (const auto& m : FetchHitTestMetrics(layout, range.startPosition, range.length, buffer)) {
+            if (const auto r = RectFromHitTest(m, origin_x, origin_y); visible.Overlaps(r.top, r.bottom)) {
                 out.emplace_back(FillRectCmd{ r, brush });
             }
         }
@@ -1409,7 +1410,7 @@ struct MdPaneEmitter : CmdWriter {
 
 } // namespace
 
-void CommandGenerator::GenerateMdPane(DrawCommandList& out, const MdPaneParams& p, float dpi_scale)
+void GenerateMdPane(CmdWriter w, const MdPaneFormats& formats, const Theme& theme, const MdPaneParams& p, float dpi_scale)
 {
     MENDO_PROFILE("GenerateMdPane");
     const auto& md_pane_rect = p.md_pane_rect;
@@ -1417,7 +1418,7 @@ void CommandGenerator::GenerateMdPane(DrawCommandList& out, const MdPaneParams& 
     const auto& nodes = p.nodes;
     const auto& cache = p.cache;
 
-    out.emplace_back(PushClipCmd{ ToD2DRect(md_pane_rect) });
+    w.out.emplace_back(PushClipCmd{ ToD2DRect(md_pane_rect) });
     // スクロール位置を物理ピクセルにスナップし、ClearTypeヒンティングのフレーム間変動によるテキストのガタつきを防ぐ。
     // スナップは描画 Y のみに適用し、二分探索 (FindFirstVisibleNodeIndex) には未スナップ scroll_y を渡す。
     // 文書の Y のまま double でスナップする (float では大きな文書で物理ピクセルの倍数を表せず、スナップが効かない)。
@@ -1429,20 +1430,19 @@ void CommandGenerator::GenerateMdPane(DrawCommandList& out, const MdPaneParams& 
     // 物理ピクセルに揃えておくと、ローカル座標の snap だけで bullet やスクロールバーがピクセル境界に乗る。
     const auto pane_transform = D2D1::Matrix3x2F::Translation(
         SnapToPhysicalPixel(md_pane_rect.x, dpi_scale), SnapToPhysicalPixel(md_pane_rect.y, dpi_scale));
-    out.emplace_back(SetTransformCmd{ pane_transform });
+    w.out.emplace_back(SetTransformCmd{ pane_transform });
 
     MdPaneEmitter e{
-        { out,  *text_layouts_      },
+        w,
         p,
-        *theme_,
-        *formats_,
-        hit_test_buffer_,
-        theme_->ContentWidth(md_pane_rect.width),
+        theme,
+        formats,
+        theme.ContentWidth(md_pane_rect.width),
         dpi_scale,
         snapped_y,
         { 0.0f, md_pane_rect.height },
         pane_transform,
-        MaxNodeOverhang(*theme_),
+        MaxNodeOverhang(theme),
     };
 
     const int node_count = static_cast<int>(nodes.size());
@@ -1464,7 +1464,7 @@ void CommandGenerator::GenerateMdPane(DrawCommandList& out, const MdPaneParams& 
         ++visible_count;
     }
 
-    out.emplace_back(SetTransformCmd{ D2D1::Matrix3x2F::Identity() });
-    out.emplace_back(PopClipCmd{});
+    w.out.emplace_back(SetTransformCmd{ D2D1::Matrix3x2F::Identity() });
+    w.out.emplace_back(PopClipCmd{});
     MENDO_PLOT("cmdgen.visible_node_count", static_cast<int64_t>(visible_count));
 }

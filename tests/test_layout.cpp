@@ -551,7 +551,10 @@ TEST(RecomputeYPositionsTest, PairSpacingByNodeType)
         float second_height;
         float (*expected_gap)(const Theme&);
     };
-    const auto code_gap = [](const Theme& t) static { return t.paragraph_spacing + t.code_block_spacing_above; };
+    // 背景の外側どうしは、どの組でも段落の間隔だけ空く。
+    const auto code_gap = [](const Theme& t) static { return t.paragraph_spacing + t.code_block_padding; };
+    const auto code_to_code = [](const Theme& t) static { return t.paragraph_spacing + t.code_block_padding * 2.0f; };
+    const auto quote_gap = [](const Theme& t) static { return t.paragraph_spacing + t.block_spacing_above; };
     const auto list_gap = [](const Theme& t) static { return t.list_item_spacing; };
     const auto above_heading = [](const Theme& t) static { return t.paragraph_spacing + t.heading_spacing_above; };
     const auto below_h3 = [](const Theme& t) static { return t.heading_spacing_below; };
@@ -568,7 +571,8 @@ TEST(RecomputeYPositionsTest, PairSpacingByNodeType)
         { "HeadingToHeading", kH3, kH3, 40.0f, 30.0f, heading_to_heading },
         { "CodeBlockHasSpacingAbove", { .type = NodeType::Paragraph }, { .type = NodeType::CodeBlock }, 20.0f, 50.0f, code_gap },
         { "CodeBlockHasSpacingBelow", { .type = NodeType::CodeBlock }, { .type = NodeType::Paragraph }, 50.0f, 20.0f, code_gap },
-        { "BlockQuoteHasSpacingAbove", { .type = NodeType::Paragraph }, { .quote_depth = 1 }, 20.0f, 30.0f, code_gap },
+        { "CodeBlocksKeepGap", { .type = NodeType::CodeBlock }, { .type = NodeType::CodeBlock }, 50.0f, 50.0f, code_to_code },
+        { "BlockQuoteHasSpacingAbove", { .type = NodeType::Paragraph }, { .quote_depth = 1 }, 20.0f, 30.0f, quote_gap },
         { "ListItemUsesListItemSpacing", { NodeType::ListItem, "a" }, { NodeType::ListItem, "b" }, 18.0f, 18.0f, list_gap },
         { "TaskListItemUsesListItemSpacing", { NodeType::TaskListItem, "a" }, { NodeType::TaskListItem, "b" }, 18.0f, 18.0f, list_gap },
     };
@@ -762,9 +766,7 @@ TEST_F(LayoutTest, UnorderedListBulletCenteredWithRealLayout)
     // bullet 中心は物理ピクセル境界へスナップされるため、期待値も同じ規則でスナップする。
     double expected_y = SnapToPhysicalPixel(cache.Top(0) + lm.height * 0.5f, 1.0f);
 
-    CommandGenerator gen;
-    InitWithoutText(gen, theme_);
-    const auto cmds = GenerateMdPaneAt(gen, nodes, cache, PaneRect{ 0, 0, 800.0f, 2000.0f });
+    const auto cmds = GenerateMdPaneAt(theme_, nodes, cache, PaneRect{ 0, 0, 800.0f, 2000.0f });
 
     const auto bullet = FindFirst<FillRoundedRectCmd>(cmds, kDisc);
     ASSERT_TRUE(bullet.has_value()) << "● が見つからない";
@@ -822,7 +824,7 @@ TEST_F(LayoutTest, EmptyListItemEstimateMatchesMeasuredHeight)
     auto [nodes, cache] = ParseAndLayout("1.\n2.\n- [ ]\n");
     ASSERT_EQ(nodes.size(), 3u);
     const auto estimated = EstimateHeights(nodes, theme_);
-    const float expected = layout::EmptyListItemHeight(theme_);
+    const float expected = layout::BodyLineHeight(theme_);
     EXPECT_GT(expected, 0.0f);
     EXPECT_LT(cache.Top(0), cache.Top(1));
     EXPECT_LT(cache.Top(1), cache.Top(2));
@@ -850,9 +852,7 @@ TEST_F(LayoutTest, LooseListBulletCenteredOnItsFirstLine)
     ASSERT_TRUE(SUCCEEDED(cache[0].text_layout()->GetLineMetrics(&lm, 1, &lc)));
     ASSERT_GT(lc, 0u);
 
-    CommandGenerator gen;
-    InitWithoutText(gen, theme_);
-    const auto cmds = GenerateMdPaneAt(gen, nodes, cache, PaneRect{ 0, 0, 800.0f, 2000.0f });
+    const auto cmds = GenerateMdPaneAt(theme_, nodes, cache, PaneRect{ 0, 0, 800.0f, 2000.0f });
 
     const double expected_y = cache.Top(0) + lm.height * 0.5f;
     const auto bullet = FindFirst<FillRoundedRectCmd>(cmds, kDisc);
@@ -881,10 +881,7 @@ TEST_F(LayoutTest, LooseTaskListCheckboxIsEmitted)
 
     TextLayoutCache text_layouts;
     text_layouts.SetFactory(dwrite_factory_.Get());
-    CommandGenerator gen;
-    const MdPaneFormats formats{ .checkbox = icon_fmt };
-    gen.Init(theme_, formats, text_layouts);
-    const auto cmds = GenerateMdPaneAt(gen, nodes, cache, PaneRect{ 0, 0, 800.0f, 2000.0f });
+    const auto cmds = GenerateMdPaneAt(theme_, nodes, cache, PaneRect{ 0, 0, 800.0f, 2000.0f }, 0.0, -1, { .checkbox = icon_fmt }, text_layouts);
 
     int unchecked = 0;
     int checked = 0;

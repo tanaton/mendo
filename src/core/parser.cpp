@@ -1,6 +1,6 @@
 #include "parser.h"
 #include "ascii_util.h"
-#include "document_utils.h"
+#include "emoji_shortcode_table.h"
 #include "syntax.h"
 #include "profiler.h"
 #include "utility.h"
@@ -50,6 +50,66 @@ constexpr uint8_t RunFlagOf(MD_SPANTYPE type) noexcept
 constexpr int8_t SaturateToInt8(int value) noexcept
 {
     return static_cast<int8_t>(std::min(value, int{ std::numeric_limits<int8_t>::max() }));
+}
+
+// 裸の URL は空白か < まで続き、末尾の文の句読点と強調の記号、対になっていない ) を外す (cmark-gfm と同じ)。
+constexpr std::string_view kBareUrlTerminators = " \t\n\v\f\r<";
+constexpr std::string_view kBareUrlTrailers = "?!.,:;*_~'\")";
+
+constexpr std::string_view TrimBareUrl(std::string_view url) noexcept
+{
+    auto unmatched = std::ranges::count(url, ')') - std::ranges::count(url, '(');
+    while (!url.empty()) {
+        const char last = url.back();
+        if (last == ')' ? unmatched-- <= 0 : !kBareUrlTrailers.contains(last)) {
+            break;
+        }
+        url.remove_suffix(1);
+    }
+    return url;
+}
+
+// "://" の後ろがホスト名で始まるか。GitHub と同じく、末尾の 2 つのラベルに _ のある名前は URL にしない。
+constexpr bool StartsWithUrlHost(std::string_view rest) noexcept
+{
+    const auto is_host_char = [](char c) static noexcept {
+        return ascii_util::IsAsciiWordChar(c) || c == '-' || c == '.' || static_cast<unsigned char>(c) >= 0x80;
+    };
+    const std::string_view host = rest.substr(0, static_cast<size_t>(std::ranges::find_if_not(rest, is_host_char) - rest.begin()));
+    const size_t last_dot = host.rfind('.');
+    const size_t second_dot = last_dot == std::string_view::npos || last_dot == 0 ? std::string_view::npos : host.rfind('.', last_dot - 1);
+    return !host.empty() && host.front() != '.' && host.front() != '-' && !host.substr(second_dot == std::string_view::npos ? 0 : second_dot).contains('_');
+}
+
+// text の colon の ':' を含む裸の URL (begin より後ろで始まるもの)。無ければ空。md4c は点の無いホスト名・ポート・ASCII でない文字・
+// 括弧などを含む裸の URL を途中までのリンクにもしないので、残ったものを GFM の規則で拾う (続く和文も GitHub と同じく含める)。
+constexpr std::string_view FindBareUrl(std::string_view text, size_t begin, size_t colon) noexcept
+{
+    if (colon >= text.size() || !text.substr(colon).starts_with("://")) {
+        return {};
+    }
+    size_t url_begin = colon;
+    while (url_begin > begin && ascii_util::IsAsciiAlpha(text[url_begin - 1])) {
+        --url_begin;
+    }
+    const std::string_view scheme = text.substr(url_begin, colon - url_begin);
+    if ((!ascii_util::IEquals(scheme, "http") && !ascii_util::IEquals(scheme, "https")) || !StartsWithUrlHost(text.substr(colon + 3))) {
+        return {};
+    }
+    const size_t end = std::min(text.find_first_of(kBareUrlTerminators, colon), text.size());
+    return TrimBareUrl(text.substr(url_begin, end - url_begin));
+}
+
+// 絵文字の短縮名に使う文字 (:+1: や :e-mail:)。
+constexpr bool IsShortcodeChar(char c) noexcept
+{
+    return ascii_util::IsAsciiLower(c) || ascii_util::IsAsciiDigit(c) || c == '_' || c == '+' || c == '-';
+}
+
+// GitHub が残す属性付き (<br clear="all">) も改行にする。
+constexpr bool IsBrTag(std::string_view tag) noexcept
+{
+    return tag.size() > 3 && ascii_util::istarts_with(tag, "<br") && std::string_view{ " \t/>" }.contains(tag[3]);
 }
 
 // nodes・arena・tables・indices (NodeStorage) は、そのまま Document に渡す。
@@ -173,7 +233,20 @@ struct ParseContext : NodeStorage {
     uint8_t current_image_slot = 0;
     size_t open_image_start = 0;
 
-    // md_parse() に渡した入力バッファ。source_offset 計算と、md4c が渡すポインタが原文を指すかの判定に使う。
+    // HTML ブロックの中。中身は出さない。
+    bool in_html_block = false;
+    // 直前が <br> の改行。HTML と同じく、続く空白と原文の改行は出さず、ブロックの末尾の改行も出さない。
+    bool after_br_tag = false;
+
+    // 今の見出しで置き換えた絵文字の短縮名 (HeadingAnchorText)。
+    struct ReplacedShortcode {
+        size_t pos;           // current_text での絵文字の位置
+        size_t length;        // 絵文字のバイト数
+        std::string_view raw; // 置き換える前の ":rocket:"
+    };
+    std::vector<ReplacedShortcode> heading_shortcodes;
+
+    // 入力の全体。source_offset 計算と、md4c が渡すポインタが原文を指すかの判定に使う。
     std::string_view markdown;
 
     // 改行の位置で区切ると決めたが、まだ区切っていない。後に本文が続くときだけ区切り、末尾に空のノードを作らない。
@@ -327,12 +400,96 @@ struct ParseContext : NodeStorage {
     // 本文を足す。区切りを待っているか目安の長さを大きく超えるときだけ区切る。
     // 100MB の入力で数百万回呼ばれるので、ほとんどの呼び出しは比較だけで AppendDoc に進める
     // (表のセル内では current_text を使わないが、比べても結果は CanSplitCurrentNode で弾かれる)。
-    void AppendSplittable(std::string_view chunk)
+    [[msvc::forceinline]] void AppendSplittable(std::string_view chunk)
     {
         if (current_text.size() + chunk.size() > kTextChunkTarget + kTextChunkWindow || HasPendingSplit()) [[unlikely]] {
             chunk = SplitBeforeAppend(chunk);
         }
         AppendDoc(chunk);
+    }
+
+    // ':' を含む本文を、裸の URL をリンクに、絵文字の短縮名を絵文字に置き換えて足す。
+    __declspec(noinline) void AppendProseWithColon(std::string_view chunk)
+    {
+        const std::string_view url_range = chunk.contains("://") ? BareUrlRange(chunk) : std::string_view{};
+        size_t done = 0; // ここまで足した
+        const auto append_until = [&](size_t end) {
+            if (done < end) {
+                AppendSplittable(chunk.substr(done, end - done));
+            }
+            done = end;
+        };
+        for (size_t colon = chunk.find(':'); colon != std::string_view::npos; colon = chunk.find(':', std::max(colon + 1, done))) {
+            if (const std::string_view url = FindBareUrl(url_range, done, colon); !url.empty()) {
+                append_until(static_cast<size_t>(url.data() - chunk.data()));
+                AppendBareUrl(url);
+                done += url.size();
+                continue;
+            }
+            // 本文の ':' の後ろはたいてい短縮名でなく、すぐ終わる。文字の集合を渡す find_first_not_of は 1 回ごとの準備のほうが
+            // 高くつく (BM_ParseLongLine/colons)。
+            size_t close = colon + 1;
+            while (close < chunk.size() && IsShortcodeChar(chunk[close])) {
+                ++close;
+            }
+            if (close == chunk.size() || chunk[close] != ':') {
+                continue;
+            }
+            if (const auto emoji = EmojiShortcodeTable::Find(chunk.substr(colon + 1, close - colon - 1))) {
+                append_until(colon);
+                if (current_node->type == NodeType::Heading) {
+                    heading_shortcodes.push_back({ current_text.size(), emoji->size(), chunk.substr(colon, close + 1 - colon) });
+                }
+                AppendSplittable(*emoji);
+                done = close + 1;
+            }
+        }
+        append_until(chunk.size());
+    }
+
+    // chunk のうち裸の URL を拾う範囲。リンクの中と、chunk の後ろへ続く URL は除く (途中に強調や文字参照のある URL は chunk が
+    // 分かれて届き、一部だけのリンクになる)。
+    std::string_view BareUrlRange(std::string_view chunk) const noexcept
+    {
+        if (current_link_url_index >= 0 || !IsSubrangeOf(chunk, markdown)) {
+            return {};
+        }
+        // 後ろに続くのが閉じの強調記号など、末尾から外す文字だけなら、URL は chunk で終わっている。
+        const std::string_view rest = markdown.substr(static_cast<size_t>(chunk.data() - markdown.data()) + chunk.size());
+        const size_t next = rest.find_first_not_of(kBareUrlTrailers);
+        if (next == std::string_view::npos || kBareUrlTerminators.contains(rest[next]) || (rest[next] == '|' && active_text_buffer == &table_text)) {
+            return chunk;
+        }
+        const size_t last_end = chunk.find_last_of(kBareUrlTerminators);
+        return chunk.substr(0, last_end == std::string_view::npos ? 0 : last_end);
+    }
+
+    void AppendBareUrl(std::string_view url)
+    {
+        FlushPendingRun();
+        // リンク先は今のノードに登録するので、入る前に区切る。
+        if (HasPendingSplit()) {
+            ApplyPendingSplit();
+            RecordSourceOffset(url);
+        }
+        ResolveLinkUrlIndex(url);
+        AppendSplittable(url);
+        FlushPendingRun();
+        current_link_url_index = -1;
+    }
+
+    // ブロックの末尾の <br> は、HTML の表示と同じく行を増やさない。装飾を閉じた後なら run が覆っているので残す。
+    void DropBreakAtBlockEnd()
+    {
+        if (!std::exchange(after_br_tag, false)) {
+            return;
+        }
+        if (pending_newlines > 0) {
+            --pending_newlines;
+        }
+        else if (has_pending_run && active_text_buffer->view().ends_with('\n')) {
+            active_text_buffer->pop_back();
+        }
     }
 
     // 区切ってから、現在のノードに足す chunk の残りを返す。
@@ -654,12 +811,25 @@ void BeginTableCell(ParseContext* ctx, const MD_BLOCK_TD_DETAIL* detail)
     }
 }
 
-// 番兵を積む。セルは md4c が全部出しているので、埋めるものは無い。
-void FinalizeTableOffsets(NodeTableData& tbl, size_t text_size, size_t run_count)
+void LeaveTable(ParseContext* ctx)
 {
-    assert(tbl.cell_text_starts.size() == tbl.CellCount());
-    tbl.cell_text_starts.push_back(static_cast<uint32_t>(text_size));
-    tbl.cell_run_starts.push_back(static_cast<uint32_t>(run_count));
+    auto* const cn = ctx->current_node;
+    assert(cn && cn->has_table());
+    auto* const tbl = cn->table_data();
+    // 番兵を積む。セルは md4c が全部出しているので、埋めるものは無い。
+    assert(tbl->cell_text_starts.size() == tbl->CellCount());
+    tbl->cell_text_starts.push_back(static_cast<uint32_t>(ctx->table_text.size()));
+    tbl->cell_run_starts.push_back(static_cast<uint32_t>(ctx->table_runs.size()));
+    // 組んだ本文と run を arena に詰めて写し、置き場は空にして使い回す (表ごとにページ単位でコミットすると、小さな表の多い文書で
+    // commit が増える)。大きな表も写す。置き場ごと引き取らせればパース中に表を 2 つ持たずに済むが、1MB を超える表でしか効かない。
+    tbl->concat_text = ctx->arena.CopyText(ctx->table_text.view());
+    tbl->all_runs = ctx->arena.Copy(ctx->table_runs);
+    ctx->table_text.clear();
+    ctx->table_runs.clear();
+    if (std::ranges::any_of(tbl->all_runs, &TextRun::math)) {
+        ctx->indices.math_indices.push_back(ctx->CurrentNodeIndex());
+    }
+    cn->SetText(tbl->concat_text);
 }
 
 // md4c は参照の中身をテキストで渡さないので、GitHub と同じく脚注番号を定義へのリンクとして補う。
@@ -842,12 +1012,12 @@ void TransformAlertNode(Node& node, TextArena& arena, AlertType type, size_t mar
 }
 
 // nodes[i] が Alert マーカーを持ちうる位置 (最外側 blockquote の先頭段落) か。
-// GitHub 仕様: Alert は最外側 blockquote (quote_depth==1) でのみ認識し、ネスト内 (`> > [!NOTE]`) は通常の引用。
+// GitHub 仕様: Alert は最外側 blockquote (quote_depth==1) でのみ認識し、ネスト内 (`> > [!NOTE]`) とリストの中は通常の引用。
 // マーカーは blockquote の先頭でのみ有効で、"> intro" の後に続く段落の [!NOTE] は通常の引用。
 bool IsAlertHeadCandidate(const ParseContext& ctx, size_t i) noexcept
 {
     const auto& node = ctx.nodes[i];
-    return i == ctx.quote_first_node && node.type == NodeType::Paragraph && node.quote_depth == 1;
+    return i == ctx.quote_first_node && node.type == NodeType::Paragraph && node.quote_depth == 1 && node.quote_outer_indent == 1;
 }
 
 // 閉じた最外側の引用の先頭の段落で Alert マーカーを検出・適用し、引用の残りのノードに alert_type を伝播する。
@@ -870,8 +1040,35 @@ void DetectAlert(ParseContext* ctx)
     }
 }
 
+// 閉じた見出しに絵文字の短縮名があれば、置き換える前の文字を残す。
+void RecordHeadingAnchorText(ParseContext* ctx)
+{
+    if (ctx->heading_shortcodes.empty()) {
+        return;
+    }
+    const Node& heading = ctx->nodes[ctx->CurrentNodeIndex()];
+    const std::string_view text = heading.GetText();
+    std::string anchor;
+    // 画像の中の短縮名は置き換えないので、画像を除いた部分に出現順に並ぶ。
+    auto code = ctx->heading_shortcodes.begin();
+    ForEachTextOutsideImages(text, heading.runs(), [&](std::string_view part) {
+        auto pos = static_cast<size_t>(part.data() - text.data());
+        const size_t end = pos + part.size();
+        for (; code != ctx->heading_shortcodes.end() && code->pos < end; ++code) {
+            anchor.append(text.substr(pos, code->pos - pos)).append(code->raw);
+            pos = code->pos + code->length;
+        }
+        anchor.append(text.substr(pos, end - pos));
+        return true;
+    });
+    ctx->indices.heading_anchor_texts.push_back({ static_cast<int32_t>(ctx->CurrentNodeIndex()), ctx->arena.CopyText(anchor) });
+    ctx->heading_shortcodes.clear();
+}
+
 int OnEnterBlock(ParseContext* ctx, MD_BLOCKTYPE type, void* detail)
 {
+    ctx->DropBreakAtBlockEnd();
+
     switch (type) {
     case MD_BLOCK_H: {
         auto* const h = static_cast<MD_BLOCK_H_DETAIL*>(detail);
@@ -954,6 +1151,10 @@ int OnEnterBlock(ParseContext* ctx, MD_BLOCKTYPE type, void* detail)
         BeginFootnoteDef(ctx, static_cast<const MD_BLOCK_FOOTNOTE_DEF_DETAIL*>(detail));
         break;
 
+    case MD_BLOCK_HTML:
+        ctx->in_html_block = true;
+        break;
+
     default:
         break;
     }
@@ -965,6 +1166,7 @@ int OnEnterBlock(ParseContext* ctx, MD_BLOCKTYPE type, void* detail)
 // キャンセル後は enter も leave も何もしないので、途中で止めても釣り合いは崩れない。
 int OnLeaveBlock(ParseContext* ctx, MD_BLOCKTYPE type, void* /*detail*/)
 {
+    ctx->DropBreakAtBlockEnd();
     ctx->FlushPendingRun();
 
     switch (type) {
@@ -989,30 +1191,17 @@ int OnLeaveBlock(ParseContext* ctx, MD_BLOCKTYPE type, void* /*detail*/)
         --ctx->indent_level;
         break;
 
-    case MD_BLOCK_TABLE: {
-        auto* const cn = ctx->current_node;
-        assert(cn && cn->has_table());
-        auto* const tbl = cn->table_data();
-        FinalizeTableOffsets(*tbl, ctx->table_text.size(), ctx->table_runs.size());
-        // 組んだ本文と run を arena に詰めて写し、置き場は空にして使い回す (表ごとにページ単位でコミットすると、小さな表の多い文書で
-        // commit が増える)。大きな表も写す。置き場ごと引き取らせればパース中に表を 2 つ持たずに済むが、1MB を超える表でしか効かない。
-        tbl->concat_text = ctx->arena.CopyText(ctx->table_text.view());
-        tbl->all_runs = ctx->arena.Copy(ctx->table_runs);
-        ctx->table_text.clear();
-        ctx->table_runs.clear();
-        if (std::ranges::any_of(tbl->all_runs, &TextRun::math)) {
-            ctx->indices.math_indices.push_back(ctx->CurrentNodeIndex());
-        }
-        cn->SetText(tbl->concat_text);
+    case MD_BLOCK_TABLE:
+        LeaveTable(ctx);
         ctx->EndNode();
         break;
-    }
 
     case MD_BLOCK_H:
         // 見出しの中身は行内要素だけで、見出しは区切らないので current_node は見出しのまま。
         assert(ctx->current_node && ctx->current_node->type == NodeType::Heading);
         ctx->indices.toc_entries.emplace_back(static_cast<int>(ctx->CurrentNodeIndex()));
         ctx->EndNode();
+        RecordHeadingAnchorText(ctx);
         break;
 
     case MD_BLOCK_P:
@@ -1024,6 +1213,10 @@ int OnLeaveBlock(ParseContext* ctx, MD_BLOCKTYPE type, void* /*detail*/)
 
     case MD_BLOCK_FOOTNOTE_DEF_SECTION:
         --ctx->indent_level;
+        break;
+
+    case MD_BLOCK_HTML:
+        ctx->in_html_block = false;
         break;
 
     default:
@@ -1140,7 +1333,18 @@ int OnText(ParseContext* ctx, MD_TEXTTYPE type, const MD_CHAR* text, MD_SIZE siz
         ctx->EnsureNodeForListItemText();
     }
 
-    const std::string_view chunk{ text, static_cast<size_t>(size) };
+    std::string_view chunk{ text, static_cast<size_t>(size) };
+
+    if (ctx->after_br_tag) [[unlikely]] {
+        ctx->after_br_tag = false;
+        if (type == MD_TEXT_NORMAL) {
+            chunk.remove_prefix(std::min(chunk.find_first_not_of(" \t"), chunk.size()));
+        }
+        if (type == MD_TEXT_SOFTBR || chunk.empty()) {
+            ctx->after_br_tag = true;
+            return 0;
+        }
+    }
 
     if (!ctx->source_offset_recorded) [[unlikely]] {
         ctx->RecordSourceOffset(chunk);
@@ -1153,8 +1357,22 @@ int OnText(ParseContext* ctx, MD_TEXTTYPE type, const MD_CHAR* text, MD_SIZE siz
         if (type == MD_TEXT_CODE && chunk == "\n") {
             ctx->AppendLineBreak(chunk);
         }
+        // 裸の URL と絵文字の短縮名はどちらも ':' を含む。
+        else if (type == MD_TEXT_NORMAL && chunk.contains(':') && !ctx->InImageRun()) {
+            ctx->AppendProseWithColon(chunk);
+        }
         else {
             ctx->AppendSplittable(chunk);
+        }
+        break;
+
+    case MD_TEXT_HTML:
+        // 行内の HTML は <br> だけを改行にし、ほかのタグは出さない。
+        if (IsBrTag(chunk) && !ctx->in_html_block && !ctx->InImageRun()) {
+            // "[!NOTE]<br>本文" は Alert になる改行した形と区別し、空白を挟む。
+            const bool beside_marker = IsAlertMarkerOnlyHead(ctx) && !ctx->current_text.view().ends_with('\n');
+            ctx->AppendLineBreak(beside_marker ? " \n" : "\n");
+            ctx->after_br_tag = true;
         }
         break;
 
@@ -1208,6 +1426,56 @@ void ReserveForInput(ParseContext& ctx)
     ctx.list_counter.reserve(8);
 }
 
+// 先頭の YAML の front matter を YAML のコードブロックにし、続きの本文の位置を返す。無ければ 0。CommonMark では罫線と大きな
+// 見出しになり、目次にも載ってしまう。水平線で始まる文書と見分けるため、2 行目が "key:" の形のときだけ front matter とみなす。
+size_t ParseFrontMatter(ParseContext* ctx)
+{
+    const std::string_view md = ctx->markdown;
+    if (!md.starts_with("---")) {
+        return 0;
+    }
+    // pos の行 (改行を含まない) と、次の行の頭。
+    const auto line_at = [md](size_t pos) noexcept {
+        const size_t end = std::min(md.find('\n', pos), md.size());
+        return std::pair{ md.substr(pos, end - pos), std::min(end + 1, md.size()) };
+    };
+    const auto is_fence = [](std::string_view line, std::string_view fence) static noexcept {
+        return line.starts_with(fence) && line.find_first_not_of(" \t", fence.size()) == std::string_view::npos;
+    };
+    const auto [open, body] = line_at(0);
+    const std::string_view key_line = line_at(body).first;
+    const size_t colon = key_line.find_first_of(": \t");
+    if (!is_fence(open, "---") || colon == 0 || colon == std::string_view::npos || key_line[colon] != ':' ||
+        (colon + 1 < key_line.size() && key_line[colon + 1] != ' ')) {
+        return 0;
+    }
+    size_t close = body;
+    for (;;) {
+        if (close == md.size()) {
+            return 0;
+        }
+        const auto [line, next] = line_at(close);
+        if (is_fence(line, "---") || is_fence(line, "...")) {
+            break;
+        }
+        close = next;
+    }
+    ctx->BeginNode(NodeType::CodeBlock);
+    ctx->current_node->code_language = SyntaxLanguage::Yaml;
+    // md4c がコードを渡すときと同じく、行と改行に分けて足す。
+    for (size_t pos = body; pos < close;) {
+        const auto [line, next] = line_at(pos);
+        if (!line.empty()) {
+            OnText(ctx, MD_TEXT_CODE, line.data(), static_cast<MD_SIZE>(line.size()));
+        }
+        OnText(ctx, MD_TEXT_CODE, "\n", 1);
+        pos = next;
+    }
+    LeaveCodeBlock(ctx);
+    ctx->EndNode();
+    return line_at(close).second;
+}
+
 // md4c のコールバック (userdata は最後の引数) を、ParseContext を先頭で受ける関数につなぐ。取り消されていれば呼ばずに止め、
 // コールバックの例外 (ノードやテキストの置き場の確保の失敗など) は md4c の C のフレームに通さない。
 template <auto Callback>
@@ -1248,7 +1516,8 @@ NodeStorage ParseMarkdown(std::string_view markdown_text, std::stop_token stop_t
 
     {
         MENDO_PROFILE("md_parse");
-        const int ret = md_parse(markdown_text.data(), static_cast<MD_SIZE>(markdown_text.size()), &parser, &ctx);
+        const std::string_view body = markdown_text.substr(ParseFrontMatter(&ctx));
+        const int ret = md_parse(body.data(), static_cast<MD_SIZE>(body.size()), &parser, &ctx);
         if (ctx.callback_error) {
             std::rethrow_exception(ctx.callback_error);
         }

@@ -121,7 +121,8 @@ StrippedHtml StripHtml(std::string_view html)
 std::string WithoutTableSeparators(std::string_view s)
 {
     std::string out{ s };
-    std::erase_if(out, [](char ch) static { return ch == '\t' || ch == '\n'; });
+    // セルの中の改行は、HTML では <br>、プレーンテキストでは空白になる。
+    std::erase_if(out, [](char ch) static { return ch == '\t' || ch == '\n' || ch == ' '; });
     return out;
 }
 

@@ -17,6 +17,7 @@ enum class Id : UINT_PTR {
     TRIM_WORKING_SET,
     IMAGE_RELOAD,
     SCROLL_SETTLE,
+    SELECTION_SCROLL,
 };
 
 inline constexpr UINT FRAME_INTERVAL_MS = 16;         // ~60fps アニメーション用
@@ -25,12 +26,12 @@ inline constexpr UINT FILE_RELOAD_DEBOUNCE_MS = 200;  // ファイル変更通�
 inline constexpr UINT FILE_RELOAD_RETRY_MS = 50;      // 書き込みの途中を読んだときと、テキスト選択のドラッグ中の読み直し間隔
 inline constexpr UINT RESOURCE_MANAGE_DELAY_MS = 150; // 画面外の整理と範囲内の読み込み (OnResourceManageTimer) までの待ち
 inline constexpr UINT TOAST_DURATION_MS = 1300;
-inline constexpr UINT TOOLTIP_DELAY_MS = 500;
 inline constexpr UINT DEVICE_RECREATE_RETRY_MS = 500; // 描画デバイスの作り直しに失敗した後の再試行間隔
 // 非アクティブにした直後の描き直し (タイトルバーの色) や、すぐ戻る切り替えで外したページを触り直させない。
 inline constexpr UINT TRIM_WORKING_SET_DELAY_MS = 1000;
 // スクロールが止まったとみなし、図をビットマップからベクタの描画に戻すまでの時間
 inline constexpr UINT SCROLL_SETTLE_MS = 500;
+inline constexpr UINT SELECTION_SCROLL_MS = 30; // テキスト選択のドラッグ中に、端の外へ送る間隔
 
 } // namespace app_timer
 

@@ -1,6 +1,5 @@
 #include "inline_math.h"
 #include "document_types.h"
-#include "document_utils.h"
 #include "theme.h"
 #include "utility.h"
 #include <wrl/implements.h>

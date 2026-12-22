@@ -1,7 +1,7 @@
 #pragma once
 #include "app_constants.h"
 #include "file_watcher.h"
-#include "layout_computer.h"
+#include "layout_cache.h"
 #include "utility.h"
 #include <array>
 #include <chrono>
@@ -76,6 +76,8 @@ public:
     // フォルダの読み取りは同じフォルダの文書で開き直さないよう残し、枠が埋まったら今の文書で使っていないものから、
     // 使ったのが古い順にやめる。
     void ForgetInlineImages();
+    // 読めずに諦めた画像を、後から置かれたかもしれないので頼み直す。
+    void RetryFailedImages();
     void OnRenderDeviceRecreated();
     // 図はテーマの色を焼き込むので、テーマを切り替えたら図を全部 stale にし、旧テーマの描画待ちを捨てる。
     void OnThemeChanged();

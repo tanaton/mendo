@@ -276,7 +276,8 @@ void BM_ParseGiantText(benchmark::State& state)
 }
 BENCHMARK(BM_ParseGiantText)->UseManualTime()->Unit(benchmark::kMillisecond);
 
-// 改行も空白も無い 16MB の 1 行の段落。区切る位置を探す窓 (前後 2KB) を毎回調べ切る最悪の場合。
+// 16MB の 1 行の段落。ascii と cjk は改行も空白も無く、区切る位置を探す窓 (前後 2KB) を毎回調べ切る最悪の場合。colons は
+// 裸の URL や絵文字の短縮名ではない ':' が多い文。
 void BM_ParseLongLine(benchmark::State& state, std::string_view unit)
 {
     std::string md = RepeatTo(unit, 16 * 1024 * 1024);
@@ -284,6 +285,7 @@ void BM_ParseLongLine(benchmark::State& state, std::string_view unit)
     RunParse(state, md);
 }
 BENCHMARK_CAPTURE(BM_ParseLongLine, ascii, std::string_view{ "QUJDREVGR0hJSktMTU5PUFFSU1RVVldYWVo" })->UseManualTime()->Unit(benchmark::kMillisecond);
+BENCHMARK_CAPTURE(BM_ParseLongLine, colons, std::string_view{ "key: value 12:34:56 項目：値 " })->UseManualTime()->Unit(benchmark::kMillisecond);
 BENCHMARK_CAPTURE(BM_ParseLongLine, cjk, std::string_view{ "あいうえおかきくけこ日本語文章" })->UseManualTime()->Unit(benchmark::kMillisecond);
 
 // 同じ 20 万行の 1 つのコードブロック。コードを行の頭で区切ったノードの並びにする経路を通る。
@@ -1004,12 +1006,10 @@ struct MdPaneFrame {
     LayoutCache cache;
     ViewportManager viewport;
     LayoutService service;
-    CommandGenerator generator;
     DrawCommandList cmds;
 
     explicit MdPaneFrame(DocLayout& d) : cache(layout::MakeEstimatedLayoutCache(d.doc.GetNodes(), d.l.theme)), service(d.l.engine, viewport)
     {
-        InitWithoutText(generator, d.l.theme);
     }
 };
 
@@ -1023,7 +1023,7 @@ void BM_SelectionFrame(benchmark::State& state, std::string md, bool select, flo
     }
     const auto& doc = opened->doc;
     MdPaneFrame frame(*opened);
-    auto& [cache, viewport, service, generator, cmds] = frame;
+    auto& [cache, viewport, service, cmds] = frame;
     const double start_y = cache.Bottom(cache.size() - 1) * 0.5;
     viewport.SetScrollY(start_y);
     service.EnsureVisibleLayout(doc, cache, kViewWidth, kViewHeight);
@@ -1033,7 +1033,7 @@ void BM_SelectionFrame(benchmark::State& state, std::string md, bool select, flo
     for (auto _ : state) {
         offset = offset + step > kViewHeight ? 0.0f : offset + step;
         cmds.clear();
-        generator.GenerateMdPane(cmds, { .nodes = doc.GetNodes(), .cache = cache, .selection = selection, .md_pane_rect = MdPaneFrame::kPane, .scroll_y = start_y + offset }, 1.0f);
+        GenerateMdPaneWithoutText(cmds, opened->l.theme, { .nodes = doc.GetNodes(), .cache = cache, .selection = selection, .md_pane_rect = MdPaneFrame::kPane, .scroll_y = start_y + offset });
         benchmark::DoNotOptimize(cmds.data());
     }
     state.counters["cmds"] = static_cast<double>(cmds.size());
@@ -1154,7 +1154,7 @@ void BM_SearchFrame(benchmark::State& state, std::string md, std::string_view qu
     }
     const auto& doc = opened->doc;
     MdPaneFrame frame(*opened);
-    auto& [cache, viewport, service, generator, cmds] = frame;
+    auto& [cache, viewport, service, cmds] = frame;
     service.EnsureVisibleLayout(doc, cache, kViewWidth, kViewHeight);
     viewport.SetScrollY(kViewHeight);
     service.EnsureVisibleLayout(doc, cache, kViewWidth, kViewHeight);
@@ -1164,7 +1164,7 @@ void BM_SearchFrame(benchmark::State& state, std::string md, std::string_view qu
     for (auto _ : state) {
         offset = offset + step > kViewHeight ? 0.0f : offset + step;
         cmds.clear();
-        generator.GenerateMdPane(cmds, { .nodes = doc.GetNodes(), .cache = cache, .selection = TextSelection{}, .md_pane_rect = MdPaneFrame::kPane, .scroll_y = offset, .search_matches = search.GetMatches(), .current_match_index = 0 }, 1.0f);
+        GenerateMdPaneWithoutText(cmds, opened->l.theme, { .nodes = doc.GetNodes(), .cache = cache, .selection = TextSelection{}, .md_pane_rect = MdPaneFrame::kPane, .scroll_y = offset, .search_matches = search.GetMatches(), .current_match_index = 0 });
         benchmark::DoNotOptimize(cmds.data());
     }
     state.counters["matches"] = search.GetMatchCount();
@@ -1247,9 +1247,9 @@ void BM_CodeBlockDraw(benchmark::State& state, std::string md)
         return;
     }
     MdPaneFrame frame(*opened);
-    auto& [cache, viewport, service, generator, cmds] = frame;
+    auto& [cache, viewport, service, cmds] = frame;
     service.EnsureVisibleLayout(doc, cache, kViewWidth, kViewHeight);
-    generator.GenerateMdPane(cmds, { .nodes = doc.GetNodes(), .cache = cache, .selection = TextSelection{}, .md_pane_rect = MdPaneFrame::kPane }, 1.0f);
+    GenerateMdPaneWithoutText(cmds, l.theme, { .nodes = doc.GetNodes(), .cache = cache, .selection = TextSelection{}, .md_pane_rect = MdPaneFrame::kPane });
     InlineDrawings drawings;
     for (auto _ : state) {
         target.context->BeginDraw();
@@ -1329,9 +1329,9 @@ void BM_MathFrameDraw(benchmark::State& state, bool shapes)
     MathMaskCache masks;
     masks.Reset(target.device.Get());
     MdPaneFrame frame(*opened);
-    auto& [cache, viewport, service, generator, cmds] = frame;
+    auto& [cache, viewport, service, cmds] = frame;
     service.EnsureVisibleLayout(doc, cache, kViewWidth, kViewHeight);
-    generator.GenerateMdPane(cmds, { .nodes = doc.GetNodes(), .cache = cache, .selection = TextSelection{}, .md_pane_rect = MdPaneFrame::kPane }, 1.0f);
+    GenerateMdPaneWithoutText(cmds, l.theme, { .nodes = doc.GetNodes(), .cache = cache, .selection = TextSelection{}, .md_pane_rect = MdPaneFrame::kPane });
     for (auto _ : state) {
         target.context->BeginDraw();
         target.context->Clear(l.theme.Color(BrushId::Background));
@@ -1362,7 +1362,7 @@ void BM_DocFrameDraw(benchmark::State& state, std::string md, bool toc)
         return;
     }
     MdPaneFrame frame(*opened);
-    auto& [cache, viewport, service, generator, cmds] = frame;
+    auto& [cache, viewport, service, cmds] = frame;
     // 組むと下のノードの位置が動くので、2 周目で各位置を組み終えた状態に揃える。
     constexpr int kPositions = 16;
     std::array<double, kPositions> ys{};
@@ -1390,7 +1390,7 @@ void BM_DocFrameDraw(benchmark::State& state, std::string md, bool toc)
         if (toc) {
             chrome::EmitSidePanes({ cmds, text_layouts }, fmts, l.theme, sp);
         }
-        generator.GenerateMdPane(cmds, { .nodes = doc.GetNodes(), .cache = cache, .selection = TextSelection{}, .md_pane_rect = pane, .scroll_y = ys[at++ % kPositions] }, 1.0f);
+        GenerateMdPaneWithoutText(cmds, l.theme, { .nodes = doc.GetNodes(), .cache = cache, .selection = TextSelection{}, .md_pane_rect = pane, .scroll_y = ys[at++ % kPositions] });
         target.context->BeginDraw();
         target.context->Clear(l.theme.Color(BrushId::Background));
         ExecuteDrawCommands(cmds, target.context.Get(), target.brushes, drawings);

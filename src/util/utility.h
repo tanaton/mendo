@@ -4,55 +4,12 @@
 #include <chrono>
 #include <cstddef>
 #include <cstdint>
-#include <functional>
-#include <memory>
-#include <string>
 #include <string_view>
 #include <type_traits>
 #include <utility>
 #include <vector>
 
 #include <rapidhash.h>
-
-// 確保した後で書き込んで埋めるバイト列 (ファイルの読み込みなど)。std::vector と違い確保時に 0 で埋めない。
-// 0 で埋める手間は、読み込みに対して無視できない。
-class ByteBuffer {
-public:
-    ByteBuffer() noexcept = default;
-    // 中身は未初期化。呼び出し側が size バイトを書き込む。
-    explicit ByteBuffer(size_t size) : data_(std::make_unique_for_overwrite<uint8_t[]>(size)), size_(size)
-    {}
-
-    uint8_t* data() noexcept
-    {
-        return data_.get();
-    }
-    const uint8_t* data() const noexcept
-    {
-        return data_.get();
-    }
-    size_t size() const noexcept
-    {
-        return size_;
-    }
-    bool empty() const noexcept
-    {
-        return size_ == 0;
-    }
-    const uint8_t* begin() const noexcept
-    {
-        return data_.get();
-    }
-    const uint8_t* end() const noexcept
-    {
-        return data_.get() + size_;
-    }
-
-private:
-    std::unique_ptr<uint8_t[]> data_;
-    size_t size_ = 0;
-};
-
 
 // worker の結果 (画像の GPU への転送・図の描画命令の記録) を UI スレッドで取り込む 1 回の持ち時間
 inline constexpr std::chrono::microseconds kImportSliceBudget{ 4000 };

@@ -1,6 +1,9 @@
 #include "win32_util.h"
 #include <dwmapi.h>
 #include <uxtheme.h>
+#include <windows.ui.viewmanagement.h>
+#include <wrl/client.h>
+#include <wrl/wrappers/corewrappers.h>
 #include <algorithm>
 #include <iterator>
 #include <ranges>
@@ -14,6 +17,27 @@ void ApplyDarkModeToWindow(HWND hwnd, bool dark)
 
     // エクスプローラーのダークテーマを当てると非クライアントスクロールバーもダークになる (Windows 標準の挙動を借りる)。
     SetWindowTheme(hwnd, dark ? L"DarkMode_Explorer" : L"Explorer", nullptr);
+}
+
+bool SetRoundCorners(HWND hwnd, bool round)
+{
+    const DWM_WINDOW_CORNER_PREFERENCE value = round ? DWMWCP_ROUND : DWMWCP_DEFAULT;
+    return SUCCEEDED(DwmSetWindowAttribute(hwnd, DWMWA_WINDOW_CORNER_PREFERENCE, &value, sizeof(value)));
+}
+
+// アプリのモードを直接返す API は無いので、公式の手順どおり文字の色の明るさで見分ける。
+bool IsSystemDarkMode()
+{
+    using namespace ABI::Windows::UI::ViewManagement;
+    const Microsoft::WRL::Wrappers::HStringReference name(RuntimeClass_Windows_UI_ViewManagement_UISettings);
+    Microsoft::WRL::ComPtr<IInspectable> instance;
+    Microsoft::WRL::ComPtr<IUISettings3> settings;
+    ABI::Windows::UI::Color c{};
+    if (FAILED(RoActivateInstance(name.Get(), &instance)) || FAILED(instance.As(&settings)) ||
+        FAILED(settings->GetColorValue(UIColorType_Foreground, &c))) {
+        return false;
+    }
+    return 5 * c.G + 2 * c.R + c.B > 8 * 128;
 }
 
 void SetCloaked(HWND hwnd, BOOL cloaked)

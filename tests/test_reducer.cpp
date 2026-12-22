@@ -532,7 +532,7 @@ TEST_F(ReducerTest, DocumentReloaded_ClearsNodeBoundState)
     state.view.viewport.SetSelection(TextSelection{ .start_node = 1, .end_node = 2, .end_pos = 3 });
     state.interaction.tooltip = kLinkTooltip;
 
-    const auto effects = Reduce(state, DocumentReloadedAction{});
+    const auto effects = Reduce(state, DocumentReloadedAction{ UnchangedEnds{ .old_count = 10, .new_count = 12 } });
 
     EXPECT_TRUE(state.view.block_scroll_x.empty());
     EXPECT_EQ(state.view.hover, HoverHighlights{});
@@ -541,6 +541,25 @@ TEST_F(ReducerTest, DocumentReloaded_ClearsNodeBoundState)
     // ツールチップの対象も index で決まるので忘れ、出ていれば隠させる。
     EXPECT_TRUE(state.interaction.tooltip.IsEmpty());
     EXPECT_TRUE(HidesTooltip(effects));
+}
+
+// 変わらなかったブロックの横スクロールと選択は、リロード後の番号へ移して残す。
+TEST_F(ReducerTest, DocumentReloaded_KeepsStateOfUnchangedNodes)
+{
+    // 先頭の 3 個と末尾の 4 個が変わらず、間に 2 個増えた。
+    const DocumentReloadedAction grown{ UnchangedEnds{ .head = 3, .tail = 4, .old_count = 10, .new_count = 12 } };
+    state.view.block_scroll_x = { { 2, 20.0f }, { 4, 40.0f }, { 7, 70.0f } };
+    state.view.viewport.SetSelection(TextSelection{ .start_node = 1, .start_pos = 2, .end_node = 8, .end_pos = 3 });
+    Reduce(state, grown);
+    EXPECT_EQ(state.view.block_scroll_x, (std::unordered_map<int, float>{ { 2, 20.0f }, { 9, 70.0f } }));
+    EXPECT_EQ(state.view.viewport.GetSelection(), (TextSelection{ .start_node = 1, .start_pos = 2, .end_node = 10, .end_pos = 3 }));
+
+    // ノードの数が同じなら、変わったノードの横スクロールも残す。変わったノードに掛かる選択は消す。
+    state.view.block_scroll_x = { { 4, 40.0f } };
+    state.view.viewport.SetSelection(TextSelection{ .start_node = 1, .end_node = 5, .end_pos = 3 });
+    Reduce(state, DocumentReloadedAction{ UnchangedEnds{ .head = 3, .tail = 4, .old_count = 10, .new_count = 10 } });
+    EXPECT_EQ(state.view.block_scroll_x, (std::unordered_map<int, float>{ { 4, 40.0f } }));
+    EXPECT_FALSE(state.view.viewport.GetSelection().active());
 }
 
 // 文書を対象にするドラッグはキャプチャごと終える。
@@ -1090,6 +1109,55 @@ TEST_F(ReducerTest, TextSelectionStarted_WithHit_SetsAnchorAndCaptures)
     EXPECT_FALSE(state.view.viewport.GetSelection().active());
     EXPECT_TRUE(HasEffect<effect::SetCapture>(effects));
     EXPECT_TRUE(HasEffect<effect::InvalidateWindow>(effects));
+}
+
+TEST_F(ReducerTest, TextSelectionStarted_ExtendKeepsAnchor)
+{
+    SetDocument(state, "Hello world\n\nSecond", L"test.md");
+
+    // 起点が無ければ、ふつうのクリックと同じ。
+    Reduce(state, TextSelectionStartedAction{ 0, 6u, 0, 0, true });
+    EXPECT_FALSE(state.view.viewport.GetSelection().active());
+    Reduce(state, LeftDragEndedAction{ 0, 6u });
+
+    Reduce(state, TextSelectionStartedAction{ 1, 3u, 0, 0, true });
+    EXPECT_EQ(state.view.viewport.GetSelection(), TextSelection::MakeOrdered(0, 6, 1, 3));
+    EXPECT_TRUE(state.view.IsSelectingText());
+    Reduce(state, LeftDragEndedAction{ 1, 3u });
+
+    // 起点の手前へ伸ばしても、起点は動かない。
+    Reduce(state, TextSelectionStartedAction{ 0, 1u, 0, 0, true });
+    EXPECT_EQ(state.view.viewport.GetSelection(), TextSelection::MakeOrdered(0, 1, 0, 6));
+    Reduce(state, LeftDragEndedAction{ 0, 1u });
+
+    // すべて選択の後は、選択の先頭から。
+    Reduce(state, SelectAllAction{});
+    Reduce(state, TextSelectionStartedAction{ 1, 2u, 0, 0, true });
+    EXPECT_EQ(state.view.viewport.GetSelection(), TextSelection::MakeOrdered(0, 0, 1, 2));
+}
+
+TEST_F(ReducerTest, SelectLine_SelectsBetweenBreaks)
+{
+    SetDocument(state, "first line<br>second line\n\n| a b | c |\n|---|---|\n| d e | f g |", L"test.md");
+
+    Reduce(state, SelectLineAction{ 0, 13 });
+    EXPECT_EQ(state.view.viewport.GetSelection(), TextSelection::MakeOrdered(0, 11, 0, 22));
+    Reduce(state, SelectLineAction{ 0, 10 });
+    EXPECT_EQ(state.view.viewport.GetSelection(), TextSelection::MakeOrdered(0, 0, 0, 10));
+    // 表はセルの中 ("a b\tc\nd e\tf g")。
+    Reduce(state, SelectLineAction{ 1, 7 });
+    EXPECT_EQ(state.view.viewport.GetSelection(), TextSelection::MakeOrdered(1, 6, 1, 9));
+}
+
+TEST_F(ReducerTest, SelectionScroll_OnlyWhileSelecting)
+{
+    const double before = state.view.viewport.GetScrollY();
+    Reduce(state, SelectionScrollAction{ 20.0f });
+    EXPECT_EQ(state.view.viewport.GetScrollY(), before);
+
+    state.view.drag = left_drag::TextSelect{ .node = 0, .pos = 0 };
+    Reduce(state, SelectionScrollAction{ 20.0f });
+    EXPECT_EQ(state.view.viewport.GetScrollY(), before + 20.0);
 }
 
 TEST_F(ReducerTest, TextSelectionStarted_NoHit_DoesNotStartDrag)

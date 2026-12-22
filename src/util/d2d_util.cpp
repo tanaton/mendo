@@ -252,19 +252,22 @@ WindowSwapTarget::WindowSwapTarget() noexcept = default;
 
 WindowSwapTarget::~WindowSwapTarget() = default;
 
-bool WindowSwapTarget::Create(ID3D11Device* d3d, ID2D1Device* device, HWND hwnd, UINT width, UINT height, float dpi, Mode mode)
+bool WindowSwapTarget::Create(ID3D11Device* d3d, ID2D1Device* device, HWND hwnd, float dpi)
 {
     Reset();
-    const bool flip = mode == Mode::Flip;
+    RECT rc{};
+    if (!GetClientRect(hwnd, &rc)) {
+        return false;
+    }
     const DXGI_SWAP_CHAIN_DESC1 desc{
-        .Width = std::max(width, 1u),
-        .Height = std::max(height, 1u),
+        .Width = std::max(static_cast<UINT>(rc.right), 1u),
+        .Height = std::max(static_cast<UINT>(rc.bottom), 1u),
         .Format = DXGI_FORMAT_B8G8R8A8_UNORM,
         .SampleDesc = { 1, 0 },
         .BufferUsage = DXGI_USAGE_RENDER_TARGET_OUTPUT,
-        .BufferCount = flip ? 2u : 1u,
-        .Scaling = flip ? DXGI_SCALING_NONE : DXGI_SCALING_STRETCH,
-        .SwapEffect = flip ? DXGI_SWAP_EFFECT_FLIP_DISCARD : DXGI_SWAP_EFFECT_DISCARD,
+        .BufferCount = 2,
+        .Scaling = DXGI_SCALING_NONE,
+        .SwapEffect = DXGI_SWAP_EFFECT_FLIP_DISCARD,
     };
     ComPtr<IDXGIDevice> dxgi;
     ComPtr<IDXGIAdapter> adapter;

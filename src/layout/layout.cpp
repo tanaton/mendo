@@ -95,9 +95,7 @@ bool TableMeasureJobs::Defer(std::span<const Node> nodes, size_t node, const Nod
         }
         // 測れなかった表 (table が null) も知らせ、推定の高さのまま dirty を下ろさせる (UI スレッドで測るときと同じく
         // 再試行しない)。
-        if (results_.Push(std::move(result)) && wake_) {
-            wake_();
-        }
+        results_.Push(std::move(result));
     });
     if (posted) {
         running_.push_back(std::move(r));
@@ -288,10 +286,9 @@ void LayoutService::ViewportLayout(const Document& doc, LayoutCache& cache, floa
         std::vector<size_t> changed;
         std::vector<float> col_widths;
         for (const size_t i : doc.GetTableNodeIndices()) {
-            if (const auto* tl = cache[i].table_layout()) {
-                if (layout::ComputeTableColumnWidths(col_widths, *tl, NodeContentWidth(nodes[i], theme, content_width))) {
-                    changed.push_back(i);
-                }
+            const auto* tl = cache[i].table_layout();
+            if (tl && layout::ComputeTableColumnWidths(col_widths, *tl, NodeContentWidth(nodes[i], theme, content_width))) {
+                changed.push_back(i);
             }
         }
         cache.EvictInvisibleTableRows(changed, layout::BufferedRange(scroll_y, height, 0.0f));
@@ -372,7 +369,8 @@ LayoutService::PlacedTables LayoutService::PlaceMeasuredTables(const Document& d
             if (current_width) {
                 // 推定の高さのまま表の中を見ていたら、表の中の同じ割合の位置を見せる。推定は折り返しを少なく見積もるので、
                 // ピクセルの位置を保つと別の行へずれる (リロードの差分の位置 CalcScrollYForDiff も、表の中は割合で決めている)。
-                if (const ScrollTarget target = viewport_.GetScrollTarget(); target.node == static_cast<int>(r.node) && entry.height > 0.0f) {
+                // 見ていた行が分かっていれば (ズームの前に測ってあった表)、その行に合わせる。
+                if (const ScrollTarget target = viewport_.GetScrollTarget(); target.node == static_cast<int>(r.node) && target.row < 0 && entry.height > 0.0f) {
                     viewport_.SetScrollTarget(target.node, target.offset * height / entry.height);
                 }
                 entry.CommitMeasured(layout::NodeLayoutWidth(node, node_width), height);

@@ -178,13 +178,6 @@ void FileWatcher::CheckForChanges()
     }
 }
 
-void ImageFolderWatcher::Inbox::Put(WorkerResult result)
-{
-    if (results.Push(std::move(result))) {
-        SetEvent(event.get());
-    }
-}
-
 std::vector<ImageFolderWatcher::WorkerResult> ImageFolderWatcher::Inbox::Take()
 {
     // 倒してから取り出す。逆だと、その間に空の受け箱へ入った結果のシグナルを消してしまう。
@@ -198,7 +191,7 @@ bool ImageFolderWatcher::PostOpen(uint64_t folder_id, std::wstring dir)
     if (!inbox_) {
         inbox_ = std::make_shared<Inbox>();
     }
-    if (!scheduler_->Post([inbox = inbox_, folder_id, dir = std::move(dir)] { inbox->Put({ .folder_id = folder_id, .read = OpenDirectoryRead(dir) }); })) {
+    if (!scheduler_->Post([inbox = inbox_, folder_id, dir = std::move(dir)] { inbox->results.Push({ .folder_id = folder_id, .read = OpenDirectoryRead(dir) }); })) {
         return false;
     }
     ++awaited_results_;
@@ -247,8 +240,7 @@ void ImageFolderWatcher::Clear() noexcept
 
 void ImageFolderWatcher::ForgetPaths() noexcept
 {
-    // 開けなかったフォルダと、途中で読めなくなったフォルダは、次の文書で開き直させる。
-    std::erase_if(folders_, [](const Folder& f) { return !f.opening && !f.read; });
+    ForgetClosedFolders();
     for (Folder& f : folders_) {
         f.paths.clear();
     }

@@ -289,7 +289,8 @@ TEST(Syntax, TokenCount)
         { "JsonSingleQuoteIsNotString", "'not a string'", Json, String, 0 },
         // 負号は分離されるが、数値部はトークン化される
         { "JsonNumbers", "[0, 1, -2, 3.14, 1e10, 1.5e-3]", Json, Number, 6 },
-        { "JsonObject/String", kJsonObject, Json, String, 4 },
+        { "JsonObject/String", kJsonObject, Json, String, 1 },
+        { "JsonObject/Type", kJsonObject, Json, Type, 3 },
         { "JsonObject/Number", kJsonObject, Json, Number, 1 },
         { "JsonObject/Keyword", kJsonObject, Json, Keyword, 1 },
         { "JsonNestedStructure", "{\"items\": [{\"id\": 1}, {\"id\": 2}], \"count\": 2}", Json, Number, 3 },
@@ -828,7 +829,7 @@ TEST(SyntaxSequence, PythonDecorator)
                         { { "staticmethod", Type }, { "def", Keyword }, { "foo", Function }, { "pass", Keyword } });
 }
 
-// Rust の ' はライフタイムにも使うので文字列にしない ('a が行の残りを飲み込まない)
+// Rust のライフタイムの ' は文字列を始めない ('a が行の残りを飲み込まない)
 TEST(SyntaxSequence, RustSingleQuoteNotString)
 {
     using enum SyntaxTokenType;
@@ -861,13 +862,14 @@ TEST(SyntaxSequence, MixedCode)
                           { "// Hello", Comment }, { "Println", Function }, { "\"Hello\"", String } });
     ExpectTokenSequence("use std::io;\n\nfn main() -> Result<(), Box<dyn std::error::Error>> {\n    let x: i32 = 42;\n    // comment\n    println!(\"Hello {}\", x);\n    Ok(())\n}", Rust,
                         { { "use", Keyword }, { "fn", Keyword }, { "main", Function }, { "Result", Type }, { "Box", Type }, { "dyn", Keyword },
-                          { "let", Keyword }, { "i32", Type }, { "42", Number }, { "// comment", Comment }, { "\"Hello {}\"", String }, { "Ok", Type } });
+                          { "let", Keyword }, { "i32", Type }, { "42", Number }, { "// comment", Comment }, { "println!", Function },
+                          { "\"Hello {}\"", String }, { "Ok", Type } });
     ExpectTokenSequence("#!/bin/bash\n# Script\nfor f in *.txt; do\n    echo \"$f\"\ndone", Bash,
                         { { "#!/bin/bash", Comment }, { "# Script", Comment }, { "for", Keyword }, { "in", Keyword }, { "do", Keyword },
                           { "echo", Type }, { "\"$f\"", String }, { "done", Keyword } });
     ExpectTokenSequence("<# Script #>\nfunction Get-Item {\n    param([string]$Path)\n    # Do work\n    return $Path\n}", PowerShell,
-                        { { "<# Script #>", Comment }, { "function", Keyword }, { "param", Keyword }, { "string", Type }, { "# Do work", Comment },
-                          { "return", Keyword } });
+                        { { "<# Script #>", Comment }, { "function", Keyword }, { "Get-Item", Function }, { "param", Keyword }, { "string", Type },
+                          { "# Do work", Comment }, { "return", Keyword } });
     ExpectTokenSequence("@echo off\nREM Build script\nfor %%f in (*.cpp) do (\n    echo Building %%f\n)\npause", Cmd,
                         { { "echo", Keyword }, { "off", Keyword }, { "REM Build script", Comment }, { "for", Keyword }, { "in", Keyword }, { "do", Keyword },
                           { "echo", Keyword }, { "pause", Keyword } });
@@ -1008,6 +1010,116 @@ TEST(SyntaxSequence, TokenStartCharsReachTheirBranches)
     ExpectTokenSequence("rem a", Cmd, { { "rem a", Comment } });
     ExpectTokenSequence("REM a", Cmd, { { "REM a", Comment } });
     ExpectTokenSequence("% a", Matlab, { { "% a", Comment } });
+    ExpectTokenSequence("/a/", JavaScript, { { "/a/", String } });
+    ExpectTokenSequence("'a'", Rust, { { "'a'", String } });
+    ExpectTokenSequence("\\\"a", Bash, {});
+}
+
+// JSON のキーは値と色を変える。
+TEST(SyntaxSequence, JsonKeys)
+{
+    using enum SyntaxTokenType;
+    using enum SyntaxLanguage;
+    ExpectTokenSequence("{\"a\": \"b\", \"c\\\"d\" : [\"e\", 1],\n\"f\"\n: null, \"g:\": \"h:\"}", Json,
+                        { { "\"a\"", Type }, { "\"b\"", String }, { "\"c\\\"d\"", Type }, { "\"e\"", String }, { "1", Number },
+                          { "\"f\"", Type }, { "null", Keyword }, { "\"g:\"", Type }, { "\"h:\"", String } });
+}
+
+// Bash の語は空白とメタ文字で区切る。パスやオプションの一部はキーワードにしない。
+TEST(SyntaxSequence, BashWholeWords)
+{
+    using enum SyntaxTokenType;
+    using enum SyntaxLanguage;
+    ExpectTokenSequence("export PATH=/usr/local/bin:$PATH", Bash, { { "export", Keyword } });
+    ExpectTokenSequence("sed --in-place x; find . -type f -exec rm {} +", Bash, {});
+    ExpectTokenSequence("if test -f a;then echo $(cd b&&pwd);fi", Bash,
+                        { { "if", Keyword }, { "test", Type }, { "then", Keyword }, { "echo", Type }, { "cd", Type }, { "pwd", Type }, { "fi", Keyword } });
+    ExpectTokenSequence("WORKDIR /usr/local/app\nRUN echo a", Dockerfile, { { "WORKDIR", Keyword }, { "RUN", Keyword }, { "echo", Type } });
+    ExpectTokenSequence("a:\n\t@echo b\n\t-@cd /usr/local && $(X) read", Makefile,
+                        { { "a", Function }, { "echo", Type }, { "cd", Type }, { "$(X)", Type }, { "read", Type } });
+}
+
+// Bash の引用符は行をまたぐ。閉じが無ければ行末で終わる。
+TEST(SyntaxSequence, BashQuotes)
+{
+    using enum SyntaxTokenType;
+    using enum SyntaxLanguage;
+    ExpectTokenSequence("curl -d '{\n  \"a\": 1\n}' http://x # c", Bash, { { "'{\n  \"a\": 1\n}'", String }, { "# c", Comment } });
+    ExpectTokenSequence("echo \"a\\\"\nb\" c", Bash, { { "echo", Type }, { "\"a\\\"\nb\"", String } });
+    ExpectTokenSequence("echo 'it'\\''s' 'a\\' 1", Bash, { { "echo", Type }, { "'it'", String }, { "'s'", String }, { "'a\\'", String }, { "1", Number } });
+    ExpectTokenSequence("I don't know\necho 1", Bash, { { "'t know", String }, { "echo", Type }, { "1", Number } });
+}
+
+// 正規表現の中の /* や // や引用符は、コメントや文字列を始めない。割り算と JSX の / は正規表現にしない。
+TEST(SyntaxSequence, JavaScriptRegex)
+{
+    using enum SyntaxTokenType;
+    using enum SyntaxLanguage;
+    ExpectTokenSequence("s.replace(/\\/*$/, '') // c", JavaScript, { { "replace", Function }, { "/\\/*$/", String }, { "''", String }, { "// c", Comment } });
+    ExpectTokenSequence("/^https?:\\/\\//.test(u)", TypeScript, { { "/^https?:\\/\\//", String }, { "test", Function } });
+    ExpectTokenSequence("a = b => /[/\"]/gi; return /'/", JavaScript, { { "/[/\"]/gi", String }, { "return", Keyword }, { "/'/", String } });
+    ExpectTokenSequence("x = a / b / 2; y = (c) / 3 / d", JavaScript, { { "2", Number }, { "3", Number } });
+    ExpectTokenSequence("<a b={c} /></a> = /x\n1/", JavaScript, { { "1", Number } });
+    ExpectTokenSequence("<script>x = /\"/; let y</script>", Html,
+                        { { "script", Keyword }, { "/\"/", String }, { "let", Keyword }, { "script", Keyword } });
+}
+
+// 数値の後のメンバー名と単位は数値に含めず、接尾辞は終わりまで含める。
+TEST(SyntaxSequence, NumberSuffixesAndMembers)
+{
+    using enum SyntaxTokenType;
+    using enum SyntaxLanguage;
+    ExpectTokenSequence("16.dp + 1.5f + 2.f", Kotlin, { { "16", Number }, { "1.5f", Number }, { "2.f", Number } });
+    ExpectTokenSequence("5.minutes; 1.upto(3); 1.e5", Ruby, { { "5", Number }, { "1", Number }, { "upto", Function }, { "3", Number }, { "1.e5", Number } });
+    ExpectTokenSequence("1.max(2) 10usize 0b1010u8 0xFFu32 0o7i8 1.0f64", Rust,
+                        { { "1", Number }, { "max", Function }, { "2", Number }, { "10usize", Number }, { "0b1010u8", Number },
+                          { "0xFFu32", Number }, { "0o7i8", Number }, { "1.0f64", Number } });
+}
+
+// . の後はメンバー名なので、キーワードや型の色にしない。
+TEST(SyntaxSequence, MemberNamesArePlain)
+{
+    using enum SyntaxTokenType;
+    using enum SyntaxLanguage;
+    ExpectTokenSequence("p.then(x).catch(y); Array.from(z); a?.type; [...new Set()]", TypeScript,
+                        { { "then", Function }, { "catch", Function }, { "Array", Type }, { "from", Function }, { "new", Keyword }, { "Set", Type } });
+    ExpectTokenSequence("state.value = 0..value", Kotlin, { { "0", Number }, { "value", Keyword } });
+    ExpectTokenSequence("FileManager.default", Swift, {});
+    ExpectTokenSequence("f.await", Rust, { { "await", Keyword } });
+}
+
+// PowerShell の変数・引数名・コマンドレットは 1 語で扱い、\ は PowerShell と cmd の文字列のエスケープにならない。
+TEST(SyntaxSequence, PowerShellAndCmdWords)
+{
+    using enum SyntaxTokenType;
+    using enum SyntaxLanguage;
+    ExpectTokenSequence("$process = Get-Process -Filter \"C:\\Temp\\\" # c", PowerShell,
+                        { { "Get-Process", Function }, { "\"C:\\Temp\\\"", String }, { "# c", Comment } });
+    ExpectTokenSequence("ForEach-Object { $data -in $x } 'a`' \"b`\"c\" $True $null foreach", PowerShell,
+                        { { "ForEach-Object", Function }, { "'a`'", String }, { "\"b`\"c\"", String }, { "True", Type }, { "null", Type },
+                          { "foreach", Keyword } });
+    ExpectTokenSequence("set \"PATH=C:\\foo\\\" & echo 1", Cmd, { { "set", Keyword }, { "\"PATH=C:\\foo\\\"", String }, { "echo", Keyword }, { "1", Number } });
+}
+
+// Rust の文字リテラルとライフタイムを見分け、マクロの呼び出しは ! まで関数の色にする。
+TEST(SyntaxSequence, RustCharsAndMacros)
+{
+    using enum SyntaxTokenType;
+    using enum SyntaxLanguage;
+    ExpectTokenSequence("let a = '\"'; let b: &'a str = \"c\"; '\\''", Rust,
+                        { { "let", Keyword }, { "'\"'", String }, { "let", Keyword }, { "str", Type }, { "\"c\"", String }, { "'\\''", String } });
+    ExpectTokenSequence("println!(\"a\"); vec![1]; a != b", Rust,
+                        { { "println!", Function }, { "\"a\"", String }, { "vec!", Function }, { "1", Number } });
+}
+
+// プリプロセッサ行の後ろのコメントはコメントの色。引用符の中の // は除く。
+TEST(SyntaxSequence, PreprocessorTrailingComment)
+{
+    using enum SyntaxTokenType;
+    using enum SyntaxLanguage;
+    ExpectTokenSequence("#define X 1 // c\nint a;", Cpp, { { "#define X 1", Preprocessor }, { "// c", Comment }, { "int", Type } });
+    ExpectTokenSequence("#define U \"http://x\" /* c */\n#include <a/b.h>", Cpp,
+                        { { "#define U \"http://x\"", Preprocessor }, { "/* c */", Comment }, { "#include <a/b.h>", Preprocessor } });
 }
 
 // コメントの開きは 2 文字そろって初めてコメントになる。1 文字だけの演算子は後ろを飲み込まない。
@@ -1078,7 +1190,7 @@ TEST(SyntaxSequence, StringDelimiters)
     ExpectTokenSequence("\"\"\"a\\\"\"\"b\"\"\" c", Java, { { "\"\"\"a\\\"\"\"b\"\"\"", String } });
     ExpectTokenSequence("\"\"\"a\"b\"\"\" c", CSharp, { { "\"\"\"a\"b\"\"\"", String } });
     ExpectTokenSequence("let a = 'x' \"y\"", Swift, { { "let", Keyword }, { "\"y\"", String } });
-    ExpectTokenSequence("let c = 'a'; let s = \"b\";", Rust, { { "let", Keyword }, { "let", Keyword }, { "\"b\"", String } });
+    ExpectTokenSequence("let c = 'a'; let s = \"b\";", Rust, { { "let", Keyword }, { "'a'", String }, { "let", Keyword }, { "\"b\"", String } });
     ExpectTokenSequence("`a\\`b` c `d\ne` f", JavaScript, { { "`a\\`b`", String }, { "`d\ne`", String } });
     ExpectTokenSequence("`a\\` b `c`", Go, { { "`a\\`", String }, { "`c`", String } });
     ExpectTokenSequence("`a\\` b 'c''d' e", Sql, { { "`a\\`", String }, { "'c'", String }, { "'d'", String } });
@@ -1184,6 +1296,10 @@ TEST(SyntaxSequence, YamlStructure)
     ExpectTokenSequence("f: [1, a, \"s\", {k: 2, j: x}, [3]]\ng: {a: 1, b: [2, c]}\nh: ]\ni: a, b", Yaml,
                         { { "f", Type }, { "1", Number }, { "\"s\"", String }, { "k", Type }, { "2", Number }, { "j", Type }, { "3", Number },
                           { "g", Type }, { "a", Type }, { "1", Number }, { "b", Type }, { "2", Number }, { "h", Type }, { "i", Type } });
+    // フローの中では、引用符のキーの直後に空白なしで値を書ける。
+    ExpectTokenSequence("a: {\"b\": \"c\", \"d\":1, 'e' : f}\ng: \"h\"", Yaml,
+                        { { "a", Type }, { "\"b\"", Type }, { "\"c\"", String }, { "\"d\"", Type }, { "1", Number }, { "'e'", Type },
+                          { "g", Type }, { "\"h\"", String } });
     ExpectTokenSequence("a: &anchor 1\nb: *anchor\nc: !!str 2\nd: !tag x\n#c: d", Yaml,
                         { { "a", Type }, { "&anchor", Preprocessor }, { "1", Number }, { "b", Type }, { "*anchor", Preprocessor }, { "c", Type },
                           { "!!str", Preprocessor }, { "2", Number }, { "d", Type }, { "!tag", Preprocessor }, { "#c: d", Comment } });
@@ -1524,6 +1640,23 @@ TEST(SyntaxSequence, DiffSyntax)
     ExpectTokenSequence("@@ -1 +1 @@\n-a\n--- b\n+++ c\n+++ d\n--- e\n+++ f\n@@ -1 +1 @@\n x", Diff,
                         { { "@@ -1 +1 @@", Type }, { "-a", Deleted }, { "--- b", Deleted }, { "+++ c", Inserted }, { "+++ d", Inserted },
                           { "--- e", Keyword }, { "+++ f", Keyword }, { "@@ -1 +1 @@", Type } });
+}
+
+// 目立たせるための "!" と "#" の行。
+TEST(SyntaxSequence, DiffHighlightLines)
+{
+    using enum SyntaxTokenType;
+    ExpectTokenSequence("! a\n# b\n  c", SyntaxLanguage::Diff, { { "! a", Preprocessor }, { "# b", Comment } });
+}
+
+// 値の中の補間 #{...} は、宣言をネストしたルールのセレクタと取り違えさせない。
+TEST(SyntaxSequence, ScssInterpolation)
+{
+    using enum SyntaxTokenType;
+    using enum SyntaxLanguage;
+    ExpectTokenSequence(".a { width: calc(100% - #{$gap}); &-#{$b} { c: d; } }", Scss,
+                        { { ".a", Function }, { "width", Type }, { "calc", Function }, { "100%", Number }, { "&-", Function },
+                          { "c", Type } });
 }
 
 TEST(SyntaxSequence, MatlabSyntax)

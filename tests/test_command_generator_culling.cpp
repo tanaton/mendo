@@ -172,7 +172,6 @@ class CullingParityTest : public DWriteTestBase {
 protected:
     Microsoft::WRL::ComPtr<IDWriteTextFormat> fmt_;
     MdPaneFormats formats_;
-    CommandGenerator gen_;
     DrawCommandList cmds_;
 
     void SetUp() override
@@ -183,14 +182,14 @@ protected:
             L"Segoe UI Symbol", nullptr, DWRITE_FONT_WEIGHT_NORMAL, DWRITE_FONT_STYLE_NORMAL,
             DWRITE_FONT_STRETCH_NORMAL, theme_.font_size_body, L"", &fmt_)));
         formats_ = { fmt_, fmt_, fmt_, fmt_ };
-        gen_.Init(theme_, formats_, NoTextLayouts());
     }
 
     // 次の呼び出しまで有効。
     const DrawCommandList& Generate(const ParsedLayout& pl, double scroll_y, float pane_h, const BlockHScrollContext& h_scroll, float pane_y = 0.0f)
     {
         cmds_.clear();
-        gen_.GenerateMdPane(cmds_, { .nodes = pl.nodes, .cache = pl.cache, .selection = TextSelection{}, .md_pane_rect = PaneRect{ 0.0f, pane_y, PANE_W, pane_h }, .scroll_y = scroll_y, .block_h_scroll = h_scroll }, 1.0f);
+        GenerateMdPane({ cmds_, NoTextLayouts() }, formats_, theme_,
+                       { .nodes = pl.nodes, .cache = pl.cache, .selection = TextSelection{}, .md_pane_rect = PaneRect{ 0.0f, pane_y, PANE_W, pane_h }, .scroll_y = scroll_y, .block_h_scroll = h_scroll }, 1.0f);
         return cmds_;
     }
 

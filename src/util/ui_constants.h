@@ -17,8 +17,7 @@ constexpr float DpiScaleFrom(float dpi) noexcept
     return (dpi > 0.0f) ? (dpi / DEFAULT_DPI) : 1.0f;
 }
 
-// テーブル描画で共有するレイアウト定数
-inline constexpr float TABLE_CELL_PADDING = 8.0f;
+// 表の罫線の幅。ズームしても変えない。
 inline constexpr float TABLE_BORDER_WIDTH = 1.0f;
 
 // 図を描き終えるまでの placeholder 最小高さ (DIP)。
@@ -71,8 +70,6 @@ inline constexpr float OVERLAY_BTN_GAP = 4.0f;
 // 本文の行送りをフォントサイズの何倍にするか (GitHub の line-height: 1.5)。
 // 行頭に重ねて描くリスト番号・チェックボックスも同じ行送りにしてベースラインを揃える。
 inline constexpr float BODY_LINE_HEIGHT_FACTOR = 1.5f;
-
-inline constexpr float TASK_CHECKBOX_HEIGHT_FACTOR = 1.5f;
 inline constexpr float TABLE_ROW_HEIGHT_FACTOR = 1.4f;
 
 // 無効状態の UI (ペインヘッダーボタン・メニュー項目) の不透明度

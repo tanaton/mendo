@@ -1,6 +1,5 @@
 #include "context_menu.h"
 #include "i18n.h"
-#include "resource.h"
 #include <algorithm>
 #include <cassert>
 #include <format>
@@ -18,23 +17,23 @@ void ContextMenu::BuildItems(const ContextMenuParams& params)
     items.emplace_back(ItemType::Separator);
 
     const auto& ls = i18n::S();
-    items.emplace_back(ItemType::Text, IDM_NEW_WINDOW, params.on_file_entry ? ls.menu_open_in_new_window : ls.menu_new_window);
+    items.emplace_back(ItemType::Text, MenuCommand::NewWindow, params.on_file_entry ? ls.menu_open_in_new_window : ls.menu_new_window);
     items.emplace_back(ItemType::Separator);
     if (params.show_file_items) {
-        items.emplace_back(ItemType::Text, IDM_EDIT_FILE, ls.menu_edit_file, params.can_edit_file);
-        items.emplace_back(ItemType::Text, IDM_COPY, ls.menu_copy, params.has_selection);
-        items.emplace_back(ItemType::Text, IDM_COPY_FORMATTED, ls.copy_formatted, params.has_selection);
+        items.emplace_back(ItemType::Text, MenuCommand::EditFile, ls.menu_edit_file, params.can_edit_file);
+        items.emplace_back(ItemType::Text, MenuCommand::Copy, ls.menu_copy, params.has_selection);
+        items.emplace_back(ItemType::Text, MenuCommand::CopyFormatted, ls.copy_formatted, params.has_selection);
         items.emplace_back(ItemType::Separator);
     }
     assert(params.zoom);
     zoom = params.zoom;
     on_zoom = params.on_zoom;
-    items.emplace_back(ItemType::ZoomRow, 0, ls.menu_zoom);
+    items.emplace_back(ItemType::ZoomRow, MenuCommand::None, ls.menu_zoom);
     items.emplace_back(ItemType::Separator);
-    items.emplace_back(ItemType::Text, IDM_TOGGLE_DARK_MODE, ls.menu_dark_mode, true, params.dark_mode_checked);
+    items.emplace_back(ItemType::Text, MenuCommand::ToggleDarkMode, ls.menu_dark_mode, true, params.dark_mode_checked);
     items.emplace_back(ItemType::Separator);
-    items.emplace_back(ItemType::Text, IDM_TOGGLE_FILE_PANE, ls.menu_file_pane, true, params.file_pane_checked);
-    items.emplace_back(ItemType::Text, IDM_TOGGLE_TOC_PANE, ls.menu_toc_pane, true, params.toc_pane_checked);
+    items.emplace_back(ItemType::Text, MenuCommand::ToggleFilePane, ls.menu_file_pane, true, params.file_pane_checked);
+    items.emplace_back(ItemType::Text, MenuCommand::ToggleTocPane, ls.menu_toc_pane, true, params.toc_pane_checked);
 }
 
 void ContextMenu::ComputeLayout()
@@ -97,84 +96,127 @@ void ContextMenu::ComputeLayout()
     height = y + PAD_Y;
 }
 
-int ContextMenu::HitTest(float x, float y) const noexcept
+std::vector<ContextMenu::Target> ContextMenu::Targets() const
 {
+    std::vector<Target> targets;
     for (const auto& item : items) {
-        if (item.type != ItemType::Text || !item.enabled) {
-            continue;
-        }
-        if (PointInRect(x, y, item.rect)) {
-            return item.id;
-        }
-    }
-    return 0;
-}
-
-int ContextMenu::NavHitTest(float x, float y) const noexcept
-{
-    if (nav_layout.back_enabled && PointInRect(x, y, nav_layout.back_rect)) {
-        return IDM_NAV_BACK;
-    }
-    if (nav_layout.fwd_enabled && PointInRect(x, y, nav_layout.fwd_rect)) {
-        return IDM_NAV_FORWARD;
-    }
-    return 0;
-}
-
-std::optional<ZoomDirection> ContextMenu::ZoomHitTest(float x, float y) const noexcept
-{
-    const std::pair<const DipRect&, ZoomDirection> buttons[] = {
-        { zoom_layout.out_rect,   ZoomDirection::Out   },
-        { zoom_layout.in_rect,    ZoomDirection::In    },
-        { zoom_layout.reset_rect, ZoomDirection::Reset },
-    };
-    for (const auto& [rect, direction] : buttons) {
-        if (zoom->CanStep(direction) && PointInRect(x, y, rect)) {
-            return direction;
+        switch (item.type) {
+        case ItemType::NavRow:
+            targets.push_back({ nav_layout.back_rect, MenuCommand::NavBack, nav_layout.back_enabled, GLYPH_BACK });
+            targets.push_back({ nav_layout.fwd_rect, MenuCommand::NavForward, nav_layout.fwd_enabled, GLYPH_FORWARD });
+            break;
+        case ItemType::ZoomRow:
+            targets.push_back({ zoom_layout.out_rect, MenuCommand::ZoomOut, zoom->CanStep(ZoomDirection::Out), GLYPH_ZOOM_OUT });
+            targets.push_back({ zoom_layout.in_rect, MenuCommand::ZoomIn, zoom->CanStep(ZoomDirection::In), GLYPH_ZOOM_IN });
+            targets.push_back({ zoom_layout.reset_rect, MenuCommand::ZoomReset, zoom->CanStep(ZoomDirection::Reset), GLYPH_ZOOM_RESET });
+            break;
+        case ItemType::Text:
+            targets.push_back({ item.rect, item.command, item.enabled });
+            break;
+        case ItemType::Separator:
+            break;
         }
     }
-    return std::nullopt;
+    return targets;
 }
 
-bool ContextMenu::UpdateHover(float x, float y)
+MenuCommand ContextMenu::HitTest(float x, float y) const
 {
-    const auto zoom_hit = ZoomHitTest(x, y);
-    const int id = zoom_hit ? 0 : CommandAt(x, y);
-    if (zoom_hit == hovered_zoom && id == hovered_id) {
-        return false;
+    for (const auto& target : Targets()) {
+        if (target.enabled && PointInRect(x, y, target.rect)) {
+            return target.command;
+        }
     }
-    hovered_zoom = zoom_hit;
-    hovered_id = id;
-    return true;
+    return MenuCommand::None;
 }
 
 void ContextMenu::OnPress(UINT msg, float x, float y)
 {
-    if (msg == WM_MBUTTONDOWN) {
-        return;
-    }
-    // ズームは閉じずに倍率だけ変え、続けて押せるようにする。端に着いたボタンは押せなくなる。
-    if (const auto zoom_hit = ZoomHitTest(x, y)) {
-        on_zoom(*zoom_hit);
-        return;
-    }
-    if (const int hit = CommandAt(x, y); hit != 0) {
-        selected_id = hit;
-        done = true;
+    if (msg != WM_MBUTTONDOWN) {
+        Run(HitTest(x, y));
     }
 }
 
-int ContextMenu::Show(HWND owner_hwnd, const ContextMenuParams& params)
+bool ContextMenu::OnKeyDown(WPARAM key)
+{
+    const auto targets = Targets();
+    const auto count = static_cast<int>(targets.size());
+    // hovered から step ずつ、押せるものまで進む。端では反対の端へ回る。
+    const auto move = [&](int from, int step) {
+        for (int i = 0, at = from; i < count; ++i) {
+            at = (at + step + count) % count;
+            if (targets[static_cast<size_t>(at)].enabled) {
+                hovered = targets[static_cast<size_t>(at)].command;
+                return;
+            }
+        }
+    };
+    const auto it = std::ranges::find(targets, hovered, &Target::command);
+    const int current = it != targets.end() ? static_cast<int>(it - targets.begin()) : -1;
+    switch (key) {
+    case VK_DOWN:
+    case VK_RIGHT:
+    case VK_TAB:
+        move(current, 1);
+        return true;
+    case VK_UP:
+    case VK_LEFT:
+        move(std::max(current, 0), -1);
+        return true;
+    case VK_HOME:
+        move(-1, 1);
+        return true;
+    case VK_END:
+        move(0, -1);
+        return true;
+    case VK_RETURN:
+    case VK_SPACE:
+        if (current < 0) {
+            return false;
+        }
+        // 端の倍率に着くと、選んだまま押せなくなる。
+        if (it->enabled) {
+            Run(hovered);
+        }
+        return true;
+    default:
+        return false;
+    }
+}
+
+void ContextMenu::Run(MenuCommand command)
+{
+    switch (command) {
+    case MenuCommand::None:
+        break;
+    // ズームは閉じずに倍率だけ変え、続けて押せるようにする。端に着いたボタンは押せなくなる。
+    case MenuCommand::ZoomOut:
+        on_zoom(ZoomDirection::Out);
+        break;
+    case MenuCommand::ZoomIn:
+        on_zoom(ZoomDirection::In);
+        break;
+    case MenuCommand::ZoomReset:
+        on_zoom(ZoomDirection::Reset);
+        break;
+    default:
+        selected = command;
+        done = true;
+        break;
+    }
+}
+
+MenuCommand ContextMenu::Show(HWND owner_hwnd, const ContextMenuParams& params)
 {
     ContextMenu s;
     if (!s.Setup(params.env)) {
-        return 0;
+        return MenuCommand::None;
     }
     s.BuildItems(params);
     s.CreateBaseTextFormats(ICON_FONT_SIZE);
     s.ComputeLayout();
     s.RunModal(owner_hwnd, i18n::S().menu_title, { params.screen_x, params.screen_y });
-    return s.selected_id;
+    return s.selected;
 }
 
 void ContextMenu::PaintContent()
@@ -182,7 +224,6 @@ void ContextMenu::PaintContent()
     for (const auto& item : items) {
         switch (item.type) {
         case ItemType::NavRow:
-            DrawNavRow();
             break;
         case ItemType::ZoomRow:
             DrawZoomRow(item);
@@ -197,40 +238,26 @@ void ContextMenu::PaintContent()
             std::unreachable();
         }
     }
-}
-
-void ContextMenu::DrawIconButton(const DipRect& rect, const wchar_t* glyph, bool enabled, bool hovered)
-{
-    if (hovered) {
-        FillHover(rect);
+    for (const auto& target : Targets()) {
+        if (!target.glyph) {
+            continue;
+        }
+        if (target.enabled && hovered == target.command) {
+            FillHover(target.rect);
+        }
+        DrawLabel(target.glyph, fmt_icon.Get(), target.rect, target.enabled ? brushes.text.Get() : brushes.gray.Get());
     }
-    DrawLabel(glyph, fmt_icon.Get(), rect, enabled ? brushes.text.Get() : brushes.gray.Get());
-}
-
-void ContextMenu::DrawNavRow()
-{
-    DrawIconButton(nav_layout.back_rect, GLYPH_BACK, nav_layout.back_enabled, hovered_id == IDM_NAV_BACK);
-    DrawIconButton(nav_layout.fwd_rect, GLYPH_FORWARD, nav_layout.fwd_enabled, hovered_id == IDM_NAV_FORWARD);
 }
 
 void ContextMenu::DrawZoomRow(const Item& item)
 {
     DrawLabel(item.text, fmt_text.Get(), { item.rect.left + PAD_X, item.rect.top, zoom_layout.out_rect.left, item.rect.bottom }, brushes.text.Get());
-
-    const auto draw_btn = [&](const DipRect& rect, const wchar_t* glyph, ZoomDirection direction) {
-        const bool enabled = zoom->CanStep(direction);
-        DrawIconButton(rect, glyph, enabled, enabled && hovered_zoom == direction);
-    };
-    draw_btn(zoom_layout.out_rect, GLYPH_ZOOM_OUT, ZoomDirection::Out);
-    draw_btn(zoom_layout.in_rect, GLYPH_ZOOM_IN, ZoomDirection::In);
-    draw_btn(zoom_layout.reset_rect, GLYPH_ZOOM_RESET, ZoomDirection::Reset);
-
     DrawLabel(std::format(L"{}%", zoom->Percent()), fmt_text_center.Get(), zoom_layout.percent_rect, brushes.text.Get());
 }
 
 void ContextMenu::DrawTextItem(const Item& item)
 {
-    if (item.id == hovered_id) {
+    if (item.command == hovered) {
         FillHover({ item.rect.left + HOVER_MARGIN_X, item.rect.top + 1.0f, item.rect.right - HOVER_MARGIN_X, item.rect.bottom - 1.0f });
     }
     if (item.checked) {

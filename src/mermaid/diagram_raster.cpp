@@ -49,13 +49,6 @@ constexpr std::pair<std::wstring_view, std::wstring_view> kGenericFamilies[]{
     { L"serif"sv,      L"Times New Roman"sv },
 };
 
-bool HasFamily(IDWriteFontCollection* fonts, const wchar_t* name) noexcept
-{
-    UINT32 index = 0;
-    BOOL exists = FALSE;
-    return fonts && SUCCEEDED(fonts->FindFamilyName(name, &index, &exists)) && exists;
-}
-
 template <class Char>
 std::basic_string_view<Char> Trim(std::basic_string_view<Char> s) noexcept
 {
@@ -555,9 +548,10 @@ void AddArcBounds(Bounds& out, double x1, double y1, double rx, double ry, doubl
     out.Add(cx + hx, cy + hy);
 }
 
-// path の d を、絶対座標の区間にして visitor に順に渡す
+// path の d を、絶対座標の区間にして visitor に順に渡す。読めないところで止め、そこまでを使わせる (ブラウザと同じ。KaTeX の \lfloor の
+// path には、形を閉じた後に余分な文字がある)。
 template <class Visitor>
-bool WalkPath(std::string_view d, Visitor& visitor)
+void WalkPath(std::string_view d, Visitor& visitor)
 {
     double x = 0.0, y = 0.0, start_x = 0.0, start_y = 0.0;
     double ctrl_x = 0.0, ctrl_y = 0.0; // 直前の C/S・Q/T の制御点
@@ -581,14 +575,14 @@ bool WalkPath(std::string_view d, Visitor& visitor)
     for (;;) {
         SkipSeparators(d);
         if (d.empty()) {
-            return true;
+            return;
         }
         if (ascii_util::IsAsciiAlpha(d[0])) {
             command = d[0];
             d.remove_prefix(1);
         }
         else if (command == 0) {
-            return false;
+            return;
         }
         const bool rel = command >= 'a';
         const double ox = rel ? x : 0.0;
@@ -605,7 +599,7 @@ bool WalkPath(std::string_view d, Visitor& visitor)
             continue;
         case 'M':
             if (!numbers(v, 2)) {
-                return false;
+                return;
             }
             x = start_x = ox + v[0];
             y = start_y = oy + v[1];
@@ -615,7 +609,7 @@ bool WalkPath(std::string_view d, Visitor& visitor)
             continue;
         case 'L':
             if (!numbers(v, 2)) {
-                return false;
+                return;
             }
             x = ox + v[0];
             y = oy + v[1];
@@ -624,7 +618,7 @@ bool WalkPath(std::string_view d, Visitor& visitor)
         case 'H':
         case 'V':
             if (!numbers(v, 1)) {
-                return false;
+                return;
             }
             (upper == 'H' ? x : y) = (upper == 'H' ? ox : oy) + v[0];
             visitor.Line(x, y);
@@ -634,7 +628,7 @@ bool WalkPath(std::string_view d, Visitor& visitor)
             const bool smooth = upper == 'S';
             const int n = smooth ? 4 : 6;
             if (!numbers(v, n)) {
-                return false;
+                return;
             }
             const bool reflect = last == 'C' || last == 'S';
             const double c1x = !smooth ? ox + v[0] : reflect ? 2 * x - ctrl_x
@@ -653,7 +647,7 @@ bool WalkPath(std::string_view d, Visitor& visitor)
             const bool smooth = upper == 'T';
             const int n = smooth ? 2 : 4;
             if (!numbers(v, n)) {
-                return false;
+                return;
             }
             const bool reflect = last == 'Q' || last == 'T';
             ctrl_x = !smooth ? ox + v[0] : reflect ? 2 * x - ctrl_x
@@ -669,7 +663,7 @@ bool WalkPath(std::string_view d, Visitor& visitor)
             bool large = false;
             bool sweep = false;
             if (!number(v[0]) || !number(v[1]) || !number(v[2]) || !flag(large) || !flag(sweep) || !number(v[3]) || !number(v[4])) {
-                return false;
+                return;
             }
             const double x1 = x;
             const double y1 = y;
@@ -679,7 +673,7 @@ bool WalkPath(std::string_view d, Visitor& visitor)
             break;
         }
         default:
-            return false;
+            return;
         }
         last = upper;
     }
@@ -815,7 +809,7 @@ std::optional<std::string_view> DecodeXmlText(std::string_view in, XmlDoc& doc)
             uint32_t cp = 0;
             char buf[4];
             const auto [ptr, ec] = std::from_chars(digits.data(), digits.data() + digits.size(), cp, hex ? 16 : 10);
-            const uint32_t len = cp > 0 && cp <= 0x10FFFF ? utf8_codec::EncodeCp(cp, buf) : 0;
+            const uint32_t len = cp > 0 ? utf8_codec::EncodeCp(cp, buf) : 0;
             if (digits.empty() || ec != std::errc{} || ptr != digits.data() + digits.size() || len == 0) {
                 return std::nullopt;
             }
@@ -1534,7 +1528,7 @@ struct Style {
     float font_size = 16.0f;
     uint16_t weight = 400;
     bool italic = false;
-    uint8_t anchor = 0; // 0 start、1 middle、2 end
+    float anchor = 0.0f; // text-anchor。塊の幅のうち左へ戻す割合 (start 0、middle 0.5、end 1)
     Baseline baseline = Baseline::Alphabetic;
     // 継承しない。Compute が要素ごとに初期値へ戻す。
     struct Own {
@@ -1874,8 +1868,8 @@ bool SvgResolver::Apply(Style& s, const Style& parent, Prop prop, std::string_vi
         }
         return keyword({ "normal", "italic" }, [&](std::string_view k) { s.italic = k != "normal"; });
     case Prop::TextAnchor:
-        return keyword({ "start", "middle", "end" }, [&](std::string_view k) { s.anchor = k == "middle" ? 1 : k == "end" ? 2
-                                                                                                                         : 0; });
+        return keyword({ "start", "middle", "end" }, [&](std::string_view k) { s.anchor = k == "middle" ? 0.5f : k == "end" ? 1.0f
+                                                                                                                            : 0.0f; });
     case Prop::TextDecoration:
         // 線の種類のほかに色・太さ・線の形も書けるので、読み分けはせず線の種類だけを拾う。
         s.own.decoration = (value.contains("underline") ? mermaid_util::kTextUnderline : 0) |
@@ -2274,9 +2268,7 @@ bool SvgResolver::Text(uint32_t index, const Style& s, const Mat& ctm, float opa
         if (chunk_start >= end) {
             return;
         }
-        const uint8_t anchor = pieces[chunk_start].style.anchor;
-        const double dx = anchor == 1 ? -(x - chunk_left) / 2.0 : anchor == 2 ? -(x - chunk_left)
-                                                                              : 0.0;
+        const double dx = -(x - chunk_left) * pieces[chunk_start].style.anchor;
         for (size_t k = chunk_start; k < end; ++k) {
             pieces[k].left = static_cast<float>(pieces[k].left + dx);
         }
@@ -2557,6 +2549,12 @@ struct KInherit {
 struct KLen {
     float v = 0.0f;
     bool pct = false; // v は 0〜1
+
+    // % は full に対して。
+    constexpr float Resolve(float full) const noexcept
+    {
+        return pct ? v * full : v;
+    }
 };
 
 enum class KDisplay : uint8_t {
@@ -2739,7 +2737,7 @@ void ForEachCp(std::string_view text, F&& f)
     for (uint32_t i = 0; i < text.size();) {
         const auto d = utf8_codec::DecodeAt(text, i);
         f(d.cp);
-        i += std::max<uint32_t>(d.len, 1);
+        i += d.len;
     }
 }
 
@@ -2806,9 +2804,9 @@ ComPtr<ID2D1PathGeometry> BuildPathGeometry(ID2D1Factory* d2d, std::string_view 
             End(D2D1_FIGURE_END_CLOSED);
         }
     } visitor{ sink.Get() };
-    const bool ok = WalkPath(d, visitor);
+    WalkPath(d, visitor);
     visitor.End(D2D1_FIGURE_END_OPEN);
-    if (FAILED(sink->Close()) || !ok) {
+    if (FAILED(sink->Close())) {
         return nullptr;
     }
     return geometry;
@@ -2836,8 +2834,19 @@ private:
         return i == kNoNode ? std::string_view{} : doc_.nodes[i].Attr("class").value_or(std::string_view{});
     }
     KStyle Compute(uint32_t i, const KInherit& parent);
+    void ApplyInlineStyle(std::string_view style, KInherit& inh, KOwn& own);
     KBox Element(uint32_t i, const KInherit& parent, const KCtx& ctx, bool force_inline_block = false);
     void Flow(uint32_t i, const KInherit& inh, const KCtx& ctx, KBox& out, std::vector<uint32_t>& absolutes);
+    // 絶対位置の子を置く先。座標は親の箱 (ベースラインの左端が原点) から見る。
+    struct AbsoluteFrame {
+        std::optional<float> cb_w;       // 含む塊の幅。まだ決まっていなければ nullopt
+        float box_x, box_w;              // 親の詰め物の箱
+        float content_x;                 // 親の内容の左端
+        float top, bottom;               // 親の内容の箱の上下
+        std::optional<float> svg_height; // 親に高さの指定があれば、SVG が継ぐ高さ
+        float svg_x;                     // 絶対位置の SVG の左端
+    };
+    void PlaceAbsolute(uint32_t i, const KInherit& inh, const AbsoluteFrame& frame, std::string_view parent_classes, KBox& out);
     KBox VList(uint32_t i, const KInherit& inh);
     void Text(std::string_view text, const KInherit& inh, KBox& out);
     void Svg(uint32_t i, const KInherit& inh, float x, float y, float w, std::optional<float> h, KBox& out);
@@ -2984,7 +2993,7 @@ KStyle KatexLayout::Compute(uint32_t i, const KInherit& parent)
               "katex-thinbox", "llap", "rlap", "clap" })) {
         own.display = KDisplay::InlineBlock;
     }
-    if (any({ "katex-overlay", "katex-stretchy", "katex-newline" })) {
+    if (any({ "katex-overlay", "katex-stretchy" })) {
         own.display = KDisplay::Block;
     }
     if (any({ "katex-base", "delimcenter", "op-symbol", "accent-body", "katex-rule", "llap", "rlap", "clap", "cd-vert-arrow", "katex-stretchy",
@@ -3039,6 +3048,15 @@ KStyle KatexLayout::Compute(uint32_t i, const KInherit& parent)
         own.padding_l = 0.27778f * em;
         own.padding_r = 0.55556f * em;
     }
+    // left / right: calc(50% + 0.3em)。余白は箱の幅に入るので、0.3em は margin で足す。
+    if (has("cd-label-left")) {
+        own.right = KLen{ 0.5f, true };
+        own.margin_r = 0.3f * em;
+    }
+    if (has("cd-label-right")) {
+        own.left = KLen{ 0.5f, true };
+        own.margin_l = 0.3f * em;
+    }
     if (has("boxpad")) {
         own.padding_l = own.padding_r = 0.3f * em;
     }
@@ -3065,85 +3083,98 @@ KStyle KatexLayout::Compute(uint32_t i, const KInherit& parent)
     }
     own.reflect = has("reflectbox");
 
-    const auto style = doc_.nodes[i].Attr("style");
-    if (!style) {
-        return result;
+    if (const auto style = doc_.nodes[i].Attr("style")) {
+        ApplyInlineStyle(*style, inh, own);
     }
-    ForEachDeclaration(*style, [&](std::string_view name, std::string_view value) {
-        bool ok = true;
-        const auto px = [&](float& out) {
-            const auto v = ParseLength(value, em);
-            ok = v.has_value();
-            out = v.value_or(out);
+    return result;
+}
+
+// em の長さは、class の規則で決まった文字の大きさで直す。
+void KatexLayout::ApplyInlineStyle(std::string_view style, KInherit& inh, KOwn& own)
+{
+    const float em = inh.font_size;
+    const std::pair<std::string_view, float*> lengths[]{
+        { "margin-left",         &own.margin_l  },
+        { "margin-right",        &own.margin_r  },
+        { "padding-left",        &own.padding_l },
+        { "border-top-width",    &own.border[0] },
+        { "border-right-width",  &own.border[1] },
+        { "border-bottom-width", &own.border[2] },
+    };
+    const std::pair<std::string_view, std::optional<KLen>*> lengths_or_percents[]{
+        { "width",  &own.width  },
+        { "top",    &own.top    },
+        { "left",   &own.left   },
+        { "right",  &own.right  },
+        { "bottom", &own.bottom },
+    };
+    const std::pair<std::string_view, MathDrawing::Color*> colors[]{
+        { "color",            &inh.color        },
+        { "background-color", &own.background   },
+        { "border-color",     &own.border_color },
+    };
+    const auto find = [](const auto& table, std::string_view name) {
+        const auto it = std::ranges::find(table, name, [](const auto& entry) { return entry.first; });
+        return it == std::end(table) ? nullptr : it->second;
+    };
+    ForEachDeclaration(style, [&](std::string_view name, std::string_view value) {
+        // 読めない長さがあれば数式ごと諦めるので、代わりに入れる値は使われない。
+        const auto length = [&](std::string_view v) {
+            const auto out = ParseLength(v, em);
+            if (!out) {
+                Fail();
+            }
+            return out.value_or(0.0f);
         };
-        if (name == "height") {
-            float h = 0.0f;
-            px(h);
-            own.height = h;
+        if (float* const out = find(lengths, name)) {
+            *out = length(value);
         }
-        else if (name == "width" || name == "min-width") {
-            const auto v = ParseKLen(value, em);
-            ok = v.has_value();
-            if (v && name == "width") {
-                own.width = v;
+        else if (std::optional<KLen>* const len = find(lengths_or_percents, name)) {
+            *len = ParseKLen(value, em);
+            if (!*len) {
+                Fail();
             }
-            else if (v && !v->pct) {
-                own.min_width = v->v;
+        }
+        else if (MathDrawing::Color* const color = find(colors, name)) {
+            if (Rgba rgba; ParseColor(value, Rgba{}, rgba)) {
+                *color = ToRgb(rgba) << 8 | ColorByte(rgba.a);
             }
+        }
+        else if (name == "height") {
+            own.height = length(value);
         }
         else if (name == "vertical-align") {
-            float v = 0.0f;
-            px(v);
-            own.vertical_align = v;
+            own.vertical_align = length(value);
         }
-        else if (name == "top" || name == "left" || name == "right" || name == "bottom") {
+        else if (name == "border-width") {
+            own.border.fill(length(value));
+        }
+        else if (name == "min-width") {
             const auto v = ParseKLen(value, em);
-            ok = v.has_value();
-            (name == "top" ? own.top : name == "left" ? own.left
-                                   : name == "right"  ? own.right
-                                                      : own.bottom) = v;
-        }
-        else if (name == "margin-left") {
-            px(own.margin_l);
-        }
-        else if (name == "margin-right") {
-            px(own.margin_r);
+            if (!v) {
+                Fail();
+            }
+            else if (!v->pct) {
+                own.min_width = v->v;
+            }
         }
         else if (name == "margin") {
             std::array<float, 4> v{};
             size_t n = 0;
             ForEachTopLevel(value, ' ', [&](std::string_view part) {
                 if (!Trim(part).empty()) {
-                    const auto len = ParseLength(part, em);
-                    ok = ok && len.has_value();
+                    const float len = length(part);
                     if (n < v.size()) {
-                        v[n] = len.value_or(0.0f);
+                        v[n] = len;
                     }
                     ++n;
                 }
                 return true;
             });
-            if (ok && n > 0) {
+            if (n > 0) {
                 own.margin_r = n >= 2 ? v[1] : v[0];
                 own.margin_l = n >= 4 ? v[3] : own.margin_r;
             }
-        }
-        else if (name == "padding-left") {
-            px(own.padding_l);
-        }
-        else if (name == "border-bottom-width") {
-            px(own.border[2]);
-        }
-        else if (name == "border-right-width") {
-            px(own.border[1]);
-        }
-        else if (name == "border-top-width") {
-            px(own.border[0]);
-        }
-        else if (name == "border-width") {
-            float w = 0.0f;
-            px(w);
-            own.border.fill(w);
         }
         else if (name == "border-right-style") {
             own.dashed[1] = value == "dashed";
@@ -3154,13 +3185,6 @@ KStyle KatexLayout::Compute(uint32_t i, const KInherit& parent)
         else if (name == "position") {
             own.position = value == "absolute" ? KPosition::Absolute : value == "relative" ? KPosition::Relative
                                                                                            : KPosition::Static;
-        }
-        else if (name == "color" || name == "background-color" || name == "border-color") {
-            if (Rgba rgba; ParseColor(value, Rgba{}, rgba)) {
-                const uint32_t packed = ToRgb(rgba) << 8 | ColorByte(rgba.a);
-                (name == "color" ? inh.color : name == "background-color" ? own.background
-                                                                          : own.border_color) = packed;
-            }
         }
         else if (name == "text-shadow") {
             std::array<float, 2> v{};
@@ -3176,14 +3200,10 @@ KStyle KatexLayout::Compute(uint32_t i, const KInherit& parent)
             }
         }
         else {
-            ok = false;
-        }
-        if (!ok) {
             Fail();
         }
         return true;
     });
-    return result;
 }
 
 void KatexLayout::Text(std::string_view text, const KInherit& inh, KBox& out)
@@ -3289,9 +3309,8 @@ void KatexLayout::Svg(uint32_t i, const KInherit& inh, float x0, float y0, float
             // 座標の % はビューポートに対して。viewBox の無い SVG だけで使われる。
             const auto coord = [&](std::string_view attr, float full) {
                 const auto a = child.Attr(attr);
-                const auto v = a ? ParseKLen(*a, em) : std::optional{ KLen{} };
-                return !v ? 0.0f : v->pct ? v->v * full
-                                          : v->v;
+                const auto v = a ? ParseKLen(*a, em) : std::nullopt;
+                return v ? v->Resolve(full) : 0.0f;
             };
             const float x1 = coord("x1", w), y1 = coord("y1", *h), x2 = coord("x2", w), y2 = coord("y2", *h);
             const float stroke = AttrLength(child, "stroke-width", em).value_or(1.0f);
@@ -3461,11 +3480,31 @@ KBox KatexLayout::Element(uint32_t i, const KInherit& parent, const KCtx& ctx, b
     KBox out;
     out.pct = pct || (own.display == KDisplay::Inline && content.pct);
     using Side = MathDrawing::Rect::Side;
+    // 背景は枠の下まで塗る (background-clip: border-box)。
+    const auto fill = [&](float y, float w, float h) {
+        if (own.background) {
+            out.items.emplace_back(MathDrawing::Rect{ own.margin_l, y, w, h, Side::Fill, false, own.background });
+        }
+    };
     const MathDrawing::Color border_color = own.border_color ? own.border_color : inh.color;
+    // 枠は外側の端に合わせる (MathDrawing::Rect の rule)。
+    const auto rule = [&](Side side, float x, float y, float w, float h) {
+        const auto k = std::to_underlying(side);
+        if (own.border[k] > 0.0f) {
+            out.items.emplace_back(MathDrawing::Rect{ x, y, w, h, side, own.dashed[k], border_color });
+        }
+    };
 
     float cw = content.w;
+    if (own.display != KDisplay::Inline) {
+        cw = content_w.value_or(content.w);
+        if (own.min_width) {
+            cw = std::max(cw, *own.min_width - (own.border_box ? frame_w : 0.0f));
+        }
+    }
     float top = 0.0f, bottom = 0.0f; // 内容の箱 (ベースラインからの y)
     const float cb_x = own.margin_l + bl;
+    const float cb_w = own.padding_l + cw + own.padding_r;
     if (own.display == KDisplay::Inline) {
         out.w = edge_l + content.w + edge_r;
         out.asc = content.asc;
@@ -3474,19 +3513,11 @@ KBox KatexLayout::Element(uint32_t i, const KInherit& parent, const KCtx& ctx, b
         top = -content.asc;
         bottom = content.desc;
         const float outer_w = content.w + frame_w;
-        if (own.background) {
-            out.items.emplace_back(MathDrawing::Rect{ own.margin_l, top, outer_w, bottom - top + bb, Side::Fill, false, own.background });
-        }
-        if (bb > 0.0f) {
-            out.items.emplace_back(MathDrawing::Rect{ own.margin_l, bottom, outer_w, bb, Side::Bottom, own.dashed[2], border_color });
-        }
+        fill(top, outer_w, bottom - top + bb);
+        rule(Side::Bottom, own.margin_l, bottom, outer_w, bb);
         AppendItems(out, std::move(content), edge_l, 0.0f);
     }
     else {
-        cw = content_w.value_or(content.w);
-        if (own.min_width) {
-            cw = std::max(cw, *own.min_width - (own.border_box ? frame_w : 0.0f));
-        }
         const bool flow_content = content.has_content || vlist;
         float h = 0.0f;
         if (own.height) {
@@ -3511,102 +3542,49 @@ KBox KatexLayout::Element(uint32_t i, const KInherit& parent, const KCtx& ctx, b
         out.has_content = true;
         top -= va;
         bottom -= va;
-        const float pad_w = own.padding_l + cw + own.padding_r;
         const float outer_top = top - bt;
-        const float outer_w = bl + pad_w + br;
+        const float outer_w = bl + cb_w + br;
         const float outer_h = bt + (bottom - top) + bb;
-        // 背景は枠の下まで塗る (background-clip: border-box)。
-        if (own.background) {
-            out.items.emplace_back(MathDrawing::Rect{ own.margin_l, outer_top, outer_w, outer_h, Side::Fill, false, own.background });
+        fill(outer_top, outer_w, outer_h);
+        if (bt > 0.0f && br > 0.0f && outer_w == br && outer_h == bt) {
+            // \rule は中身の無い箱の上枠と右枠で出来ている。同じ場所を二度塗ると半透明の色が濃くなるので、1 枚で塗る。
+            // 1 px より細ければ、細いほうの向きの枠として出して 1 px を残す。
+            const Side side = bt < 1.0f ? Side::Top : br < 1.0f ? Side::Right
+                                                                : Side::Fill;
+            out.items.emplace_back(MathDrawing::Rect{ own.margin_l, outer_top, outer_w, outer_h, side, false, border_color });
         }
-        // 枠は外側の端に合わせる (MathDrawing::Rect の rule)。
-        if (bt > 0.0f) {
-            out.items.emplace_back(MathDrawing::Rect{ own.margin_l, outer_top, outer_w, bt, Side::Top, own.dashed[0], border_color });
-        }
-        if (bb > 0.0f) {
-            out.items.emplace_back(MathDrawing::Rect{ own.margin_l, bottom, outer_w, bb, Side::Bottom, own.dashed[2], border_color });
-        }
-        if (bl > 0.0f) {
-            out.items.emplace_back(MathDrawing::Rect{ own.margin_l, outer_top, bl, outer_h, Side::Left, own.dashed[3], border_color });
-        }
-        if (br > 0.0f) {
-            out.items.emplace_back(MathDrawing::Rect{ cb_x + pad_w, outer_top, br, outer_h, Side::Right, own.dashed[1], border_color });
+        else {
+            rule(Side::Top, own.margin_l, outer_top, outer_w, bt);
+            rule(Side::Bottom, own.margin_l, bottom, outer_w, bb);
+            rule(Side::Left, own.margin_l, outer_top, bl, outer_h);
+            rule(Side::Right, cb_x + cb_w, outer_top, br, outer_h);
         }
         AppendItems(out, std::move(content), edge_l + AlignOffset(inh.align, cw - content.w), -va);
     }
 
     // 絶対位置の子。位置指定した要素なら自分の詰め物の箱、そうでなければ祖先の箱の幅を基準に、自分の内容の左上から置く。
     const bool positioned = own.position != KPosition::Static;
-    const float cb_w = own.padding_l + cw + own.padding_r;
+    const AbsoluteFrame frame{
+        .cb_w = positioned ? std::optional{ cb_w } : ctx.pos_cb_w,
+        .box_x = cb_x,
+        .box_w = cb_w,
+        .content_x = edge_l,
+        .top = top,
+        .bottom = bottom,
+        .svg_height = own.height ? std::optional{ own.border_box ? *own.height - bt - bb : *own.height } : std::nullopt,
+        .svg_x = positioned ? cb_x : edge_l,
+    };
     for (const uint32_t a : absolutes) {
-        const auto& an = doc_.nodes[a];
-        const std::optional<float> abs_cb = positioned ? std::optional{ cb_w } : ctx.pos_cb_w;
-        if (an.name == "svg") {
-            const auto [si, so] = Compute(a, inh);
-            float w = so.width && !so.width->pct ? so.width->v : abs_cb.value_or(0.0f) * (so.width ? so.width->v : 1.0f);
-            if (!abs_cb && !(so.width && !so.width->pct)) {
-                out.pct = true;
-            }
-            // height: inherit。親の高さが auto なら属性の高さ。
-            const std::optional<float> h = own.height ? std::optional{ own.border_box ? *own.height - bt - bb : *own.height } : std::nullopt;
-            Svg(a, si, positioned ? cb_x : edge_l, top, w, h, out);
-            continue;
-        }
-        const KOwn ao = Compute(a, inh).own;
-        const auto resolve = [&](const std::optional<KLen>& v) -> std::optional<float> {
-            if (!v) {
-                return std::nullopt;
-            }
-            return v->pct ? std::optional{ v->v * abs_cb.value_or(0.0f) } : std::optional{ v->v };
-        };
-        const bool inner = HasClass(Classes(a), "katex-inner");
-        KCtx actx{ abs_cb, abs_cb };
-        if (ao.width && ao.width->pct && !abs_cb) {
-            out.pct = true;
-        }
-        KBox box = Element(a, inh, actx, !inner);
-        if (inner) {
-            // \rlap などの中身。ベースラインをそろえ、llap は右端、clap は中央を 0 に置く。
-            float x = edge_l;
-            if (HasClass(c, "llap")) {
-                x -= box.w;
-            }
-            else if (HasClass(c, "clap")) {
-                x -= box.w / 2;
-            }
-            AppendItems(out, std::move(box), x, 0.0f);
-            continue;
-        }
-        float x = cb_x;
-        if (const auto left = resolve(ao.left)) {
-            x = cb_x + *left;
-        }
-        else if (const auto right = resolve(ao.right)) {
-            x = cb_x + cb_w - box.w - *right;
-        }
-        float y = top + box.asc; // 箱の上端を内容の上端に
-        if (const auto b = resolve(ao.bottom)) {
-            y = bottom - box.desc - *b;
-        }
-        AppendItems(out, std::move(box), x, y);
+        PlaceAbsolute(a, inh, frame, c, out);
     }
 
-    // 相対位置。箱は動かさず、描く物だけをずらす。
     if (own.position == KPosition::Relative) {
-        float dx = 0.0f, dy = 0.0f;
-        if (own.left && !own.left->pct) {
-            dx = own.left->v;
-        }
-        else if (own.right && !own.right->pct) {
-            dx = -own.right->v;
-        }
-        if (own.top && !own.top->pct) {
-            dy = own.top->v;
-        }
-        else if (own.bottom && !own.bottom->pct) {
-            dy = -own.bottom->v;
-        }
-        TranslateItems(out.items, dx, dy);
+        // 相対位置。箱は動かさず、描く物だけをずらす。left・top が right・bottom に勝つ。
+        const auto offset = [](const std::optional<KLen>& start, const std::optional<KLen>& end) {
+            return start && !start->pct ? start->v : end && !end->pct ? -end->v
+                                                                      : 0.0f;
+        };
+        TranslateItems(out.items, offset(own.left, own.right), offset(own.top, own.bottom));
     }
     if (own.reflect) {
         for (auto& item : out.items) {
@@ -3617,6 +3595,44 @@ KBox KatexLayout::Element(uint32_t i, const KInherit& parent, const KCtx& ctx, b
         }
     }
     return out;
+}
+
+void KatexLayout::PlaceAbsolute(uint32_t i, const KInherit& inh, const AbsoluteFrame& frame, std::string_view parent_classes, KBox& out)
+{
+    const auto resolve = [&](const KLen& len) { return len.Resolve(frame.cb_w.value_or(0.0f)); };
+    const auto [own_inh, own] = Compute(i, inh);
+    if (doc_.nodes[i].name == "svg") {
+        const KLen width = own.width.value_or(KLen{ 1.0f, true });
+        out.pct |= width.pct && !frame.cb_w;
+        // height: inherit。親の高さが auto なら属性の高さ。
+        Svg(i, own_inh, frame.svg_x, frame.top, resolve(width), frame.svg_height, out);
+        return;
+    }
+    out.pct |= own.width && own.width->pct && !frame.cb_w;
+    const bool inner = HasClass(Classes(i), "katex-inner");
+    KBox box = Element(i, inh, KCtx{ frame.cb_w, frame.cb_w }, !inner);
+    if (inner) {
+        // \rlap などの中身。ベースラインをそろえ、llap は右端、clap は中央を 0 に置く。
+        float x = frame.content_x;
+        if (HasClass(parent_classes, "llap")) {
+            x -= box.w;
+        }
+        else if (HasClass(parent_classes, "clap")) {
+            x -= box.w / 2;
+        }
+        AppendItems(out, std::move(box), x, 0.0f);
+        return;
+    }
+    float x = frame.box_x;
+    if (own.left) {
+        x = frame.box_x + resolve(*own.left);
+    }
+    else if (own.right) {
+        x = frame.box_x + frame.box_w - box.w - resolve(*own.right);
+    }
+    // 箱の上端を内容の上端に置く。bottom の指定があれば下端から決める。
+    const float y = own.bottom ? frame.bottom - box.desc - resolve(*own.bottom) : frame.top + box.asc;
+    AppendItems(out, std::move(box), x, y);
 }
 
 std::optional<MathDrawing> KatexLayout::Run(float font_size)
@@ -4110,7 +4126,7 @@ std::vector<std::wstring> ResolveFontFamilies(IDWriteFontCollection* fonts, std:
         }
         // CSS の総称名は大文字小文字を区別しない。
         if (ascii_util::iequal(name, L"monospace")) {
-            const auto mono = std::ranges::find_if(theme_palette::kMonospaceFontCandidates, [&](const wchar_t* f) { return HasFamily(fonts, f); });
+            const auto mono = std::ranges::find_if(theme_palette::kMonospaceFontCandidates, [&](const wchar_t* f) { return FindFontFamily(fonts, f).has_value(); });
             if (mono != std::end(theme_palette::kMonospaceFontCandidates)) {
                 add(*mono);
             }
@@ -4122,7 +4138,7 @@ std::vector<std::wstring> ResolveFontFamilies(IDWriteFontCollection* fonts, std:
         if (generic != std::end(kGenericFamilies)) {
             add(generic->second);
         }
-        else if (std::wstring candidate{ name }; HasFamily(fonts, candidate.c_str())) {
+        else if (std::wstring candidate{ name }; FindFontFamily(fonts, candidate.c_str())) {
             add(candidate);
         }
     }
@@ -4201,14 +4217,13 @@ float DiagramTextMeasurer::XHeight(const DiagramFont& font)
         // 書体が読めなければ、よくある書体の値 (Segoe UI は 0.5em) にする。
         entry.x_height = font.size * 0.5f;
         ComPtr<IDWriteFontCollection> fonts;
-        UINT32 index = 0;
-        BOOL exists = FALSE;
+        std::optional<UINT32> index;
         ComPtr<IDWriteFontFamily> family;
         ComPtr<IDWriteFont> face;
         wchar_t name[LF_FACESIZE]{};
-        if (entry.format && SUCCEEDED(entry.format->GetFontCollection(&fonts)) && fonts &&
+        if (entry.format && SUCCEEDED(entry.format->GetFontCollection(&fonts)) &&
             SUCCEEDED(entry.format->GetFontFamilyName(name, static_cast<UINT32>(std::size(name)))) &&
-            SUCCEEDED(fonts->FindFamilyName(name, &index, &exists)) && exists && SUCCEEDED(fonts->GetFontFamily(index, &family)) &&
+            (index = FindFontFamily(fonts.Get(), name)) && SUCCEEDED(fonts->GetFontFamily(*index, &family)) &&
             SUCCEEDED(family->GetFirstMatchingFont(entry.format->GetFontWeight(), entry.format->GetFontStretch(), entry.format->GetFontStyle(), &face))) {
             DWRITE_FONT_METRICS metrics{};
             face->GetMetrics(&metrics);

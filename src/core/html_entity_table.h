@@ -1,30 +1,11 @@
 #pragma once
-// HTML5 の名前付き文字参照 (末尾 ; 付き) と展開後の UTF-8。
-// https://html.spec.whatwg.org/entities.json から作った。名前のバイト順に並べる (二分探索の前提。html_entities.cpp の static_assert で確かめる)。
-// 要素ごとに文字列を指すと 2125 件 x 2 のポインタが再配置で private ページになるため、
-// 名前と展開後の UTF-8 を 1 本の文字列に続けて並べ、オフセットで引く。文字列と索引は下の組からコンパイル時に作る。
-#include <algorithm>
-#include <array>
-#include <cstdint>
-#include <string_view>
+// HTML5 の名前付き文字参照 (先頭の & と末尾の ; を除いた名前) と展開後の UTF-8。
+// https://html.spec.whatwg.org/entities.json から作った。名前のバイト順に並べる。
+#include "packed_name_table.h"
 
-struct HtmlNamedEntity {
-    uint16_t offset;  // kHtmlEntityData 内の名前の先頭。展開後の UTF-8 は名前の直後に続く
-    uint8_t name_len; // 先頭の & と末尾の ; を除いた名前の長さ
-    uint8_t utf8_len;
-};
-
-namespace html_entity_detail {
-
-struct Source {
-    std::string_view name;
-    std::string_view utf8;
-};
-
-// コンパイル時にだけ読む。組そのものは実行時の像に残らない。
-consteval auto Sources()
+consteval auto HtmlEntitySources()
 {
-    return std::to_array<Source>({
+    return std::to_array<packed_name_table::Source>({
         { "AElig",                           "\xC3\x86"                 },
         { "AMP",                             "&"                        },
         { "Aacute",                          "\xC3\x81"                 },
@@ -2153,36 +2134,10 @@ consteval auto Sources()
     });
 }
 
-consteval size_t DataSize()
-{
-    size_t n = 0;
-    for (const Source& s : Sources()) {
-        n += s.name.size() + s.utf8.size();
+struct HtmlEntityNames {
+    static consteval auto Get()
+    {
+        return HtmlEntitySources();
     }
-    return n;
-}
-
-} // namespace html_entity_detail
-
-inline constexpr auto kHtmlEntityData = [] {
-    std::array<char, html_entity_detail::DataSize()> out{};
-    auto it = out.begin();
-    for (const auto& s : html_entity_detail::Sources()) {
-        it = std::ranges::copy(s.name, it).out;
-        it = std::ranges::copy(s.utf8, it).out;
-    }
-    return out;
-}();
-static_assert(kHtmlEntityData.size() <= UINT16_MAX);
-
-inline constexpr auto kHtmlNamedEntities = [] {
-    constexpr auto sources = html_entity_detail::Sources();
-    std::array<HtmlNamedEntity, sources.size()> out{};
-    uint16_t offset = 0;
-    for (size_t i = 0; i < sources.size(); ++i) {
-        const auto& s = sources[i];
-        out[i] = { offset, static_cast<uint8_t>(s.name.size()), static_cast<uint8_t>(s.utf8.size()) };
-        offset += static_cast<uint16_t>(s.name.size() + s.utf8.size());
-    }
-    return out;
-}();
+};
+using HtmlEntityTable = packed_name_table::Table<HtmlEntityNames>;

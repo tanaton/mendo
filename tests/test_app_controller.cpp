@@ -64,6 +64,10 @@ TEST(AppControllerTest, HandleKeyDown)
         { "PageDown", { .key = VK_NEXT }, KeyScrollAction{ ScrollType::PageDown } },
         { "Home", { .key = VK_HOME }, KeyScrollAction{ ScrollType::Home } },
         { "End", { .key = VK_END }, KeyScrollAction{ ScrollType::End } },
+        { "Ctrl+Home", { .key = VK_HOME, .ctrl = true }, KeyScrollAction{ ScrollType::Home } },
+        { "Ctrl+End", { .key = VK_END, .ctrl = true }, KeyScrollAction{ ScrollType::End } },
+        { "Space", { .key = VK_SPACE }, KeyScrollAction{ ScrollType::PageDown } },
+        { "Shift+Space", { .key = VK_SPACE, .shift = true }, KeyScrollAction{ ScrollType::PageUp } },
 
         { "F1", { .key = VK_F1 }, ShowHelpAction{} },
         { "F5", { .key = VK_F5 }, AppCommand::Reload },
@@ -150,6 +154,8 @@ TEST(AppControllerTest, HandleSearchEditKeyDown)
         { "Shift+Right", { .key = VK_RIGHT, .shift = true }, std::nullopt },
         { "Ctrl+Left", { .key = VK_LEFT, .ctrl = true }, std::nullopt },
         { "Home", { .key = VK_HOME }, std::nullopt },
+        { "Ctrl+Home", { .key = VK_HOME, .ctrl = true }, std::nullopt },
+        { "Space", { .key = VK_SPACE }, std::nullopt },
         { "End", { .key = VK_END }, std::nullopt },
         { "Backspace", { .key = VK_BACK }, std::nullopt },
         { "Delete", { .key = VK_DELETE }, std::nullopt },
@@ -301,6 +307,17 @@ TEST_F(PointerHitTest, TocPaneHeaderButtonAndItem)
     EXPECT_EQ(on_item.hover.h_block, -1);
 }
 
+TEST(AppControllerTest, SelectionScrollStepGrowsOutsideVisibleRange)
+{
+    constexpr PaneRect visible{ .x = 0.0f, .y = 32.0f, .width = 400.0f, .height = 500.0f };
+    EXPECT_EQ(app_controller::SelectionScrollStep(visible, 32.0f), 0.0f);
+    EXPECT_EQ(app_controller::SelectionScrollStep(visible, 529.0f), 0.0f);
+    EXPECT_LT(app_controller::SelectionScrollStep(visible, 20.0f), 0.0f);
+    // 最大化した窓では、下端の 1px 手前までしか動けない。
+    EXPECT_GT(app_controller::SelectionScrollStep(visible, 531.0f), 0.0f);
+    EXPECT_GT(app_controller::SelectionScrollStep(visible, 580.0f), app_controller::SelectionScrollStep(visible, 540.0f));
+}
+
 // クリックはヘッダー (ボタンの外も消費する)、スクロールバー、項目の順に見る。
 TEST_F(PointerHitTest, SidePaneClickSeesScrollbarBeforeItem)
 {
@@ -312,7 +329,14 @@ TEST_F(PointerHitTest, SidePaneClickSeesScrollbarBeforeItem)
     const auto on_bar = app_controller::ResolveSidePaneHit(h_.state, PaneTarget::Toc, layout_, right - 3.0f, item_y);
     EXPECT_FALSE(on_bar.in_header);
     EXPECT_TRUE(on_bar.scrollbar) << "目次は 20 項目以上でペインに収まらない";
-    EXPECT_EQ(on_bar.item, 0);
+    EXPECT_EQ(on_bar.item, -1);
+    const auto on_item = app_controller::ResolveSidePaneHit(h_.state, PaneTarget::Toc, layout_, layout_.toc_rect.x + 5.0f, item_y);
+    EXPECT_FALSE(on_item.scrollbar);
+    EXPECT_EQ(on_item.item, 0);
+    // バーの上では、下の項目の強調もツールチップも出さない。
+    const auto hover_bar = Hover(right - 3.0f, item_y);
+    EXPECT_EQ(hover_bar.hover.side_index[std::to_underlying(PaneTarget::Toc)], -1);
+    EXPECT_TRUE(hover_bar.hover.tooltip.text.empty());
 
     const auto in_header = app_controller::ResolveSidePaneHit(h_.state, PaneTarget::Toc, layout_, layout_.toc_rect.x + 5.0f, kTop + 2.0f);
     EXPECT_TRUE(in_header.in_header);
@@ -424,6 +448,17 @@ TEST_F(PointerHitTest, NavButtonsComeBeforeContent)
     const auto hover = Hover(x, y);
     EXPECT_EQ(hover.hover.nav, NavDirection::Back);
     EXPECT_EQ(hover.cursor, app_controller::PointerCursor::Hand);
+}
+
+// 検索バーを出すと、ナビボタンはその上へ移る。
+TEST_F(PointerHitTest, NavButtonsMoveAboveSearchBar)
+{
+    h_.state.view.nav_history.Push({ .file_path = L"prev.md" });
+    h_.state.search.search_state.Show();
+    const auto [x, y] = RectCenter(NavBackButtonRect(AboveSearchBar(layout_.md_rect, true)));
+    EXPECT_EQ(ResolveMd(x, y).kind, app_controller::MdPaneHit::Kind::NavButton);
+    const auto [old_x, old_y] = RectCenter(NavBackButtonRect(layout_.md_rect));
+    EXPECT_NE(ResolveMd(old_x, old_y).kind, app_controller::MdPaneHit::Kind::NavButton);
 }
 
 // 履歴が空ならナビボタンは描かないので、その位置は本文として扱う。

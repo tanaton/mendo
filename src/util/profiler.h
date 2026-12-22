@@ -9,9 +9,7 @@
 //   MENDO_IF_TRACY(...)              : Tracy ON のときだけ展開する任意コード。
 //   MENDO_TRACE(msg)                 : リテラルメッセージのデバッグログ ("[mendo] " 付き)。
 //   MENDO_TRACEF(fmt, ...)           : std::format 形式のデバッグログ ("{}", "{:.1f}" 等)。
-//   MENDO_LOGF(fmt, ...)             : MENDO_TRACEF の実装。prefix は呼び出し側で fmt に連結する。
-//                                      fmt は std::format のコンパイル時チェック対象のため
-//                                      文字列リテラル必須 (std::format_to_n に渡される)。
+//                                      fmt は std::format のコンパイル時チェック対象なので文字列リテラル必須。
 
 // __LINE__ で一意な識別子を作る内部マクロ。MENDO_PROFILE の展開で参照されるので #undef で隠せず、
 // `_MENDO_DETAIL_` prefix で他 TU/サードパーティとの命名衝突を抑える。
@@ -33,20 +31,19 @@
 
 // トレースは短いメッセージだけなので 256 バイト固定で足りる。切り詰めても format_to_n の out はバッファ末尾で止まり、
 // `out - buf` が実書き込みバイト数 (= min(必要量, sizeof(buf))) になる。
-#define MENDO_LOGF(fmt_str, ...)                                                  \
-    do {                                                                          \
-        char _mendo_buf[256];                                                     \
-        const auto _mendo_r = std::format_to_n(                                   \
-            _mendo_buf, sizeof(_mendo_buf), fmt_str __VA_OPT__(, ) __VA_ARGS__);  \
-        const size_t _mendo_len = static_cast<size_t>(_mendo_r.out - _mendo_buf); \
-        if (_mendo_len > 0) {                                                     \
-            TracyMessage(_mendo_buf, _mendo_len);                                 \
-        }                                                                         \
+#define MENDO_TRACEF(fmt_str, ...)                                                          \
+    do {                                                                                    \
+        char _mendo_buf[256];                                                               \
+        const auto _mendo_r = std::format_to_n(                                             \
+            _mendo_buf, sizeof(_mendo_buf), "[mendo] " fmt_str __VA_OPT__(, ) __VA_ARGS__); \
+        const size_t _mendo_len = static_cast<size_t>(_mendo_r.out - _mendo_buf);           \
+        if (_mendo_len > 0) {                                                               \
+            TracyMessage(_mendo_buf, _mendo_len);                                           \
+        }                                                                                   \
     } while (0)
 
 // TracyMessageL はリテラル前提（NULL 終端の文字列をそのまま参照保持する）。
 #define MENDO_TRACE(msg) TracyMessageL("[mendo] " msg)
-#define MENDO_TRACEF(fmt_str, ...) MENDO_LOGF("[mendo] " fmt_str __VA_OPT__(, ) __VA_ARGS__)
 
 #else
 
@@ -54,7 +51,6 @@
 #define MENDO_FRAME_MARK() ((void)0)
 #define MENDO_PLOT(label, value) ((void)0)
 #define MENDO_IF_TRACY(...)
-#define MENDO_LOGF(fmt, ...) ((void)0)
 #define MENDO_TRACE(msg) ((void)0)
 #define MENDO_TRACEF(fmt, ...) ((void)0)
 

@@ -89,7 +89,7 @@ struct ViewState {
     NavHistory nav_history;
 
     // ブロック単位の横スクロール。キーは BlockHScrollGeometry::scroll_key (区切ったコードブロックは並びの先頭のノード)。
-    // ファイルロード/リロードでクリア (永続化しない)。スクロールバーはホバー中とドラッグ中の
+    // 別の文書を開いたらクリアし、リロードでは変わらなかったブロックの分を残す (永続化しない)。スクロールバーはホバー中とドラッグ中の
     // 対象のみ描画するため、map サイズはユーザー操作分に限定される。
     std::unordered_map<int, float> block_scroll_x;
     HoverHighlights hover;
@@ -101,6 +101,9 @@ struct ViewState {
     // 目次クリック直後の同期 1 回だけ目次ペインを追従スクロールさせず、クリックした項目が動いて見失うのを防ぐ
     bool keep_toc_pane_once = false;
     LeftDragState drag;
+    // Shift+クリックで選択を伸ばすときの起点。最後に選択を始めた位置で、無ければ (-1) 今の選択の先頭から伸ばす。
+    int anchor_node = -1;
+    uint32_t anchor_pos = 0;
 
     bool HasPendingScroll() const noexcept
     {
@@ -143,7 +146,7 @@ inline GestureRenderState ResolveGestureOverlay(const MouseGesture& gesture, con
     GestureRenderState gs;
     gs.trail = gesture.IsGestureActive() ? &gesture.GetTrailPoints() : nullptr;
     // マウスジェスチャーを優先する。None ならオーバーレイは出さない。
-    gs.direction = gesture.IsOverlayVisible() ? gesture.GetDirection() : swipe.GetOverlayDirection();
+    gs.direction = gesture.GetDirection() != NavDirection::None ? gesture.GetDirection() : swipe.GetOverlayDirection();
     return gs;
 }
 
@@ -175,6 +178,8 @@ struct WindowState {
     TitleBar titlebar;
     SizeMove size_move = SizeMove::None;
     bool window_active = true;
+    // 最大化ボタンの上で OS がスナップレイアウトの候補を出す (Windows 11)。
+    bool snap_layouts = false;
     float cached_dpi_scale = 1.0f;
     // 直近の WM_SIZE のクライアント領域 (物理 px)。ペイン配置の元になり、同じ大きさの WM_SIZE を無視するのにも使う。
     uint32_t client_width = 0;
@@ -257,26 +262,35 @@ inline bool SidePaneRevealEnabled(const AppState& state, PaneTarget target) noex
 
 // window の寸法・ペイン・テーマから組む。数十回の浮動小数演算なので持たずに毎回求める。
 PaneLayout ComputePaneLayout(const AppState& state) noexcept;
+inline PaneRect MdPaneRect(const AppState& state) noexcept
+{
+    return ComputePaneLayout(state).md_rect;
+}
+// 本文ペインのうち、検索バーに隠れない部分。
+inline PaneRect VisibleMdRect(const AppState& state, const PaneLayout& layout) noexcept
+{
+    return AboveSearchBar(layout.md_rect, state.search.search_state.IsVisible());
+}
 // 計測 (LayoutEngine) と同じ本文の幅。推定の幅と図・画像の大きさは全経路でこれで求める (推定の幅がずれると推定し直しになる)。
 inline float MdContentWidth(const AppState& state) noexcept
 {
-    return state.theme->ContentWidth(ComputePaneLayout(state).md_rect.width);
+    return state.theme->ContentWidth(MdPaneRect(state).width);
 }
 // md_width は本文ペインの幅。配置を求め済みならその幅を渡す。
 BlockHScrollGeometry ResolveBlockHScrollGeometry(const AppState& state, int node_index, float md_width) noexcept;
 inline BlockHScrollGeometry ResolveBlockHScrollGeometry(const AppState& state, int node_index) noexcept
 {
-    return ResolveBlockHScrollGeometry(state, node_index, ComputePaneLayout(state).md_rect.width);
+    return ResolveBlockHScrollGeometry(state, node_index, MdPaneRect(state).width);
 }
 // 総コンテンツ高はアクションのペイロードで運ばず、都度導出する
 // (運ぶと、遅延レイアウト進行中にドラッグ開始と移動で別計測の値が混ざり、つまみの位置が跳ねる)。
 inline MdScrollbar MdScrollbarOf(const AppState& state) noexcept
 {
-    return MdPaneScrollbar(state.document.layout_cache, ComputePaneLayout(state).md_rect, state.theme->margin_bottom);
+    return MdPaneScrollbar(state.document.layout_cache, MdPaneRect(state), state.theme->margin_bottom);
 }
 inline MdScrollRange MdScrollRangeOf(const AppState& state) noexcept
 {
-    return MdPaneScrollRange(state.document.layout_cache, ComputePaneLayout(state).md_rect, state.theme->margin_bottom);
+    return MdPaneScrollRange(state.document.layout_cache, MdPaneRect(state), state.theme->margin_bottom);
 }
 inline double MdMaxScroll(const AppState& state) noexcept
 {

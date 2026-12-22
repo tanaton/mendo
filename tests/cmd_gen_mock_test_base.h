@@ -1,5 +1,5 @@
 #pragma once
-// MockTextMeasurer + LayoutEngine + CommandGenerator のフィクスチャ基底。IDWriteTextLayout の要らない
+// MockTextMeasurer + LayoutEngine + GenerateMdPane のフィクスチャ基底。IDWriteTextLayout の要らない
 // コマンド生成テスト用で、DirectWrite 経路を踏むテストは dwrite_test_base.h を使う。
 #include <gtest/gtest.h>
 #include "command_generator.h"
@@ -12,15 +12,8 @@
 
 class CmdGenMockTestBase : public MockLayoutTestBase {
 protected:
-    CommandGenerator gen_;
     LayoutCache cache_;
     std::vector<Node> nodes_;
-
-    void SetUp() override
-    {
-        ASSERT_NO_FATAL_FAILURE(MockLayoutTestBase::SetUp());
-        InitWithoutText(gen_, theme_);
-    }
 
     static constexpr float kViewportW = 800.0f;
 
@@ -37,7 +30,7 @@ protected:
     DrawCommandList Draw(const PaneRect& pane = kDefaultPane, double scroll_y = 0.0, float dpi = 1.0f)
     {
         DrawCommandList cmds;
-        gen_.GenerateMdPane(cmds, { .nodes = nodes_, .cache = cache_, .selection = TextSelection{}, .md_pane_rect = pane, .scroll_y = scroll_y }, dpi);
+        GenerateMdPaneWithoutText(cmds, theme_, { .nodes = nodes_, .cache = cache_, .selection = TextSelection{}, .md_pane_rect = pane, .scroll_y = scroll_y }, dpi);
         return cmds;
     }
 

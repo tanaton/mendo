@@ -3,10 +3,26 @@
 #include "ui_types.h"
 #include <cstdint>
 #include <functional>
-#include <optional>
 #include <string_view>
 #include <vector>
 #include <windows.h>
+
+// メニューで押せるもの。ZoomOut / ZoomIn / ZoomReset は on_zoom で行い、メニューは閉じない。
+enum class MenuCommand : uint8_t {
+    None,
+    NavBack,
+    NavForward,
+    NewWindow,
+    EditFile,
+    Copy,
+    CopyFormatted,
+    ZoomOut,
+    ZoomIn,
+    ZoomReset,
+    ToggleDarkMode,
+    ToggleFilePane,
+    ToggleTocPane,
+};
 
 struct ContextMenuParams {
     PopupEnv env;
@@ -64,8 +80,8 @@ inline constexpr wchar_t GLYPH_ZOOM_RESET[] = L"\xE7A7";
 struct ContextMenu : PopupWindow<ContextMenu> {
     static constexpr wchar_t kClassName[] = L"mendoContextMenu";
 
-    // 選んだ項目の ID。何も選ばずに閉じたら 0。
-    static int Show(HWND owner_hwnd, const ContextMenuParams& params);
+    // 選んだ項目。何も選ばずに閉じたら None。
+    static MenuCommand Show(HWND owner_hwnd, const ContextMenuParams& params);
 
     enum class ItemType : uint8_t {
         NavRow,
@@ -76,7 +92,7 @@ struct ContextMenu : PopupWindow<ContextMenu> {
 
     struct Item {
         ItemType type = ItemType::Text;
-        int id = 0;
+        MenuCommand command = MenuCommand::None;
         std::wstring_view text;
         bool enabled = true;
         bool checked = false;
@@ -103,31 +119,28 @@ struct ContextMenu : PopupWindow<ContextMenu> {
 
     // PopupWindow から呼ばれる。
     void PaintContent();
-    bool UpdateHover(float x, float y);
     void OnPress(UINT msg, float x, float y);
+    // 矢印・Home・End・Tab で押せるものを移り、Enter と Space で押す。
+    bool OnKeyDown(WPARAM key);
 
-    void DrawNavRow();
+    // 押せるものを、上の行から左右の順に並べる。
+    struct Target {
+        DipRect rect{};
+        MenuCommand command = MenuCommand::None;
+        bool enabled = false;
+        const wchar_t* glyph = nullptr; // アイコンのボタンだけ
+    };
+    std::vector<Target> Targets() const;
+    void Run(MenuCommand command);
+
     void DrawZoomRow(const Item& item);
-    void DrawIconButton(const DipRect& rect, const wchar_t* glyph, bool enabled, bool hovered);
     void DrawTextItem(const Item& item);
 
-    // 無効項目・区切り上は 0。
-    int HitTest(float x, float y) const noexcept;
-    int NavHitTest(float x, float y) const noexcept;
-    // 戻る/進むのボタン (IDM_NAV_*) か項目の ID。どちらでもなければ 0。
-    int CommandAt(float x, float y) const noexcept
-    {
-        const int nav = NavHitTest(x, y);
-        return nav != 0 ? nav : HitTest(x, y);
-    }
-    // 押せないボタンの上は無し。
-    std::optional<ZoomDirection> ZoomHitTest(float x, float y) const noexcept;
+    // 区切り・倍率の数字・押せない項目やボタンの上は None。
+    MenuCommand HitTest(float x, float y) const;
 
-    int selected_id = 0;
-
-    // CommandAt の結果。戻る/進むのボタンも項目と同じ ID の並びにある。
-    int hovered_id = 0;
-    std::optional<ZoomDirection> hovered_zoom;
+    MenuCommand selected = MenuCommand::None;
+    MenuCommand hovered = MenuCommand::None;
 
     std::vector<Item> items;
     NavRowLayout nav_layout{};

@@ -9,6 +9,9 @@
 struct ScrollTarget {
     int node = -1;       // -1 = 無効
     double offset = 0.0; // ノード先頭からのピクセル距離 (巨大な表の中では float の刻みが粗くなる大きさになる)
+    // 表の中なら、その行と行の上端からの距離。上の行の高さが変わっても同じ行を見せる。-1 = 表の外か、行の位置が未計測。
+    int row = -1;
+    double row_offset = 0.0;
 
     constexpr bool IsValid() const noexcept
     {
@@ -46,18 +49,15 @@ public:
         scroll_y_ = std::clamp(scroll_y_, 0.0, max_scroll);
     }
 
-    // 下端が scroll_y_ より下にある最初のノード。無ければ -1。
-    constexpr int FindFirstVisibleNode(const LayoutCache& cache) const noexcept
-    {
-        const int idx = FindFirstVisibleNodeIndex(cache, scroll_y_);
-        return idx < static_cast<int>(cache.size()) ? idx : -1;
-    }
-
     // scroll_target_ を明示設定する。scroll_y_ は更新しないので、
     // 呼び出し側は直後に ApplyScrollTarget を呼ぶか、レイアウト操作経由のフックで再評価されるのを待つ。
+    constexpr void SetScrollTarget(const ScrollTarget& target) noexcept
+    {
+        scroll_target_ = target;
+    }
     constexpr void SetScrollTarget(int node, double offset) noexcept
     {
-        scroll_target_ = { node, offset };
+        SetScrollTarget(ScrollTarget{ node, offset });
     }
 
     constexpr const ScrollTarget& GetScrollTarget() const noexcept
@@ -68,29 +68,44 @@ public:
     // scroll_target_ が有効な場合、現在のレイアウトキャッシュから scroll_y_ を再評価する。
     // max_scroll によるクランプは行わない（ClampScroll が担当する）。
     // 負値は NodeOffsetToScrollY 側で 0 に、node はキャッシュ末尾にクランプされる。
-    constexpr void ApplyScrollTarget(const LayoutCache& cache) noexcept
+    void ApplyScrollTarget(const LayoutCache& cache) noexcept
     {
-        if (!scroll_target_.IsValid()) {
+        const auto& t = scroll_target_;
+        if (!t.IsValid()) {
             return;
         }
-        scroll_y_ = NodeOffsetToScrollY(cache, scroll_target_.node, scroll_target_.offset);
+        double offset = t.offset;
+        if (const auto row = static_cast<size_t>(t.row); t.row >= 0) {
+            if (const auto* tl = TableGeometry(cache, t.node); tl && row < tl->row_count) {
+                offset = tl->row_cum_y[row] + std::min<double>(t.row_offset, tl->row_heights[row]);
+            }
+        }
+        scroll_y_ = NodeOffsetToScrollY(cache, t.node, offset);
     }
 
     // scroll_target_ が未設定なら、今の可視先頭ノードから合成する。レイアウト変化を挟む処理 (OnPaint / SettleViewport /
     // OnDeferredLayout 等) の直前に呼び、「見ている位置を保つ」挙動を target で表す。
-    constexpr void EnsureScrollTarget(const LayoutCache& cache) noexcept
+    void EnsureScrollTarget(const LayoutCache& cache) noexcept
     {
         if (!scroll_target_.IsValid()) {
             scroll_target_ = CurrentTarget(cache);
         }
+        else if (scroll_target_.row < 0) {
+            ResolveRow(scroll_target_, cache);
+        }
     }
 
-    // 可視先頭ノード基準の現在位置。ノードが無ければ node=-1, offset=scroll_y。
-    constexpr ScrollTarget CurrentTarget(const LayoutCache& cache) const noexcept
+    // 可視先頭ノード (下端が scroll_y_ より下にある最初のノード) 基準の現在位置。ノードが無ければ node=-1, offset=scroll_y。
+    ScrollTarget CurrentTarget(const LayoutCache& cache) const noexcept
     {
-        const int idx = FindFirstVisibleNode(cache);
-        const double top = idx >= 0 ? cache.Top(static_cast<size_t>(idx)) : 0.0;
-        return { idx, scroll_y_ - top };
+        const int idx = FindFirstVisibleNodeIndex(cache, scroll_y_);
+        const auto i = static_cast<size_t>(idx);
+        if (i >= cache.size()) {
+            return { -1, scroll_y_ };
+        }
+        ScrollTarget target{ idx, scroll_y_ - cache.Top(i) };
+        ResolveRow(target, cache);
+        return target;
     }
 
     // scroll_target_ を無効にし、クランプせずに書く。max_scroll が未確定な段階 (ファイルロード直後など) のシードに使う。
@@ -134,6 +149,21 @@ public:
     }
 
 private:
+    // node が計測済みの表なら、その幾何。
+    static const TableLayoutData* TableGeometry(const LayoutCache& cache, int node) noexcept
+    {
+        const auto i = static_cast<size_t>(node);
+        const auto* tl = i < cache.size() ? cache[i].table_layout() : nullptr;
+        return tl && tl->HasGeometry() ? tl : nullptr;
+    }
+    static void ResolveRow(ScrollTarget& target, const LayoutCache& cache) noexcept
+    {
+        if (const auto* tl = TableGeometry(cache, target.node)) {
+            target.row = tl->RowIndexAt(target.offset);
+            target.row_offset = target.row >= 0 ? target.offset - tl->row_cum_y[static_cast<size_t>(target.row)] : 0.0;
+        }
+    }
+
     double scroll_y_ = 0.0;
     ScrollTarget scroll_target_{};
     TextSelection selection_;

@@ -55,6 +55,12 @@ inline float NodeBoxPadBottom(const Node& node, const Theme& theme) noexcept
     return (node.type == NodeType::CodeBlock && !node.continues_next()) ? theme.code_block_padding : 0.0f;
 }
 
+// 本文の 1 行の高さ。
+inline float BodyLineHeight(const Theme& theme) noexcept
+{
+    return theme.font_size_body * BODY_LINE_HEIGHT_FACTOR;
+}
+
 // 図を描き終えるまで使うプレースホルダー高さ。
 inline float PlaceholderHeight(const Theme& theme) noexcept
 {
@@ -65,19 +71,13 @@ inline float PlaceholderHeight(const Theme& theme) noexcept
 // 本文 3 行ぶんは見せる (プレースホルダーの高さでは 2 行で切れる)。
 inline float ErrorPlaceholderHeight(const Theme& theme) noexcept
 {
-    return theme.font_size_body * BODY_LINE_HEIGHT_FACTOR * 3.0f;
+    return BodyLineHeight(theme) * 3.0f;
 }
 
-// 子ブロックも無い空 LI は bullet / checkbox だけの 1 行。
-inline float EmptyListItemHeight(const Theme& theme) noexcept
-{
-    return theme.font_size_body * std::max(TASK_CHECKBOX_HEIGHT_FACTOR, BODY_LINE_HEIGHT_FACTOR);
-}
-
-// テキストが空のノードの高さ。中身を子ブロックに持つ LI は 0 にする
+// テキストが空のノードの高さ。中身を子ブロックに持つ LI は 0 にし、子ブロックも無い LI は bullet / checkbox だけの 1 行にする。
 inline float EmptyTextNodeHeight(const Node& node, const Theme& theme) noexcept
 {
-    return IsEmptyListItemContainer(node) ? 0.0f : IsListItem(node) ? EmptyListItemHeight(theme)
+    return IsEmptyListItemContainer(node) ? 0.0f : IsListItem(node) ? BodyLineHeight(theme)
                                                                     : theme.paragraph_spacing;
 }
 
@@ -160,7 +160,7 @@ float EstimateNodeHeight(const Node& node, const Theme& theme, float node_width)
 void EstimateNodeHeights(std::span<const Node> nodes, LayoutCache& cache, const Theme& theme,
                          float content_width, std::stop_token stop_token);
 
-// 全ノードを dirty にして高さを推定値で更新し (EstimateInvisibleNodeHeight)、Y を組み直す。
+// 全ノードを dirty にして高さを推定値で更新し (RaiseHeightToEstimate)、Y を組み直す。
 void ReestimateNodeHeights(std::span<const Node> nodes, LayoutCache& cache, const Theme& theme, float content_width);
 
 // リロードで、中身が変わらないノード (FindUnchangedEnds) の計測結果を旧キャッシュから新キャッシュへ移す。
@@ -176,8 +176,8 @@ size_t CarryOverUnchanged(
 LayoutCache MakeEstimatedLayoutCache(std::span<const Node> nodes, const Theme& theme,
                                      float content_width = 0.0f, std::stop_token stop_token = {});
 
-// 不可視ノードに対し、現在の高さを下回らない範囲で推定値で更新する。図は触らない。
-void EstimateInvisibleNodeHeight(const Node& node, NodeLayoutEntry& entry, const Theme& theme, float node_width) noexcept;
+// 同じ幅で計測していないノードの高さを、推定値まで上げる (下げない)。図は触らない。
+void RaiseHeightToEstimate(const Node& node, NodeLayoutEntry& entry, const Theme& theme, float node_width) noexcept;
 
 // safe_exit_after は高さが変わった最後のノード。以降のノードは一定量のシフトで済むので、再計算をここまでに限る。
 void RecomputeYPositions(

@@ -4,43 +4,10 @@
 #include "ui_types.h"
 #include "theme.h"
 #include "ui_constants.h"
-#include <algorithm>
 #include <cstdint>
 #include <limits>
-#include <ranges>
+#include <span>
 #include <unordered_map>
-
-// テーブルの行/列ヒット判定。座標はテーブル原点 (エントリ上端 / base_x) からのローカル系。
-// 罫線の帰属は描画 (GenTable) に合わせる: 行 r は上罫線を含む [row_cum_y[r], row_cum_y[r+1])、
-// 列 c は左罫線を含む [col_cum_x[c] - border, col_cum_x[c+1] - border)。
-struct TableRowHit {
-    int row = -1;
-    double row_top = 0.0;
-};
-
-inline TableRowHit FindTableRow(const TableLayoutData& tl, double local_y) noexcept
-{
-    const int idx = tl.RowIndexAt(local_y);
-    if (idx < 0) {
-        return {};
-    }
-    return { idx, tl.row_cum_y[static_cast<size_t>(idx)] };
-}
-
-struct TableColHit {
-    int col;
-    float cell_left;
-};
-
-// テーブル左右の外側は端の列にクランプする。
-inline TableColHit FindTableCol(const TableLayoutData& tl, float local_x) noexcept
-{
-    const size_t col_count = tl.col_count;
-    const auto it = std::ranges::upper_bound(tl.col_cum_x, local_x + TABLE_BORDER_WIDTH);
-    const auto pos = static_cast<size_t>(std::ranges::distance(tl.col_cum_x.begin(), it));
-    const size_t idx = std::clamp(pos, size_t{ 1 }, col_count) - 1;
-    return { static_cast<int>(idx), tl.col_cum_x[idx] };
-}
 
 // 本文ペインの点。X は本文ペインの左端から、Y は文書の先頭から (DIP)。Y は float では刻みが粗くなる大きさになりうるので
 // double で持ち、当てるノードの上端との差にしてから float の局所座標にする。
@@ -90,14 +57,8 @@ struct HitResult {
 };
 
 HitResult HitTest(const MdPaneHitContext& ctx) noexcept;
-// HitTest と同じノードを返す。文字位置 (DirectWrite のヒットテストと UTF-16 変換) は求めない。
+// 点のあるノード。HitTest と違い、ノードの間や右の余白では近くのノードに寄せず -1 を返す。
 int HitNode(const MdPaneHitContext& ctx) noexcept;
-
-HitResult HitTestTable(
-    const Node& node, const NodeLayoutEntry& entry,
-    int node_index,
-    const Theme& theme,
-    float dip_x, double table_y, float h_scroll_x) noexcept;
 
 NavDirection NavButtonHitTest(float dip_x, float dip_y, const PaneRect& md_rect) noexcept;
 
@@ -106,6 +67,6 @@ OverlayButtonHit OverlayButtonHitTest(const MdPaneHitContext& ctx) noexcept;
 // マウスが node_index の図の画像の上にあり、その図に保存・コピー・拡大表示のボタンを出せるか。
 bool DiagramImageHitTest(const MdPaneHitContext& ctx, int node_index) noexcept;
 // node_index のブロック横スクロールバー (ヒット余白込み) 上か。
-bool BlockHScrollbarHitTest(const MdPaneHitContext& ctx, int node_index, float visible_width) noexcept;
+bool BlockHScrollbarHitTest(const MdPaneHitContext& ctx, int node_index) noexcept;
 
 } // namespace hit_test

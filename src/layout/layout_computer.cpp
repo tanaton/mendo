@@ -72,11 +72,13 @@ float GetSpacingAbove(const Node& node, const Theme& theme) noexcept
     switch (SpacingType(node)) {
     case NodeType::Heading:
         return theme.heading_spacing_above;
+    // 背景がはみ出す分を足して、前後のブロックとの間を保つ。
     case NodeType::CodeBlock:
+        return NodeBoxPadTop(node, theme);
     case NodeType::Diagram:
-        return theme.code_block_spacing_above;
+        return theme.block_spacing_above;
     case NodeType::Paragraph:
-        return node.quote_depth > 0 ? theme.code_block_spacing_above : 0.0f;
+        return node.quote_depth > 0 ? theme.block_spacing_above : 0.0f;
     case NodeType::ListItem:
     case NodeType::TaskListItem:
     case NodeType::HorizontalRule:
@@ -96,8 +98,9 @@ float GetSpacingBelow(const Node& node, const Theme& theme) noexcept
         // h1/h2 は下線を描くため、下線と次行の余白を確保すべく大きめの値を返す。
         return (node.heading_level <= 2) ? theme.heading_spacing_below_h1h2 : theme.heading_spacing_below;
     case NodeType::CodeBlock:
+        return theme.paragraph_spacing + NodeBoxPadBottom(node, theme);
     case NodeType::Diagram:
-        return theme.paragraph_spacing + theme.code_block_spacing_above;
+        return theme.paragraph_spacing + theme.block_spacing_above;
     case NodeType::ListItem:
     case NodeType::TaskListItem:
         return IsEmptyListItemContainer(node) ? 0.0f : theme.list_item_spacing;
@@ -134,16 +137,15 @@ void ComputeColumnWidths(std::vector<float>& out, std::span<const float> natural
 
 bool ComputeTableColumnWidths(std::vector<float>& out, const TableLayoutData& tl, float max_width)
 {
-    const float borders_width = (static_cast<float>(tl.col_count) + 1.0f) * TABLE_BORDER_WIDTH;
-    const float paddings_width = static_cast<float>(tl.col_count) * TABLE_CELL_PADDING * 2.0f;
-    ComputeColumnWidths(out, tl.natural_col_widths, tl.min_col_widths, max_width - borders_width - paddings_width);
+    const float frame_width = static_cast<float>(tl.col_count) * tl.ColumnFrame() + TABLE_BORDER_WIDTH;
+    ComputeColumnWidths(out, tl.natural_col_widths, tl.min_col_widths, max_width - frame_width);
     // 列幅を配列に作ってから前の列幅と比べる。作らずに比べても、幅を変えるたびの差は表 1 つあたりわずかしか無い。
     return out != tl.col_widths;
 }
 
 float EstimateNodeHeight(const Node& node, const Theme& theme, float node_width) noexcept
 {
-    const float line_height = theme.font_size_body * BODY_LINE_HEIGHT_FACTOR;
+    const float line_height = BodyLineHeight(theme);
     switch (node.type) {
     case NodeType::Heading:
         return theme.GetHeadingSize(node.heading_level) * 1.5f;
@@ -207,7 +209,7 @@ void ReestimateNodeHeights(std::span<const Node> nodes, LayoutCache& cache, cons
     AccumulateTops(nodes, cache, theme, 0, nodes.size(), y, [&](size_t i) {
         auto& entry = cache[i];
         entry.layout_dirty = true;
-        EstimateInvisibleNodeHeight(nodes[i], entry, theme, NodeContentWidth(nodes[i], theme, content_width));
+        RaiseHeightToEstimate(nodes[i], entry, theme, NodeContentWidth(nodes[i], theme, content_width));
         return entry.height;
     });
 }
@@ -240,7 +242,7 @@ LayoutCache MakeEstimatedLayoutCache(std::span<const Node> nodes, const Theme& t
     return cache;
 }
 
-void EstimateInvisibleNodeHeight(const Node& node, NodeLayoutEntry& entry, const Theme& theme, float node_width) noexcept
+void RaiseHeightToEstimate(const Node& node, NodeLayoutEntry& entry, const Theme& theme, float node_width) noexcept
 {
     // 図の高さは寸法が届いた時点で DiagramNodeHeight が決める。推定で上書きすると図が後続ノードへはみ出すので触らない。
     if (node.type == NodeType::Diagram) {

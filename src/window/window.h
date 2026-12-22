@@ -40,12 +40,22 @@ private:
     LRESULT HitTestTitleBar(POINT pt) const noexcept;
     // マウス系のメッセージでなければ nullopt。
     std::optional<LRESULT> TryHandleMouseMessage(UINT msg, WPARAM wParam, LPARAM lParam);
+    // ホバーを出している場所。最大化ボタンは HTMAXBUTTON なので、非クライアントのメッセージで動く。
+    enum class HoverArea : uint8_t {
+        None,
+        Client,
+        MaximizeButton,
+    };
+    void EnterHover(HoverArea area);
+    void LeaveHover(HoverArea area);
     void OnContextMenu(int screen_x, int screen_y);
     POINT KeyboardContextMenuPoint() const;
     void OnSize(WPARAM wParam, LPARAM lParam);
     void UpdateDwmFrame();
     void InitSystemMenu();
     void ResetWindowPlacement();
+    // monitor の作業領域の中央に、既定の大きさで置く。
+    void PlaceAtDefault(HMONITOR monitor);
     void SaveWindowPlacement();
     bool RestoreWindowPlacement(int nCmdShow);
 
@@ -62,8 +72,8 @@ private:
 
     HWND hwnd_ = nullptr;
     HWND search_edit_ = nullptr;
-    bool tracking_mouse_ = false; // TME_LEAVE は WM_MOUSELEAVE を 1 回送ると解除されるので、再登録の要否を覚える
-    bool was_minimized_ = false;  // 直前が最小化状態だったかのフラグ（復元時の同期描画ガード用）
+    HoverArea hover_area_ = HoverArea::None;
+    bool was_minimized_ = false; // 直前が最小化状態だったかのフラグ（復元時の同期描画ガード用）
 
     ConfigService& config_;
     std::unique_ptr<App> app_;

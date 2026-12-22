@@ -527,6 +527,12 @@ void MoveSplitterDrag(ReduceContext& c, PaneTarget pane, float dip_x)
     Invalidate(c);
 }
 
+void SetSelectionAnchor(ViewState& view, int node, uint32_t pos) noexcept
+{
+    view.anchor_node = node;
+    view.anchor_pos = pos;
+}
+
 void MoveTextSelectionDrag(ReduceContext& c, const left_drag::TextSelect& drag, int node_index, uint32_t text_pos)
 {
     if (node_index < 0) {
@@ -615,12 +621,31 @@ void On(ReduceContext& c, const TextSelectionStartedAction& a)
     if (a.node_index < 0) {
         return;
     }
-    auto& viewport = c.state.view.viewport;
-    const bool had_selection = viewport.GetSelection().active();
+    auto& view = c.state.view;
+    auto& viewport = view.viewport;
+    const TextSelection selection = viewport.GetSelection();
+    const bool had_selection = selection.active();
+    if (a.extend && view.anchor_node < 0 && had_selection) {
+        SetSelectionAnchor(view, selection.start_node, selection.start_pos);
+    }
+    if (a.extend && view.anchor_node >= 0) {
+        const left_drag::TextSelect drag{ .node = view.anchor_node, .pos = view.anchor_pos, .click_x = a.click_x, .click_y = a.click_y };
+        view.drag = drag;
+        MoveTextSelectionDrag(c, drag, a.node_index, a.text_pos);
+        return;
+    }
     viewport.ClearSelection();
-    c.state.view.drag = left_drag::TextSelect{ .node = a.node_index, .pos = a.text_pos, .click_x = a.click_x, .click_y = a.click_y };
+    SetSelectionAnchor(view, a.node_index, a.text_pos);
+    view.drag = left_drag::TextSelect{ .node = a.node_index, .pos = a.text_pos, .click_x = a.click_x, .click_y = a.click_y };
     if (had_selection) {
         Invalidate(c);
+    }
+}
+
+void On(ReduceContext& c, const SelectionScrollAction& a)
+{
+    if (c.state.view.IsSelectingText()) {
+        c.state.view.viewport.DirectScrollBy(a.delta, MdMaxScroll(c.state));
     }
 }
 
@@ -702,6 +727,16 @@ void ScrollToCurrentMatch(ReduceContext& c)
 
     if (match_y < scroll_y || match_y + match_h > effective_bottom) {
         viewport.ScrollTo(match_y - visible_height / 3.0f, range.max_scroll);
+    }
+
+    // 横スクロールする表とコードブロックでは、横に隠れたマッチも見える位置まで動かす。
+    if (const auto geom = ResolveBlockHScrollGeometry(c.state, match.node_index); geom.can_scroll()) {
+        const float text_x = layout::NodeTextXOffset(c.state.document.doc.GetNodes()[match.node_index], *c.state.theme);
+        const auto [left, right] = entry.GetMatchXRange(match.table_row, match.table_col, match.start_w, match.length_w);
+        const float scroll_x = c.state.view.GetBlockScrollX(geom);
+        if (text_x + left < scroll_x || text_x + right > scroll_x + geom.visible_width) {
+            SetBlockScrollX(c, text_x + left - geom.visible_width / 3.0f, geom);
+        }
     }
 }
 
@@ -865,6 +900,7 @@ void On(ReduceContext& c, const OpenDirectoryAction& a)
 void On(ReduceContext& c, const SelectAllAction&)
 {
     c.state.view.viewport.SelectAll(c.state.document.doc.GetNodes());
+    SetSelectionAnchor(c.state.view, -1, 0);
     Invalidate(c);
 }
 
@@ -879,6 +915,22 @@ void On(ReduceContext& c, const SelectWordAction& a)
         return;
     }
     c.state.view.viewport.SetSelection(TextSelection::MakeOrdered(static_cast<int>(wb.start_node), wb.start, static_cast<int>(wb.end_node), wb.end));
+    SetSelectionAnchor(c.state.view, static_cast<int>(wb.start_node), wb.start);
+    Invalidate(c);
+}
+
+void On(ReduceContext& c, const SelectLineAction& a)
+{
+    const Node* node = NodeAt(c.state.document.doc.GetNodes(), a.node_index);
+    if (!node) {
+        return;
+    }
+    const auto line = FindLineBoundaries(*node, a.text_pos);
+    if (!line.found()) {
+        return;
+    }
+    c.state.view.viewport.SetSelection(TextSelection::MakeOrdered(a.node_index, line.start, a.node_index, line.end));
+    SetSelectionAnchor(c.state.view, a.node_index, line.start);
     Invalidate(c);
 }
 
@@ -941,7 +993,7 @@ void On(ReduceContext& c, const ZoomAction& a)
     // サイドペインは別に倍率を持つので、幅・スクロール位置もペイン配置もそのまま。
     if (anchor.IsValid()) {
         // offset もズーム比でスケールしないと、ノード内の同じ位置が可視先頭に残らない。
-        c.state.view.viewport.SetScrollTarget(anchor.node, anchor.offset * zoom_ratio);
+        c.state.view.viewport.SetScrollTarget({ anchor.node, anchor.offset * zoom_ratio, anchor.row, anchor.row_offset * zoom_ratio });
     }
     PushEffect(c.effects, effect::ApplyZoom{});
 }
@@ -1050,6 +1102,7 @@ void ResetPerNodeTransientState(ReduceContext& c)
 {
     auto& view = c.state.view;
     view.viewport.ClearSelection();
+    SetSelectionAnchor(view, -1, 0);
     view.block_scroll_x.clear();
     view.hover = {};
     view.active_toc_index = -1;
@@ -1091,7 +1144,32 @@ void On(ReduceContext& c, const DocumentReloadedAction& a)
     c.emit_scroll_effects = false;
     // ReloadSettledAction の検索し直しが終わるまで、変わらなかったノードのハイライトと件数を残す。
     c.state.search.search_state.KeepMatchesOfUnchangedNodes(a.unchanged);
+    auto& view = c.state.view;
+    auto block_scroll_x = std::exchange(view.block_scroll_x, {});
+    TextSelection selection = view.viewport.GetSelection();
     ResetPerNodeTransientState(c);
+    // 横スクロールは新しい番号へ移して残す。変わった範囲も、ノードの数が同じなら同じブロックの編集とみなす (量は使うときに
+    // 範囲へ収める)。
+    if (a.unchanged.old_count == a.unchanged.new_count) {
+        view.block_scroll_x = std::move(block_scroll_x);
+    }
+    else {
+        for (const auto& [node, x] : block_scroll_x) {
+            if (const auto mapped = a.unchanged.MapUnchanged(static_cast<size_t>(node))) {
+                view.block_scroll_x[static_cast<int>(*mapped)] = x;
+            }
+        }
+    }
+    // 選択は、両端のノードが変わらなければ残す。
+    if (selection.active()) {
+        const auto start = a.unchanged.MapUnchanged(static_cast<size_t>(selection.start_node));
+        const auto end = a.unchanged.MapUnchanged(static_cast<size_t>(selection.end_node));
+        if (start && end) {
+            selection.start_node = static_cast<int>(*start);
+            selection.end_node = static_cast<int>(*end);
+            view.viewport.SetSelection(selection);
+        }
+    }
     // 直前の移動先 (ノード基準) は旧文書のもの。捨ててピクセル位置で固定する。
     c.state.view.viewport.SetScrollY(a.scroll_y);
 }

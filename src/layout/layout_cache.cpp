@@ -62,6 +62,12 @@ int TableLayoutData::RowIndexAt(double local_y) const noexcept
     return static_cast<int>(idx);
 }
 
+size_t TableLayoutData::ColIndexAt(float local_x) const noexcept
+{
+    const auto it = std::ranges::upper_bound(col_cum_x, local_x + TABLE_BORDER_WIDTH);
+    return std::clamp(static_cast<size_t>(it - col_cum_x.begin()), size_t{ 1 }, static_cast<size_t>(col_count)) - 1;
+}
+
 std::pair<double, float> NodeLayoutEntry::GetMatchYRange(
     int table_row, int table_col, uint32_t text_offset_w, double entry_text_top) const noexcept
 {
@@ -80,7 +86,7 @@ std::pair<double, float> NodeLayoutEntry::GetMatchYRange(
         }
         if (layout != nullptr) {
             // 行上端からセル本文までの差だけ足す (行上端は float に収まらない大きさになりうる)。
-            base_y += TableCellTextOrigin(0.0f, 0.0f).y;
+            base_y += tl->cell_padding;
         }
     }
     else {
@@ -94,6 +100,26 @@ std::pair<double, float> NodeLayoutEntry::GetMatchYRange(
         }
     }
     return { base_y, fallback_h };
+}
+
+std::pair<float, float> NodeLayoutEntry::GetMatchXRange(int table_row, int table_col, uint32_t text_offset_w, uint32_t length_w) const noexcept
+{
+    IDWriteTextLayout* layout = text_layout();
+    float left = 0.0f;
+    if (const auto* tl = table_layout(); tl && static_cast<size_t>(table_row) < tl->row_count && static_cast<size_t>(table_col) < tl->col_count) {
+        left = tl->CellTextOrigin(tl->col_cum_x[static_cast<size_t>(table_col)], 0.0f).x;
+        layout = tl->GetCellLayout(static_cast<size_t>(table_row), static_cast<size_t>(table_col));
+    }
+    if (!layout || length_w == 0) {
+        return { left, left };
+    }
+    float begin = 0.0f;
+    float end = 0.0f;
+    float y = 0.0f;
+    DWRITE_HIT_TEST_METRICS metrics{};
+    layout->HitTestTextPosition(text_offset_w, FALSE, &begin, &y, &metrics);
+    layout->HitTestTextPosition(text_offset_w + length_w - 1, TRUE, &end, &y, &metrics);
+    return { left + std::min(begin, end), left + std::max(begin, end) };
 }
 
 // ---------- LayoutCache helpers ----------

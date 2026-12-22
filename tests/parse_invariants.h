@@ -49,7 +49,7 @@ private:
 // runs は start 昇順・非重複で text_size 以内 (AppendInlineHtml / レイアウトの二分探索の前提)。
 // 利用側は runs の隙間を既定スタイルとして扱うので、装飾もリンクも無い run と空の run は作らない
 // (4096 個の上限を無駄に消費し、レイアウト時に run ごとの UTF-16 位置の数え直しが走る)。
-// 画像の run は src を持ち、画像の最初の run には始まりの印がある (印の無い run は直前の同じ画像の run に続く)。
+// 画像の run は src を持つ。alt は平文なので、画像 1 枚が 1 つの run になる。
 // owner はリンク URL と画像の src を引くノード (表のセルは表のノード)。
 inline void CheckRuns(ViolationSink& sink, size_t node_index, std::string_view where,
                       std::span<const TextRun> runs, size_t text_size, const Node& owner)

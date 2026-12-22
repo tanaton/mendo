@@ -192,7 +192,7 @@ protected:
     {
         const size_t i = doc_.GetTableNodeIndices().front();
         const NodeTableData& tbl = *doc_.GetNodes()[i].table_data();
-        auto& tl = cache_[i].set_table_layout(std::make_unique<TableLayoutData>(tbl.row_count, tbl.col_count, false));
+        auto& tl = cache_[i].set_table_layout(std::make_unique<TableLayoutData>(tbl.row_count, tbl.col_count, false, 8.0f));
         std::ranges::fill(tl.row_heights, row_height);
         std::ranges::fill(tl.col_widths, 100.0f);
         tl.CommitGeometry(kContentWidth);

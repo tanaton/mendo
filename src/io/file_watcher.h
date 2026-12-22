@@ -1,6 +1,8 @@
 #pragma once
+#include "file_io.h"
 #include "win_handle.h"
 #include "worker_latch.h"
+#include <algorithm>
 #include <functional>
 #include <cstddef>
 #include <cstdint>
@@ -118,6 +120,17 @@ public:
     // 別の文書を開いた。登録した画像を外し、フォルダの読み取りは次の文書のために残す (同じフォルダの文書を渡り歩くたびに
     // 開き直さない)。残したフォルダは、枠が埋まったときに前に使った順にやめる。開けなかったフォルダは次の文書で開き直す。
     void ForgetPaths() noexcept;
+    // 開けなかったフォルダと、途中で読めなくなったフォルダを忘れ、次の Watch で開き直させる。忘れたフォルダがあれば true。
+    bool ForgetClosedFolders() noexcept
+    {
+        return std::erase_if(folders_, [](const Folder& f) { return !f.opening && !f.read; }) > 0;
+    }
+    // abs_path のフォルダを監視しているか、開いている途中か。
+    bool HasFolderOf(const std::wstring& abs_path) const
+    {
+        const auto dir = path_util::ParentDirectory(abs_path);
+        return std::ranges::any_of(folders_, [&](const Folder& f) { return path_util::iequal(f.dir, dir); });
+    }
     // 待つイベントを out に入れ、その数を返す。out は kMaxEvents 以上。
     size_t EventHandles(std::span<HANDLE> out) const noexcept;
     // 届いた通知を調べ、更新された画像 (Watch に渡したパス) を changed に足す。同じパスが重なる (1 回の保存で通知が続く)。
@@ -143,7 +156,10 @@ private:
     // worker が結果を置く受け箱。worker のタスクが共有して持つので、監視より長生きできる。
     // 知らせは投函ではなくイベントにする (フォルダの通知と同じ待ちに載せる)。
     struct Inbox {
-        void Put(WorkerResult result);
+        Inbox()
+        {
+            results.SetWake([this] { SetEvent(event.get()); });
+        }
         std::vector<WorkerResult> Take();
 
         PostedInbox<WorkerResult> results;

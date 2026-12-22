@@ -6,7 +6,6 @@
 #include <concepts>
 #include <cstdint>
 #include <iterator>
-#include <type_traits>
 #include <utility>
 
 namespace kw = syntax_keywords;
@@ -71,10 +70,10 @@ constexpr size_t SkipWhile(std::string_view text, size_t pos, Pred pred) noexcep
 }
 
 // 識別子先頭文字: ASCII 英字 + '_' に加え、CJK 等の非 ASCII (UTF-8 の 0x80 以上の byte) も許可する。
-// char は signed のため unsigned 比較を明示しないと非 ASCII が負値で弾かれる。
+// char は signed なので、unsigned に直して比べないと非 ASCII が負の値で弾かれる。
 constexpr bool IsIdentStart(char c) noexcept
 {
-    return IsAsciiAlpha(c) || c == '_' || static_cast<std::make_unsigned_t<char>>(c) >= 0x80;
+    return IsAsciiAlpha(c) || c == '_' || static_cast<unsigned char>(c) >= 0x80;
 }
 
 inline constexpr CharSet kIdentChars{ [](char c) static noexcept { return IsIdentStart(c) || IsAsciiDigit(c); } };
@@ -101,18 +100,31 @@ constexpr size_t SkipToEol(std::string_view text, size_t pos) noexcept
     return p == npos ? text.size() : p;
 }
 
+// pos 以降の最初の close の直後。無ければ text.size()。
+constexpr size_t SkipPast(std::string_view text, size_t pos, std::string_view close) noexcept
+{
+    const auto p = text.find(close, pos);
+    return p == npos ? text.size() : p + close.size();
+}
+
+// text[pos]。末尾を越えていれば '\0' (どの言語の記号でも識別子の文字でもない)。
+constexpr char CharAt(std::string_view text, size_t pos) noexcept
+{
+    return pos < text.size() ? text[pos] : '\0';
+}
+
 constexpr size_t SkipChars(std::string_view text, size_t pos, CharSet chars) noexcept
 {
     return SkipWhile(text, pos, [chars](char c) { return chars.contains(c); });
 }
 
 // posから始まる文字列リテラルをスキャン（posは開始引用符を指す）。
-// 閉じ引用符の次の位置を返す（未終端の場合はテキストの末尾。allow_multiline が false なら改行の位置）。
-constexpr size_t ScanString(std::string_view text, size_t pos, char quote, bool allow_multiline, bool handle_escape = true) noexcept
+// 閉じ引用符の次の位置を返す（未終端の場合はテキストの末尾。allow_multiline が false なら改行の位置）。escape が '\0' ならエスケープは無い。
+constexpr size_t ScanString(std::string_view text, size_t pos, char quote, bool allow_multiline, char escape = '\\') noexcept
 {
     size_t i = pos + 1;
     while (i < text.size()) {
-        if (handle_escape && text[i] == '\\') {
+        if (escape != '\0' && text[i] == escape) {
             i = std::min(i + 2, text.size());
         }
         else if (text[i] == quote) {
@@ -186,8 +198,9 @@ constexpr size_t ScanTripleQuote(std::string_view text, size_t pos, char quote, 
 }
 
 // posから始まる数値リテラルをスキャン。桁区切りは C++ の ' と、Rust / Java / Python 等の _ を受け付ける。' が値の後ろの演算子に
-// なる言語 (MATLAB の 2' は転置) は QuoteSeparator を偽にして、' の手前で数値を終える。
-template <bool QuoteSeparator = true>
+// なる言語 (MATLAB の 2' は転置) は QuoteSeparator を偽にして、' の手前で数値を終える。続く英数字は接尾辞 (42ULL・10usize・1.5m) と
+// みなす。数値の直後にコマンドを書ける Vim (:10,20s/a/b/) は WordSuffix を偽にする。
+template <bool QuoteSeparator = true, bool WordSuffix = true>
 constexpr size_t ScanNumber(std::string_view text, size_t pos) noexcept
 {
     static constexpr auto with_separators = [](std::string_view digits) consteval {
@@ -198,31 +211,33 @@ constexpr size_t ScanNumber(std::string_view text, size_t pos) noexcept
     static constexpr CharSet kOctDigits{ "01234567_" };
     static constexpr CharSet kDecDigitsSep = with_separators("0123456789");
     static constexpr CharSet kDecDigits{ "0123456789" };
-    static constexpr CharSet kIntSuffix{ "uUlL" };
-    // 'n' は JS BigInt、'd' / 'm' は Java / C# の double / decimal、'i' / 'j' は虚数 (MATLAB・Python・Go・C++ の std::complex)
-    static constexpr CharSet kNumSuffix{ "fFlLuUndDmMiIjJ" };
+    static constexpr CharSet kSuffix{ [](char c) static { return WordSuffix && ascii_util::IsAsciiWordChar(c); } };
 
     size_t i = pos;
 
     if (i + 1 < text.size() && text[i] == '0') {
         const char next = text[i + 1];
         if (next == 'x' || next == 'X') {
-            i = SkipChars(text, i + 2, kHexDigits);
-            return SkipChars(text, i, kIntSuffix);
+            return SkipChars(text, SkipChars(text, i + 2, kHexDigits), kSuffix);
         }
         if (next == 'b' || next == 'B') {
-            return SkipChars(text, i + 2, kBinDigits);
+            return SkipChars(text, SkipChars(text, i + 2, kBinDigits), kSuffix);
         }
         if (next == 'o' || next == 'O') {
-            return SkipChars(text, i + 2, kOctDigits);
+            return SkipChars(text, SkipChars(text, i + 2, kOctDigits), kSuffix);
         }
     }
 
     i = SkipChars(text, i, kDecDigitsSep);
 
-    // 範囲の 0..10 や MATLAB の行を続ける 3... の . は数値に含めない。
-    if (i < text.size() && text[i] == '.' && (i + 1 == text.size() || text[i + 1] != '.')) {
-        i = SkipChars(text, i + 1, kDecDigitsSep);
+    // 範囲の 0..10 や MATLAB の行を続ける 3...、メンバーの 16.dp や 1.max(2) の . は数値に含めない (1.f や 1.e5 は含める)。
+    if (i < text.size() && text[i] == '.') {
+        const char next = CharAt(text, i + 1);
+        const char after = CharAt(text, i + 2);
+        const bool member = IsIdentStart(next) && IsIdentChar(after) && !((next == 'e' || next == 'E') && IsAsciiDigit(after));
+        if (next != '.' && !member) {
+            i = SkipChars(text, i + 1, kDecDigitsSep);
+        }
     }
 
     if (i < text.size() && (text[i] == 'e' || text[i] == 'E')) {
@@ -233,7 +248,7 @@ constexpr size_t ScanNumber(std::string_view text, size_t pos) noexcept
         i = SkipChars(text, i, kDecDigits);
     }
 
-    return SkipChars(text, i, kNumSuffix);
+    return SkipChars(text, i, kSuffix);
 }
 
 constexpr bool IsBlank(char c) noexcept
@@ -241,7 +256,7 @@ constexpr bool IsBlank(char c) noexcept
     return c == ' ' || c == '\t';
 }
 
-constexpr bool IsMarkupSpace(char c) noexcept
+constexpr bool IsBlankOrNewline(char c) noexcept
 {
     return IsBlank(c) || c == '\n';
 }
@@ -249,8 +264,7 @@ constexpr bool IsMarkupSpace(char c) noexcept
 // end の後に空白を挟んで '(' が続くか。たいていは空白が無いので、すぐ下の文字だけを見て終わる。
 constexpr bool IsFollowedByParen(std::string_view text, size_t end) noexcept
 {
-    const size_t i = SkipWhile(text, end, IsBlank);
-    return i < text.size() && text[i] == '(';
+    return CharAt(text, SkipWhile(text, end, IsBlank)) == '(';
 }
 
 // 行頭の判定を崩さない文字。cmd の @ (エコーの抑止) の後の rem と :: もコメントになる。
@@ -285,9 +299,9 @@ constexpr size_t SkipToLogicalEol(std::string_view text, size_t pos) noexcept
 // エスケープが引用符の二重化 ("" や '') だけの文字列をスキャン（pos は開始引用符を指す）。
 constexpr size_t ScanDoubledQuoteString(std::string_view text, size_t pos, char quote, bool allow_multiline) noexcept
 {
-    size_t end = ScanString(text, pos, quote, allow_multiline, false);
+    size_t end = ScanString(text, pos, quote, allow_multiline, '\0');
     while (end < text.size() && text[end] == quote && text[end - 1] == quote) {
-        end = ScanString(text, end, quote, allow_multiline, false);
+        end = ScanString(text, end, quote, allow_multiline, '\0');
     }
     return end;
 }
@@ -346,56 +360,129 @@ constexpr size_t ScanMatlabBlockComment(std::string_view text, size_t eol) noexc
     return text.size();
 }
 
-// pos (開始ペアの最初の文字) からのブロックコメントをスキャンし、閉じペアの次の位置を返す。未終端なら text.size()。
-constexpr size_t ScanBlockComment(std::string_view text, size_t pos, char close1, char close2) noexcept
+// UTF-8 の 1 コードポイント分進めた位置（後続バイトを読み飛ばす）。pos < text.size() であること。
+constexpr size_t NextCodePoint(std::string_view text, size_t pos) noexcept
 {
-    // close1 はソース中で比較的レアな文字（'*' や '#'）なので、find で間引いてから close2 を確認する。
-    size_t i = pos + 2;
-    while (true) {
-        const auto p = text.find(close1, i);
-        if (p == npos || p + 1 >= text.size()) {
-            return text.size();
-        }
-        if (text[p + 1] == close2) {
-            return p + 2;
-        }
-        i = p + 1;
-    }
+    return SkipWhile(text, pos + 1, [](char c) static noexcept { return (static_cast<unsigned char>(c) & 0xC0) == 0x80; });
 }
 
-enum class TripleQuote : uint8_t {
+// 文字リテラル 'a' / '\n' / '\'' の終端。' が識別子の一部 (Haskell の foldl')、型レベルの昇格 ('True)、Rust のライフタイム ('a) なら npos。
+constexpr size_t ScanCharLiteral(std::string_view text, size_t pos) noexcept
+{
+    constexpr size_t kMaxEscapeLength = 12; // '\x10FFFF' 等
+    if (pos + 1 >= text.size() || text[pos + 1] == '\n' || text[pos + 1] == '\'') {
+        return npos;
+    }
+    if (text[pos + 1] == '\\') {
+        // バックスラッシュ直後の 1 文字はエスケープの一部 ('\'' の 2 個目の ' を閉じと見ない)
+        const auto window = text.substr(0, std::min(text.size(), pos + kMaxEscapeLength + 1));
+        const size_t close = pos + 3 <= window.size() ? window.find('\'', pos + 3) : npos;
+        if (close == npos || text.substr(pos, close - pos).contains('\n')) {
+            return npos;
+        }
+        return close + 1;
+    }
+    const size_t after = NextCodePoint(text, pos + 1);
+    return after < text.size() && text[after] == '\'' ? after + 1 : npos;
+}
+
+// Bash の引用符。行をまたぎ、'...' の中の \ はエスケープにならない。閉じが無ければ行末まで (don't の ' が残りを全部文字列にしないように)。
+constexpr size_t ScanShellQuote(std::string_view text, size_t pos) noexcept
+{
+    const char quote = text[pos];
+    const char escape = quote == '"' ? '\\' : '\0';
+    const size_t end = ScanString(text, pos, quote, true, escape);
+    return end > pos + 1 && text[end - 1] == quote ? end : ScanString(text, pos, quote, false, escape);
+}
+
+// pos の / が JavaScript の正規表現を始めるなら、フラグまで含めた終端。割り算や JSX の </a>・/> なら npos。前の文字で見分ける。
+constexpr size_t ScanJsRegex(std::string_view text, size_t begin, size_t pos) noexcept
+{
+    size_t prev = pos;
+    while (prev > begin && IsBlankOrNewline(text[prev - 1])) {
+        prev--;
+    }
+    if (const auto before = text.substr(begin, prev - begin); !before.empty()) {
+        static constexpr CharSet kOperandPositions{ "(,=:[!&|?{;" };
+        if (!kOperandPositions.contains(before.back()) && !before.ends_with("=>") && !before.ends_with("return")) {
+            return npos;
+        }
+    }
+    // 閉じない [ が並ぶ行で、/ ごとに行末まで読まない。
+    constexpr size_t kMaxLength = 1024;
+    const size_t limit = std::min(text.size(), pos + kMaxLength);
+    bool in_class = false;
+    for (size_t i = pos + 1; i < limit && text[i] != '\n'; ++i) {
+        if (text[i] == '\\' && CharAt(text, i + 1) != '\n') {
+            ++i;
+        }
+        else if (text[i] == '[' || text[i] == ']') {
+            in_class = text[i] == '[';
+        }
+        else if (text[i] == '/' && !in_class) {
+            return SkipWhile(text, i + 1, IsAsciiAlpha<char>);
+        }
+    }
+    return npos;
+}
+
+// プリプロセッサ行の終端。引用符の外の // と /* の手前で終え、残りはコメントとして読ませる。
+constexpr size_t ScanPreprocessorLine(std::string_view text, size_t pos) noexcept
+{
+    const auto line = text.substr(0, SkipToLogicalEol(text, pos));
+    for (size_t i = line.find_first_of("\"'/", pos); i != npos; i = line.find_first_of("\"'/", i)) {
+        if (line[i] != '/') {
+            i = ScanString(line, i, line[i], false);
+        }
+        else if (const char next = CharAt(line, i + 1); next == '/' || next == '*') {
+            return TrimEnd(line, pos, i);
+        }
+        else {
+            ++i;
+        }
+    }
+    return line.size();
+}
+
+// 改行をまたげる文字列。
+enum class MultilineQuote : uint8_t {
     None,
-    Escaped, // \ をエスケープにする（Python・Java・Swift）
-    Raw,     // \ をエスケープにしない（Kotlin の raw string と C# 11 の raw string literal。C# の 4 つ以上の " で囲む形も 3 つで閉じる）
+    Escaped, // \ をエスケープにする
+    Raw,     // \ をエスケープにしない
 };
 
 struct LexerConfig {
-    bool line_comment_slash = false;              // //
-    bool block_comment = false;                   // /* */
-    bool hash_comment = false;                    // #
-    bool hash_comment_word_start = false;         // # が単語の先頭にあるときだけコメント (Bash の $# や ${#a} を除く)
-    bool preprocessor = false;                    // 行頭の#
-    TripleQuote triple_quote = TripleQuote::None; // """ '''
-    bool raw_string = false;                      // C++ R"(...)"
-    bool backtick_string = false;                 // `
-    bool angle_block_comment = false;             // <# #>
-    bool double_colon_comment = false;            // ::
-    bool rem_comment = false;                     // REM
-    bool case_insensitive = false;                // 大文字小文字を区別しないキーワードマッチング
-    bool skip_single_quote = false;               // 'を文字列デリミタとして扱わない
-    bool raw_backtick = false;                    // エスケープなしのバッククォート文字列（Go・SQL）
-    bool dash_dash_comment = false;               // --
-    bool verbatim_at_string = false;              // C# の @"..." と @$"..."（\ はエスケープでなく "" が引用符）
-    bool hash_attribute_bracket = false;          // #[ はコメントでなく属性（PHP 8）
-    bool dollar_variable = false;                 // $class や $list は変数名なのでキーワードにしない（PHP）
-    bool ruby_block_comment = false;              // 行頭の =begin ... =end
-    bool backslash_line_string = false;           // \\ から行末までの複数行文字列の 1 行（Zig）
-    bool at_builtin = false;                      // @import 等の組み込み関数（Zig）
-    bool lua_long_bracket = false;                // [[ ]] / [==[ ]==] の長文字列と --[[ ]] の長コメント（Lua）
-    bool matlab_comment = false;                  // % と # の行コメントと、行に単独の %{ ... %} / #{ ... #}（MATLAB・Octave）
-    bool quote_transpose = false;                 // 値の直後の ' は文字列でなく転置の演算子（MATLAB）
-    bool doubled_quote_string = false;            // 文字列の引用符は二重化 ('' や "") で書き、\ をエスケープにしない（MATLAB）
-    bool ellipsis_comment = false;                // 行を続ける ... の後ろは行末までコメント（MATLAB）
+    bool line_comment_slash = false;      // //
+    bool block_comment = false;           // /* */
+    bool hash_comment = false;            // #
+    bool hash_comment_word_start = false; // # が単語の先頭にあるときだけコメント (Bash の $# や ${#a} を除く)
+    bool preprocessor = false;            // 行頭の#
+    // """ と '''。Raw は Kotlin の raw string と C# 11 の raw string literal (C# の 4 つ以上の " で囲む形も 3 つで閉じる)
+    MultilineQuote triple_quote = MultilineQuote::None;
+    bool raw_string = false;                        // C++ R"(...)"
+    MultilineQuote backtick = MultilineQuote::None; // `...`。Raw は Go と SQL
+    bool angle_block_comment = false;               // <# #>
+    bool cmd_comment = false;                       // 行頭の :: と rem（cmd）
+    bool case_insensitive = false;                  // 大文字小文字を区別しないキーワードマッチング
+    bool skip_single_quote = false;                 // 'を文字列デリミタとして扱わない
+    bool dash_dash_comment = false;                 // --
+    bool verbatim_at_string = false;                // C# の @"..." と @$"..."（\ はエスケープでなく "" が引用符）
+    bool hash_attribute_bracket = false;            // #[ はコメントでなく属性（PHP 8）
+    bool dollar_variable = false;                   // $class や $list は変数名なのでキーワードにしない（PHP・PowerShell）
+    bool ruby_block_comment = false;                // 行頭の =begin ... =end
+    bool backslash_line_string = false;             // \\ から行末までの複数行文字列の 1 行（Zig）
+    bool at_builtin = false;                        // @import 等の組み込み関数（Zig）
+    bool lua_long_bracket = false;                  // [[ ]] / [==[ ]==] の長文字列と --[[ ]] の長コメント（Lua）
+    bool matlab_comment = false;                    // % と # の行コメント、行に単独の %{ ... %} / #{ ... #}、行を続ける ... の後ろ（MATLAB・Octave）
+    bool quote_transpose = false;                   // 値の直後の ' は文字列でなく転置の演算子（MATLAB）
+    bool doubled_quote_string = false;              // 文字列の引用符は二重化 ('' や "") で書き、\ をエスケープにしない（MATLAB・cmd）
+    bool shell_words = false;                       // /usr/local や --in-place の中の語をキーワードにせず、引用符は行をまたぐ（Bash）
+    bool powershell_words = false;                  // Get-Process を 1 語、-Filter を引数名とし、" の中では ` をエスケープにする（PowerShell）
+    bool char_literal = false;                      // ' は 1 文字のリテラルだけを始める（Rust。ライフタイムの 'a を除く）
+    bool macro_call = false;                        // println!(...) や vec![...]（Rust）
+    bool regex_literal = false;                     // /.../（JavaScript）
+    bool plain_member = false;                      // . の後の then や default はメンバー名なのでキーワードにしない
+    bool json_key = false;                          // : が続く文字列はキー
 };
 
 // Cfg の言語で、識別子と数値以外のトークンを始める文字 (rem のような語で始まるものは識別子の文字なので要らない)。
@@ -404,19 +491,19 @@ struct LexerConfig {
 template <LexerConfig Cfg>
 inline constexpr CharSet kTokenStartSet{ [](char c) static noexcept {
     constexpr std::pair<bool, char> rules[] = {
-        { true,                                                            '"'  },
-        { !Cfg.skip_single_quote || Cfg.triple_quote != TripleQuote::None, '\'' },
-        { Cfg.line_comment_slash || Cfg.block_comment,                     '/'  },
-        { Cfg.hash_comment || Cfg.preprocessor || Cfg.matlab_comment,      '#'  },
-        { Cfg.angle_block_comment,                                         '<'  },
-        { Cfg.lua_long_bracket,                                            '['  },
-        { Cfg.dash_dash_comment,                                           '-'  },
-        { Cfg.double_colon_comment,                                        ':'  },
-        { Cfg.verbatim_at_string || Cfg.at_builtin,                        '@'  },
-        { Cfg.backslash_line_string,                                       '\\' },
-        { Cfg.backtick_string,                                             '`'  },
-        { Cfg.ruby_block_comment,                                          '='  },
-        { Cfg.matlab_comment,                                              '%'  },
+        { true,                                                               '"'  },
+        { !Cfg.skip_single_quote || Cfg.triple_quote != MultilineQuote::None, '\'' },
+        { Cfg.line_comment_slash || Cfg.block_comment || Cfg.regex_literal,   '/'  },
+        { Cfg.hash_comment || Cfg.preprocessor || Cfg.matlab_comment,         '#'  },
+        { Cfg.angle_block_comment,                                            '<'  },
+        { Cfg.lua_long_bracket,                                               '['  },
+        { Cfg.dash_dash_comment,                                              '-'  },
+        { Cfg.cmd_comment,                                                    ':'  },
+        { Cfg.verbatim_at_string || Cfg.at_builtin,                           '@'  },
+        { Cfg.backslash_line_string || Cfg.shell_words,                       '\\' },
+        { Cfg.backtick != MultilineQuote::None,                               '`'  },
+        { Cfg.ruby_block_comment,                                             '='  },
+        { Cfg.matlab_comment,                                                 '%'  },
     };
     return std::ranges::contains(rules, std::pair{ true, c });
 } };
@@ -443,7 +530,7 @@ void TokenizeRange(
 {
     // 行頭判定が必要な言語 (# のプリプロセッサ、cmd の rem と ::、Ruby の =begin、MATLAB の %{) のみフラグを保持する。
     // それ以外では at_line_start の維持コストを払わない。
-    constexpr bool kNeedAtLineStart = Cfg.preprocessor || Cfg.double_colon_comment || Cfg.rem_comment || Cfg.ruby_block_comment || Cfg.matlab_comment;
+    constexpr bool kNeedAtLineStart = Cfg.preprocessor || Cfg.cmd_comment || Cfg.ruby_block_comment || Cfg.matlab_comment;
 
     size_t i = begin;
     // 位置 i が行の頭 (行の開始から i までが空白だけ) か。反復の開始時点の i の状態で、i を進めた後に更新する。
@@ -467,7 +554,7 @@ void TokenizeRange(
             if (c == '\n') {
                 at_line_start = true;
             }
-            else if (!KeepsLineStart<Cfg.rem_comment>(c)) {
+            else if (!KeepsLineStart<Cfg.cmd_comment>(c)) {
                 at_line_start = false;
             }
         }
@@ -483,7 +570,7 @@ void TokenizeRange(
         }
 
         if constexpr (Cfg.line_comment_slash) {
-            if (c == '/' && i + 1 < text.size() && text[i + 1] == '/') {
+            if (c == '/' && CharAt(text, i + 1) == '/') {
                 emit_until(SkipToEol(text, i), SyntaxTokenType::Comment);
                 continue;
             }
@@ -491,15 +578,15 @@ void TokenizeRange(
 
         // アングルブロックコメント: <# #>（PowerShell）
         if constexpr (Cfg.angle_block_comment) {
-            if (c == '<' && i + 1 < text.size() && text[i + 1] == '#') {
-                emit_until(ScanBlockComment(text, i, '#', '>'), SyntaxTokenType::Comment);
+            if (c == '<' && CharAt(text, i + 1) == '#') {
+                emit_until(SkipPast(text, i + 2, "#>"), SyntaxTokenType::Comment);
                 continue;
             }
         }
 
         // 長括弧: --[[ ]] コメントと [[ ]] 文字列（Lua）
         if constexpr (Cfg.lua_long_bracket) {
-            const bool comment = c == '-' && i + 2 < text.size() && text[i + 1] == '-' && text[i + 2] == '[';
+            const bool comment = c == '-' && CharAt(text, i + 1) == '-' && CharAt(text, i + 2) == '[';
             if (comment || c == '[') {
                 if (const size_t e = ScanLuaLongBracket(text, comment ? i + 2 : i); e != npos) {
                     emit_until(e, comment ? SyntaxTokenType::Comment : SyntaxTokenType::String);
@@ -509,13 +596,13 @@ void TokenizeRange(
         }
 
         if constexpr (Cfg.dash_dash_comment) {
-            if (c == '-' && i + 1 < text.size() && text[i + 1] == '-') {
+            if (c == '-' && CharAt(text, i + 1) == '-') {
                 emit_until(SkipToEol(text, i), SyntaxTokenType::Comment);
                 continue;
             }
         }
 
-        // コメント: % と #（MATLAB・Octave）
+        // コメント: % と # と、行を続ける ... の後ろ（MATLAB・Octave）。... 自体は GitHub に合わせて色を付けない。
         if constexpr (Cfg.matlab_comment) {
             if (c == '%' || c == '#') {
                 const size_t eol = SkipToEol(text, i);
@@ -523,10 +610,6 @@ void TokenizeRange(
                 emit_until(block ? ScanMatlabBlockComment(text, eol) : eol, SyntaxTokenType::Comment);
                 continue;
             }
-        }
-
-        // 行を続ける ... の後ろ（MATLAB）。... 自体は GitHub に合わせて色を付けない。
-        if constexpr (Cfg.ellipsis_comment) {
             if (c == '.' && text.substr(i).starts_with("...")) {
                 i = SkipWhile(text, i + 3, IsBlank);
                 emit_until(SkipToEol(text, i), SyntaxTokenType::Comment);
@@ -536,39 +619,41 @@ void TokenizeRange(
 
         if constexpr (Cfg.hash_comment) {
             if (c == '#' && (!Cfg.hash_comment_word_start || i == 0 || kShellWordBoundaries.contains(text[i - 1])) &&
-                (!Cfg.hash_attribute_bracket || i + 1 >= text.size() || text[i + 1] != '[')) {
+                (!Cfg.hash_attribute_bracket || CharAt(text, i + 1) != '[')) {
                 emit_until(SkipToEol(text, i), SyntaxTokenType::Comment);
                 continue;
             }
         }
 
         if constexpr (Cfg.block_comment) {
-            if (c == '/' && i + 1 < text.size() && text[i + 1] == '*') {
-                emit_until(ScanBlockComment(text, i, '*', '/'), SyntaxTokenType::Comment);
+            if (c == '/' && CharAt(text, i + 1) == '*') {
+                emit_until(SkipPast(text, i + 2, "*/"), SyntaxTokenType::Comment);
                 continue;
+            }
+        }
+
+        // 正規表現: コメントの // と /* を除いた /
+        if constexpr (Cfg.regex_literal) {
+            if (c == '/') {
+                if (const size_t e = ScanJsRegex(text, begin, i); e != npos) {
+                    emit_until(e, SyntaxTokenType::String);
+                    continue;
+                }
             }
         }
 
         // プリプロセッサ: 行頭の#（C 系・C#・Swift）
         if constexpr (Cfg.preprocessor) {
             if (c == '#' && at_line_start) {
-                emit_until(SkipToLogicalEol(text, i), SyntaxTokenType::Preprocessor);
+                emit_until(ScanPreprocessorLine(text, i), SyntaxTokenType::Preprocessor);
                 continue;
             }
         }
 
-        // ダブルコロンコメント: 行頭の::（cmd）
-        if constexpr (Cfg.double_colon_comment) {
-            if (c == ':' && i + 1 < text.size() && text[i + 1] == ':' && at_line_start) {
-                emit_until(SkipToEol(text, i), SyntaxTokenType::Comment);
-                continue;
-            }
-        }
-
-        // REMコメント: 行頭のREM（cmd）
-        if constexpr (Cfg.rem_comment) {
-            if (at_line_start && ascii_util::istarts_with(text.substr(i), "rem") &&
-                (i + 3 >= text.size() || !IsIdentChar(text[i + 3]))) {
+        // コメント: 行頭の :: と rem（cmd）
+        if constexpr (Cfg.cmd_comment) {
+            if (at_line_start && ((c == ':' && CharAt(text, i + 1) == ':') ||
+                                  (ascii_util::istarts_with(text.substr(i), "rem") && !IsIdentChar(CharAt(text, i + 3))))) {
                 emit_until(SkipToEol(text, i), SyntaxTokenType::Comment);
                 continue;
             }
@@ -576,8 +661,7 @@ void TokenizeRange(
 
         // ブロックコメント: 行頭の =begin（Ruby）
         if constexpr (Cfg.ruby_block_comment) {
-            if (c == '=' && at_line_start && text.substr(i).starts_with("=begin") &&
-                (i + 6 >= text.size() || !IsIdentChar(text[i + 6]))) {
+            if (c == '=' && at_line_start && text.substr(i).starts_with("=begin") && !IsIdentChar(CharAt(text, i + 6))) {
                 emit_until(ScanRubyBlockComment(text, i), SyntaxTokenType::Comment);
                 continue;
             }
@@ -585,9 +669,9 @@ void TokenizeRange(
 
         // 逐語的文字列: @"..." / @$"..."（C#）
         if constexpr (Cfg.verbatim_at_string) {
-            if (c == '@' && i + 1 < text.size()) {
-                const size_t quote = text[i + 1] == '$' ? i + 2 : i + 1;
-                if (quote < text.size() && text[quote] == '"') {
+            if (c == '@') {
+                const size_t quote = CharAt(text, i + 1) == '$' ? i + 2 : i + 1;
+                if (CharAt(text, quote) == '"') {
                     emit_until(ScanDoubledQuoteString(text, quote, '"', true), SyntaxTokenType::String);
                     continue;
                 }
@@ -596,7 +680,7 @@ void TokenizeRange(
 
         // 複数行文字列の行: \\ から行末まで（Zig）
         if constexpr (Cfg.backslash_line_string) {
-            if (c == '\\' && i + 1 < text.size() && text[i + 1] == '\\') {
+            if (c == '\\' && CharAt(text, i + 1) == '\\') {
                 emit_until(SkipToEol(text, i), SyntaxTokenType::String);
                 continue;
             }
@@ -604,15 +688,15 @@ void TokenizeRange(
 
         // 組み込み関数: @import 等（Zig）
         if constexpr (Cfg.at_builtin) {
-            if (c == '@' && i + 1 < text.size() && IsIdentStart(text[i + 1])) {
+            if (c == '@' && IsIdentStart(CharAt(text, i + 1))) {
                 emit_until(SkipWhile(text, i + 1, IsIdentChar), SyntaxTokenType::Function);
                 continue;
             }
         }
 
-        if constexpr (Cfg.triple_quote != TripleQuote::None) {
-            if ((c == '"' || c == '\'') && i + 2 < text.size() && text[i + 1] == c && text[i + 2] == c) {
-                emit_until(ScanTripleQuote(text, i, c, Cfg.triple_quote == TripleQuote::Escaped), SyntaxTokenType::String);
+        if constexpr (Cfg.triple_quote != MultilineQuote::None) {
+            if ((c == '"' || c == '\'') && CharAt(text, i + 1) == c && CharAt(text, i + 2) == c) {
+                emit_until(ScanTripleQuote(text, i, c, Cfg.triple_quote == MultilineQuote::Escaped), SyntaxTokenType::String);
                 continue;
             }
         }
@@ -627,22 +711,53 @@ void TokenizeRange(
             }
         }
 
+        // 引用符の外の \" と \' は文字列を始めない（Bash の 'it'\''s'）
+        if constexpr (Cfg.shell_words) {
+            if (c == '\\') {
+                static constexpr CharSet kEscapables{ "\\\"'`" };
+                i += kEscapables.contains(CharAt(text, i + 1)) ? 2 : 1;
+                continue;
+            }
+        }
+
+        if constexpr (Cfg.char_literal) {
+            if (c == '\'') {
+                const size_t e = ScanCharLiteral(text, i);
+                e != npos ? emit_until(e, SyntaxTokenType::String) : step_plain(c);
+                continue;
+            }
+        }
+
         if (c == '"' || (c == '\'' && !Cfg.skip_single_quote)) {
             // 生文字列 R"(...)" の R は識別子として後の分岐で消費されるため、ここでは通常の文字列として扱う。
-            emit_until(Cfg.doubled_quote_string ? ScanDoubledQuoteString(text, i, c, false) : ScanString(text, i, c, false), SyntaxTokenType::String);
+            size_t e = 0;
+            if constexpr (Cfg.doubled_quote_string) {
+                e = ScanDoubledQuoteString(text, i, c, false);
+            }
+            else if constexpr (Cfg.shell_words) {
+                e = ScanShellQuote(text, i);
+            }
+            else if constexpr (Cfg.powershell_words) {
+                e = ScanString(text, i, c, false, c == '"' ? '`' : '\0');
+            }
+            else {
+                e = ScanString(text, i, c, false);
+            }
+            const bool key = Cfg.json_key && CharAt(text, SkipWhile(text, e, IsBlankOrNewline)) == ':';
+            emit_until(e, key ? SyntaxTokenType::Type : SyntaxTokenType::String);
             continue;
         }
 
         // バッククォートの文字列（JS・Go・Bash・Ruby・SQL）
-        if constexpr (Cfg.backtick_string) {
+        if constexpr (Cfg.backtick != MultilineQuote::None) {
             if (c == '`') {
-                emit_until(ScanString(text, i, '`', true, !Cfg.raw_backtick), SyntaxTokenType::String);
+                emit_until(ScanString(text, i, '`', true, Cfg.backtick == MultilineQuote::Escaped ? '\\' : '\0'), SyntaxTokenType::String);
                 continue;
             }
         }
 
         // . で始まる数値 (.5) は、範囲の ..5 の後ろの . からは始めない。
-        if (IsAsciiDigit(c) || (c == '.' && i + 1 < text.size() && IsAsciiDigit(text[i + 1]) && (i == 0 || text[i - 1] != '.'))) {
+        if (IsAsciiDigit(c) || (c == '.' && IsAsciiDigit(CharAt(text, i + 1)) && (i == 0 || text[i - 1] != '.'))) {
             emit_until(ScanNumber<!Cfg.quote_transpose>(text, i), SyntaxTokenType::Number);
             continue;
         }
@@ -653,8 +768,22 @@ void TokenizeRange(
 
             const std::string_view word(text.data() + start, i - start);
 
+            const char before = start > begin ? text[start - 1] : '\0';
+
             if constexpr (Cfg.dollar_variable) {
-                if (start > 0 && text[start - 1] == '$') {
+                static constexpr ascii_util::DocLowercaseLiteral kConstants[]{ "true", "false", "null" }; // PowerShell の $true など
+                if (before == '$' && !std::ranges::any_of(kConstants, [&](const auto& k) { return ascii_util::iequal(word, k); })) {
+                    continue;
+                }
+            }
+
+            if constexpr (Cfg.powershell_words) {
+                if (before == '-') {
+                    continue;
+                }
+                if (IsAsciiUpper(word[0]) && CharAt(text, i) == '-' && IsAsciiUpper(CharAt(text, i + 1))) {
+                    i = SkipWhile(text, i + 1, IsIdentChar);
+                    emit_from(start, SyntaxTokenType::Function);
                     continue;
                 }
             }
@@ -662,7 +791,7 @@ void TokenizeRange(
             if constexpr (Cfg.raw_string) {
                 // R"..." の接頭辞は String トークンに含める。word は識別子全体なので、RENDER" の R では生文字列にしない。
                 constexpr std::string_view kRawPrefixes[]{ "R", "LR", "uR", "UR", "u8R" };
-                if (i < text.size() && text[i] == '"' && std::ranges::contains(kRawPrefixes, word)) {
+                if (CharAt(text, i) == '"' && std::ranges::contains(kRawPrefixes, word)) {
                     const size_t paren = FindRawStringParen(text, i);
                     if (paren != npos) {
                         i = ScanCppRawString(text, i, paren);
@@ -682,7 +811,25 @@ void TokenizeRange(
             else if (types.contains(word, Cfg.case_insensitive)) {
                 tt = SyntaxTokenType::Type;
             }
-            else if (IsFollowedByParen(text, i)) {
+            if constexpr (Cfg.shell_words) {
+                if ((start > begin && !kShellWordBoundaries.contains(before)) || (i < text.size() && !kShellWordBoundaries.contains(text[i]))) {
+                    tt = SyntaxTokenType::Plain;
+                }
+            }
+            if constexpr (Cfg.plain_member) {
+                // スプレッドの ...new や範囲の ..default の . は除く。
+                if (before == '.' && !(start > begin + 1 && text[start - 2] == '.')) {
+                    tt = SyntaxTokenType::Plain;
+                }
+            }
+            if constexpr (Cfg.macro_call) {
+                static constexpr CharSet kOpenBrackets{ "([{" };
+                if (tt == SyntaxTokenType::Plain && CharAt(text, i) == '!' && kOpenBrackets.contains(CharAt(text, i + 1))) {
+                    i++;
+                    tt = SyntaxTokenType::Function;
+                }
+            }
+            if (tt == SyntaxTokenType::Plain && IsFollowedByParen(text, i)) {
                 tt = SyntaxTokenType::Function;
             }
 
@@ -703,68 +850,76 @@ inline constexpr LexerConfig CPP_LEXER_CONFIG{
 };
 inline constexpr LexerConfig PYTHON_LEXER_CONFIG{
     .hash_comment = true,
-    .triple_quote = TripleQuote::Escaped,
+    .triple_quote = MultilineQuote::Escaped,
 };
 inline constexpr LexerConfig JS_LEXER_CONFIG{
     .line_comment_slash = true,
     .block_comment = true,
-    .backtick_string = true,
+    .backtick = MultilineQuote::Escaped,
+    .regex_literal = true,
+    .plain_member = true,
 };
 inline constexpr LexerConfig GO_LEXER_CONFIG{
     .line_comment_slash = true,
     .block_comment = true,
-    .backtick_string = true,
-    .raw_backtick = true,
+    .backtick = MultilineQuote::Raw,
 };
 inline constexpr LexerConfig RUST_LEXER_CONFIG{
     .line_comment_slash = true,
     .block_comment = true,
-    .skip_single_quote = true,
+    .char_literal = true,
+    .macro_call = true,
 };
 inline constexpr LexerConfig BASH_LEXER_CONFIG{
     .hash_comment = true,
     .hash_comment_word_start = true,
-    .backtick_string = true,
+    .backtick = MultilineQuote::Escaped,
+    .shell_words = true,
 };
 inline constexpr LexerConfig PWSH_LEXER_CONFIG{
     .hash_comment = true,
     .angle_block_comment = true,
     .case_insensitive = true,
+    .dollar_variable = true,
+    .powershell_words = true,
 };
 inline constexpr LexerConfig CMD_LEXER_CONFIG{
-    .double_colon_comment = true,
-    .rem_comment = true,
+    .cmd_comment = true,
     .case_insensitive = true,
     .skip_single_quote = true,
+    .doubled_quote_string = true,
 };
 inline constexpr LexerConfig JSON_LEXER_CONFIG{
     .line_comment_slash = true,
     .block_comment = true,
     .skip_single_quote = true,
+    .json_key = true,
 };
 inline constexpr LexerConfig JAVA_LEXER_CONFIG{
     .line_comment_slash = true,
     .block_comment = true,
-    .triple_quote = TripleQuote::Escaped,
+    .triple_quote = MultilineQuote::Escaped,
 };
 inline constexpr LexerConfig KOTLIN_LEXER_CONFIG{
     .line_comment_slash = true,
     .block_comment = true,
-    .triple_quote = TripleQuote::Raw,
+    .triple_quote = MultilineQuote::Raw,
+    .plain_member = true,
 };
 inline constexpr LexerConfig CSHARP_LEXER_CONFIG{
     .line_comment_slash = true,
     .block_comment = true,
     .preprocessor = true,
-    .triple_quote = TripleQuote::Raw,
+    .triple_quote = MultilineQuote::Raw,
     .verbatim_at_string = true,
 };
 inline constexpr LexerConfig SWIFT_LEXER_CONFIG{
     .line_comment_slash = true,
     .block_comment = true,
     .preprocessor = true,
-    .triple_quote = TripleQuote::Escaped,
+    .triple_quote = MultilineQuote::Escaped,
     .skip_single_quote = true,
+    .plain_member = true,
 };
 inline constexpr LexerConfig PHP_LEXER_CONFIG{
     .line_comment_slash = true,
@@ -777,7 +932,7 @@ inline constexpr LexerConfig PHP_LEXER_CONFIG{
 inline constexpr LexerConfig RUBY_LEXER_CONFIG{
     .hash_comment = true,
     .hash_comment_word_start = true, // 正規表現 /\A#+/ 等の # をコメントにしない
-    .backtick_string = true,
+    .backtick = MultilineQuote::Escaped,
     .ruby_block_comment = true,
 };
 inline constexpr LexerConfig ZIG_LEXER_CONFIG{
@@ -791,9 +946,8 @@ inline constexpr LexerConfig LUA_LEXER_CONFIG{
 };
 inline constexpr LexerConfig SQL_LEXER_CONFIG{
     .block_comment = true,
-    .backtick_string = true,
+    .backtick = MultilineQuote::Raw,
     .case_insensitive = true,
-    .raw_backtick = true,
     .dash_dash_comment = true,
 };
 // GitHub (MathWorks の文法) に合わせ、添字の A(1) も関数の呼び出しと同じ色にする。コマンド構文 (hold on の on を引用符の無い文字列に
@@ -804,7 +958,6 @@ inline constexpr LexerConfig MATLAB_LEXER_CONFIG{
     .matlab_comment = true,
     .quote_transpose = true,
     .doubled_quote_string = true,
-    .ellipsis_comment = true,
 };
 
 // ============================================================
@@ -815,6 +968,10 @@ inline constexpr LexerConfig MATLAB_LEXER_CONFIG{
 constexpr size_t SkipBlanks(std::string_view text, size_t pos, size_t end) noexcept
 {
     return SkipWhile(text, pos, end, IsBlank);
+}
+constexpr size_t SkipBlanks(std::string_view text, size_t pos) noexcept
+{
+    return SkipBlanks(text, pos, text.size());
 }
 
 void TokenizeShellRange(std::string_view text, size_t begin, size_t end, std::vector<SyntaxToken>& tokens)
@@ -913,6 +1070,9 @@ SyntaxTokenType DiffLineType(std::string_view line) noexcept
     case '-':
     case '<':
         return SyntaxTokenType::Deleted;
+    case '!':
+        return SyntaxTokenType::Preprocessor; // context 形式の変更行。README で行を目立たせるのにも使う
+    case '#':
     case '\\':
         return SyntaxTokenType::Comment; // "\ No newline at end of file"
     default:
@@ -952,9 +1112,10 @@ void TokenizeDiff(std::string_view text, std::vector<SyntaxToken>& tokens)
 
 // ---------- YAML ----------
 
-constexpr bool IsYamlMappingColon(std::string_view text, size_t pos, size_t eol) noexcept
+// 以下の 4 つは、行末で切ったテキストを受け取る。
+constexpr bool IsYamlMappingColon(std::string_view text, size_t pos) noexcept
 {
-    return pos < eol && text[pos] == ':' && (pos + 1 == eol || IsBlank(text[pos + 1]));
+    return CharAt(text, pos) == ':' && (pos + 1 == text.size() || IsBlank(text[pos + 1]));
 }
 
 // "..." は \ エスケープ、'...' は '' の二重化だけを持つ。
@@ -964,16 +1125,16 @@ constexpr size_t ScanYamlQuoted(std::string_view text, size_t pos) noexcept
 }
 
 // 行頭のキーを Type として出し、':' の次の位置を返す。キーでなければ pos のまま。
-size_t ScanYamlKey(std::string_view text, size_t pos, size_t eol, std::vector<SyntaxToken>& tokens)
+size_t ScanYamlKey(std::string_view text, size_t pos, std::vector<SyntaxToken>& tokens)
 {
-    if (pos >= eol) {
+    if (pos >= text.size()) {
         return pos;
     }
     const char c = text[pos];
     if (c == '"' || c == '\'') {
         const size_t key_end = ScanYamlQuoted(text, pos);
-        const size_t colon = SkipBlanks(text, key_end, eol);
-        if (!IsYamlMappingColon(text, colon, eol)) {
+        const size_t colon = SkipBlanks(text, key_end);
+        if (!IsYamlMappingColon(text, colon)) {
             return pos;
         }
         EmitRange(tokens, pos, key_end, SyntaxTokenType::Type);
@@ -983,8 +1144,8 @@ size_t ScanYamlKey(std::string_view text, size_t pos, size_t eol, std::vector<Sy
     if (kIndicators.contains(c)) {
         return pos;
     }
-    for (size_t k = pos + 1; k < eol; k++) {
-        if (IsYamlMappingColon(text, k, eol)) {
+    for (size_t k = pos + 1; k < text.size(); k++) {
+        if (IsYamlMappingColon(text, k)) {
             EmitRange(tokens, pos, TrimEnd(text, pos, k), SyntaxTokenType::Type);
             return k + 1;
         }
@@ -996,12 +1157,13 @@ size_t ScanYamlKey(std::string_view text, size_t pos, size_t eol, std::vector<Sy
 }
 
 // キーの後（またはシーケンス要素）の値を行末まで読む。ブロックスカラー（| / >）が始まるなら true。
-bool ScanYamlValue(std::string_view text, size_t i, size_t eol, std::vector<SyntaxToken>& tokens)
+bool ScanYamlValue(std::string_view text, size_t i, std::vector<SyntaxToken>& tokens)
 {
+    const size_t eol = text.size();
     static constexpr CharSet kFlowIndicators{ ",[]{}" };
     int flow_depth = 0;
     for (bool first = true;; first = false) {
-        i = SkipBlanks(text, i, eol);
+        i = SkipBlanks(text, i);
         if (i >= eol) {
             return false;
         }
@@ -1011,17 +1173,21 @@ bool ScanYamlValue(std::string_view text, size_t i, size_t eol, std::vector<Synt
             return false;
         }
         if (c == '"' || c == '\'') {
-            i = EmitRange(tokens, i, ScanYamlQuoted(text, i), SyntaxTokenType::String);
+            const size_t e = ScanYamlQuoted(text, i);
+            const size_t colon = SkipBlanks(text, e);
+            const bool key = flow_depth > 0 && CharAt(text, colon) == ':';
+            EmitRange(tokens, i, e, key ? SyntaxTokenType::Type : SyntaxTokenType::String);
+            i = key ? colon + 1 : e;
             continue;
         }
         // アンカー &a・エイリアス *a・タグ !!str
         if (c == '&' || c == '*' || c == '!') {
-            const size_t e = SkipWhile(text, i + 1, eol, [&](char ch) { return !IsBlank(ch) && !kFlowIndicators.contains(ch); });
+            const size_t e = SkipWhile(text, i + 1, [&](char ch) { return !IsBlank(ch) && !kFlowIndicators.contains(ch); });
             i = EmitRange(tokens, i, e, SyntaxTokenType::Preprocessor);
             continue;
         }
         if (first && (c == '|' || c == '>')) {
-            const size_t e = SkipBlanks(text, std::min(SkipChars(text, i + 1, "+-0123456789"), eol), eol);
+            const size_t e = SkipBlanks(text, SkipChars(text, i + 1, "+-0123456789"));
             if (e == eol || text[e] == '#') {
                 EmitRange(tokens, e, eol, SyntaxTokenType::Comment);
                 return true;
@@ -1044,11 +1210,11 @@ bool ScanYamlValue(std::string_view text, size_t i, size_t eol, std::vector<Synt
         // プレーンスカラー: フロー外では行末かコメントまでが 1 つの値。
         size_t e = i + 1;
         while (e < eol && !(text[e] == '#' && IsBlank(text[e - 1])) &&
-               !(flow_depth > 0 && (kFlowIndicators.contains(text[e]) || IsYamlMappingColon(text, e, eol)))) {
+               !(flow_depth > 0 && (kFlowIndicators.contains(text[e]) || IsYamlMappingColon(text, e)))) {
             e++;
         }
         const size_t word_end = TrimEnd(text, i, e);
-        if (flow_depth > 0 && IsYamlMappingColon(text, e, eol)) {
+        if (flow_depth > 0 && IsYamlMappingColon(text, e)) {
             EmitRange(tokens, i, word_end, SyntaxTokenType::Type);
             i = e + 1;
             continue;
@@ -1100,12 +1266,12 @@ void TokenizeYaml(std::string_view text, std::vector<SyntaxToken>& tokens)
                 i = SkipBlanks(text, i + 1, eol);
             }
             const size_t key_start = i;
-            i = ScanYamlKey(until_eol, i, eol, tokens);
+            i = ScanYamlKey(until_eol, i, tokens);
             if (i != key_start) {
                 indent = key_start - pos;
             }
         }
-        const bool block_scalar = ScanYamlValue(until_eol, i, eol, tokens);
+        const bool block_scalar = ScanYamlValue(until_eol, i, tokens);
         pos = eol + 1;
         if (block_scalar) {
             pos = ScanYamlBlockScalar(text, pos, indent, tokens);
@@ -1133,7 +1299,7 @@ constexpr size_t FindTomlKeyEquals(std::string_view text, size_t pos) noexcept
         const char c = text[pos];
         if (c == '"' || c == '\'') {
             const size_t start = pos;
-            pos = ScanString(text, pos, c, false, c == '"');
+            pos = ScanString(text, pos, c, false, c == '"' ? '\\' : '\0');
             if (pos == start + 1 || text[pos - 1] != c) {
                 return npos;
             }
@@ -1178,13 +1344,11 @@ void TokenizeToml(std::string_view text, std::vector<SyntaxToken>& tokens)
     DepthFlags inline_tables;
     int depth = 0;
     bool expect_key = true;
-    bool line_start = true;
     size_t i = 0;
     while (i < text.size()) {
         const char c = text[i];
         if (c == '\n') {
             i++;
-            line_start = true;
             expect_key = expect_key || depth == 0;
             continue;
         }
@@ -1199,28 +1363,25 @@ void TokenizeToml(std::string_view text, std::vector<SyntaxToken>& tokens)
         const bool in_inline_table = inline_tables.test(depth);
         if (expect_key && (depth == 0 || in_inline_table)) {
             expect_key = false;
-            if (depth == 0 && line_start && c == '[') {
+            // 深さ 0 でキーを待つのは行頭だけ。
+            if (depth == 0 && c == '[') {
                 const size_t eol = SkipToEol(text, i);
-                size_t e = text.substr(0, eol).find(']', i);
-                e = e < eol ? e + 1 : eol;
+                size_t e = SkipPast(text.substr(0, eol), i, "]");
                 if (e < eol && text[e] == ']') {
                     e++;
                 }
                 i = EmitRange(tokens, i, e, SyntaxTokenType::Keyword);
-                line_start = false;
                 continue;
             }
             if (const size_t eq = FindTomlKeyEquals(text, i); eq != npos) {
                 EmitRange(tokens, i, TrimEnd(text, i, eq), SyntaxTokenType::Type);
                 i = eq + 1;
-                line_start = false;
                 continue;
             }
         }
-        line_start = false;
         if (c == '"' || c == '\'') {
-            const bool triple = i + 2 < text.size() && text[i + 1] == c && text[i + 2] == c;
-            i = EmitRange(tokens, i, triple ? ScanTripleQuote(text, i, c, c == '"') : ScanString(text, i, c, false, c == '"'), SyntaxTokenType::String);
+            const bool triple = CharAt(text, i + 1) == c && CharAt(text, i + 2) == c;
+            i = EmitRange(tokens, i, triple ? ScanTripleQuote(text, i, c, c == '"') : ScanString(text, i, c, false, c == '"' ? '\\' : '\0'), SyntaxTokenType::String);
             continue;
         }
         if (c == '[' || c == '{') {
@@ -1270,8 +1431,7 @@ void TokenizeIni(std::string_view text, std::vector<SyntaxToken>& tokens)
         // 探索は行内で止める (区切りの無い行が続く入力で文書末尾まで読まない)
         const auto line = text.substr(0, end);
         if (c == '[') {
-            const size_t close = line.find(']', i);
-            EmitRange(tokens, i, close < end ? close + 1 : end, SyntaxTokenType::Keyword);
+            EmitRange(tokens, i, SkipPast(line, i, "]"), SyntaxTokenType::Keyword);
             continue;
         }
         const size_t sep = line.find_first_of("=:", i);
@@ -1280,8 +1440,8 @@ void TokenizeIni(std::string_view text, std::vector<SyntaxToken>& tokens)
         }
         EmitRange(tokens, i, TrimEnd(text, i, sep), SyntaxTokenType::Type);
         const size_t v = SkipBlanks(text, sep + 1, end);
-        if (v < end && (text[v] == '"' || text[v] == '\'')) {
-            EmitRange(tokens, v, std::min(ScanString(text, v, text[v], false, false), end), SyntaxTokenType::String);
+        if (v < end && (line[v] == '"' || line[v] == '\'')) {
+            EmitRange(tokens, v, ScanString(line, v, line[v], false, '\0'), SyntaxTokenType::String);
         }
         else {
             EmitRange(tokens, v, end, ClassifyScalar(text.substr(v, end - v)));
@@ -1311,7 +1471,7 @@ constexpr size_t ScanCssNumber(std::string_view text, size_t pos) noexcept
 size_t ScanCssSelectorToken(std::string_view text, size_t i, std::vector<SyntaxToken>& tokens)
 {
     const char c = text[i];
-    const char next = i + 1 < text.size() ? text[i + 1] : '\0';
+    const char next = CharAt(text, i + 1);
     // .class / #id と、SCSS の親参照に続く接尾辞 &--modifier
     if ((c == '.' || c == '#' || c == '&') && IsDashedIdentChar(next)) {
         return EmitRange(tokens, i, SkipCssIdent(text, i + 1), SyntaxTokenType::Function);
@@ -1325,7 +1485,7 @@ size_t ScanCssSelectorToken(std::string_view text, size_t i, std::vector<SyntaxT
         return std::max(e, i + 1);
     }
     if (c == '[') {
-        const size_t name = SkipBlanks(text, i + 1, text.size());
+        const size_t name = SkipBlanks(text, i + 1);
         const size_t e = SkipCssIdent(text, name);
         EmitRange(tokens, name, e, SyntaxTokenType::Type);
         return e;
@@ -1345,9 +1505,9 @@ size_t ScanCssValueToken(std::string_view text, size_t i, bool at_rule, std::vec
 {
     const size_t n = text.size();
     const char c = text[i];
-    const char next = i + 1 < n ? text[i + 1] : '\0';
+    const char next = CharAt(text, i + 1);
     const bool signed_number = (c == '-' || c == '+') &&
-                               (IsAsciiDigit(next) || (next == '.' && i + 2 < n && IsAsciiDigit(text[i + 2])));
+                               (IsAsciiDigit(next) || (next == '.' && IsAsciiDigit(CharAt(text, i + 2))));
     if (IsAsciiDigit(c) || (c == '.' && IsAsciiDigit(next)) || signed_number) {
         return EmitRange(tokens, i, ScanCssNumber(text, i), SyntaxTokenType::Number);
     }
@@ -1368,7 +1528,7 @@ size_t ScanCssValueToken(std::string_view text, size_t i, bool at_rule, std::vec
             EmitRange(tokens, i, e, SyntaxTokenType::Function);
             // url(...) の引用符なし引数は // や ; を含みうるので、まとめて String にする。
             if (ascii_util::iequal(text.substr(i, e - i), "url")) {
-                const size_t arg = SkipBlanks(text, e + 1, n);
+                const size_t arg = SkipBlanks(text, e + 1);
                 if (arg < n && text[arg] != '"' && text[arg] != '\'') {
                     const size_t close = std::min(text.find_first_of(")\n", arg), n);
                     EmitRange(tokens, arg, close, SyntaxTokenType::String);
@@ -1378,12 +1538,23 @@ size_t ScanCssValueToken(std::string_view text, size_t i, bool at_rule, std::vec
             return e;
         }
         // @media (max-width: 600px) の特性名
-        if (const size_t k = SkipBlanks(text, e, n); at_rule && k < n && text[k] == ':') {
+        if (at_rule && CharAt(text, SkipBlanks(text, e)) == ':') {
             EmitRange(tokens, i, e, SyntaxTokenType::Type);
         }
         return e;
     }
     return i + 1;
+}
+
+// 文の終わりか、ブロックの開きの位置。補間 #{...} の括弧はブロックと数えない。
+template <bool kScss>
+constexpr size_t FindCssStatementEnd(std::string_view text, size_t pos) noexcept
+{
+    size_t p = text.find_first_of(";{}", pos);
+    while (kScss && p != npos && p > pos && text[p] == '{' && text[p - 1] == '#') {
+        p = text.find_first_of(";{}", SkipPast(text, p, "}"));
+    }
+    return p;
 }
 
 // [begin, text.size()) を CSS として走査する。HTML の <style> 内もここを通す。
@@ -1404,9 +1575,9 @@ void TokenizeCssRange(std::string_view text, size_t begin, std::vector<SyntaxTok
     size_t i = begin;
     while (i < n) {
         const char c = text[i];
-        const char next = i + 1 < n ? text[i + 1] : '\0';
+        const char next = CharAt(text, i + 1);
         if (c == '/' && next == '*') {
-            i = EmitRange(tokens, i, ScanBlockComment(text, i, '*', '/'), SyntaxTokenType::Comment);
+            i = EmitRange(tokens, i, SkipPast(text, i + 2, "*/"), SyntaxTokenType::Comment);
             continue;
         }
         if constexpr (kScss) {
@@ -1416,12 +1587,11 @@ void TokenizeCssRange(std::string_view text, size_t begin, std::vector<SyntaxTok
             }
             // 補間 #{...} の括弧をブロックと数えない。
             if (c == '#' && next == '{') {
-                const size_t close = text.find('}', i);
-                i = close == npos ? n : close + 1;
+                i = SkipPast(text, i, "}");
                 continue;
             }
         }
-        if (IsMarkupSpace(c)) {
+        if (IsBlankOrNewline(c)) {
             i++;
             continue;
         }
@@ -1454,7 +1624,7 @@ void TokenizeCssRange(std::string_view text, size_t begin, std::vector<SyntaxTok
             else {
                 // ブロック内は、文末より先に '{' が来ればネストしたルールのセレクタ、そうでなければ宣言。
                 // 続きのノードは自分のテキストしか読めないので、文がノードの末尾をまたぐと宣言として読む。
-                const size_t p = text.find_first_of(";{}", i);
+                const size_t p = FindCssStatementEnd<kScss>(text, i);
                 mode = p != npos && text[p] == '{' ? Mode::Selector : Mode::Property;
             }
         }
@@ -1508,19 +1678,12 @@ constexpr size_t FindClosingTag(std::string_view text, size_t pos, ascii_util::D
 {
     for (size_t lt = text.find("</", pos); lt != npos; lt = text.find("</", lt + 2)) {
         const size_t after = lt + 2 + name.value.size();
-        if (ascii_util::istarts_with(text.substr(lt + 2), name) && (after >= text.size() || !IsMarkupNameChar(text[after]))) {
+        if (ascii_util::istarts_with(text.substr(lt + 2), name) && !IsMarkupNameChar(CharAt(text, after))) {
             return lt;
         }
     }
     return text.size();
 }
-
-// 中身を JS / CSS として読む開きタグ (HTML の <script> / <style>) か。
-enum class EmbeddedContent : uint8_t {
-    None,
-    Script,
-    Style,
-};
 
 // タグ名は Keyword、属性名は Type、属性値は String、文字参照は Number。
 // HTML では <script> / <style> の中身を JS / CSS として色付けする。
@@ -1545,21 +1708,16 @@ void TokenizeMarkup(std::string_view text, std::vector<SyntaxToken>& tokens)
             break;
         }
         const auto rest = text.substr(lt);
-        const auto emit_until = [&](size_t open_length, std::string_view close, SyntaxTokenType type) {
-            const size_t p = text.find(close, lt + open_length);
-            i = p == npos ? n : p + close.size();
-            EmitRange(tokens, lt, i, type);
-        };
         if (rest.starts_with("<!--")) {
-            emit_until(4, "-->", SyntaxTokenType::Comment);
+            i = EmitRange(tokens, lt, SkipPast(text, lt + 4, "-->"), SyntaxTokenType::Comment);
             continue;
         }
         if (rest.starts_with("<![CDATA[")) {
-            emit_until(9, "]]>", SyntaxTokenType::String);
+            i = EmitRange(tokens, lt, SkipPast(text, lt + 9, "]]>"), SyntaxTokenType::String);
             continue;
         }
         if (rest.starts_with("<!") || rest.starts_with("<?")) {
-            emit_until(2, ">", SyntaxTokenType::Preprocessor);
+            i = EmitRange(tokens, lt, SkipPast(text, lt + 2, ">"), SyntaxTokenType::Preprocessor);
             continue;
         }
         const bool closing = rest.starts_with("</");
@@ -1570,37 +1728,23 @@ void TokenizeMarkup(std::string_view text, std::vector<SyntaxToken>& tokens)
             continue;
         }
         size_t j = EmitRange(tokens, name_start, name_end, SyntaxTokenType::Keyword);
-        EmbeddedContent content = EmbeddedContent::None;
-        if constexpr (kHtml) {
-            const auto tag_name = text.substr(name_start, name_end - name_start);
-            if (!closing && ascii_util::iequal(tag_name, "script")) {
-                content = EmbeddedContent::Script;
-            }
-            else if (!closing && ascii_util::iequal(tag_name, "style")) {
-                content = EmbeddedContent::Style;
-            }
-        }
-        bool closed = false;
-        bool self_closing = false;
+        [[maybe_unused]] bool self_closing = false;
         while (j < n) {
             const char c = text[j];
-            if (IsMarkupSpace(c)) {
+            if (IsBlankOrNewline(c)) {
                 j++;
                 continue;
             }
             if (c == '>') {
                 j++;
-                closed = true;
                 break;
             }
             // '>' の閉じ忘れ。次のタグとして読み直す。
             if (c == '<') {
-                closed = true;
                 break;
             }
-            if (c == '/' && j + 1 < n && text[j + 1] == '>') {
+            if (c == '/' && CharAt(text, j + 1) == '>') {
                 j += 2;
-                closed = true;
                 self_closing = true;
                 break;
             }
@@ -1609,15 +1753,15 @@ void TokenizeMarkup(std::string_view text, std::vector<SyntaxToken>& tokens)
                 continue;
             }
             if (c == '"' || c == '\'') {
-                const size_t e = ScanString(text, j, c, true, false);
+                const size_t e = ScanString(text, j, c, true, '\0');
                 j = EmitRange(tokens, j, e, SyntaxTokenType::String);
                 continue;
             }
             if (c == '=') {
-                j = SkipWhile(text, j + 1, IsMarkupSpace);
-                const size_t e = j < n && (text[j] == '"' || text[j] == '\'')
-                                     ? ScanString(text, j, text[j], true, false)
-                                     : SkipWhile(text, j, [](char ch) static noexcept { return !IsMarkupSpace(ch) && ch != '>' && ch != '<'; });
+                j = SkipWhile(text, j + 1, IsBlankOrNewline);
+                const size_t e = CharAt(text, j) == '"' || CharAt(text, j) == '\''
+                                     ? ScanString(text, j, text[j], true, '\0')
+                                     : SkipWhile(text, j, [](char ch) static noexcept { return !IsBlankOrNewline(ch) && ch != '>' && ch != '<'; });
                 j = EmitRange(tokens, j, e, SyntaxTokenType::String);
                 continue;
             }
@@ -1626,21 +1770,21 @@ void TokenizeMarkup(std::string_view text, std::vector<SyntaxToken>& tokens)
             j = EmitRange(tokens, j, e, SyntaxTokenType::Type);
         }
         i = j;
-        if (!closed) {
-            break;
-        }
-        if (self_closing || content == EmbeddedContent::None) {
-            continue;
-        }
-        if (content == EmbeddedContent::Script) {
-            const size_t close = FindClosingTag(text, i, "script");
-            TokenizeRange<JS_LEXER_CONFIG>(text.substr(0, close), i, kw::JS_KEYWORDS, kw::JS_TYPES, tokens);
-            i = close;
-        }
-        else {
-            const size_t close = FindClosingTag(text, i, "style");
-            TokenizeCssRange<false>(text.substr(0, close), i, tokens);
-            i = close;
+        if constexpr (kHtml) {
+            if (closing || self_closing) {
+                continue;
+            }
+            const auto tag_name = text.substr(name_start, name_end - name_start);
+            if (ascii_util::iequal(tag_name, "script")) {
+                const size_t close = FindClosingTag(text, i, "script");
+                TokenizeRange<JS_LEXER_CONFIG>(text.substr(0, close), i, kw::JS_KEYWORDS, kw::JS_TYPES, tokens);
+                i = close;
+            }
+            else if (ascii_util::iequal(tag_name, "style")) {
+                const size_t close = FindClosingTag(text, i, "style");
+                TokenizeCssRange<false>(text.substr(0, close), i, tokens);
+                i = close;
+            }
         }
     }
 }
@@ -1668,7 +1812,7 @@ void TokenizeDockerfile(std::string_view text, std::vector<SyntaxToken>& tokens)
             // FROM image AS stage の AS
             if (ascii_util::iequal(word, "from")) {
                 for (size_t k = SkipBlanks(text, j, end); k < end; k = SkipBlanks(text, k, end)) {
-                    const size_t e = SkipWhile(text, k, end, [](char ch) static noexcept { return !IsMarkupSpace(ch); });
+                    const size_t e = SkipWhile(text, k, end, [](char ch) static noexcept { return !IsBlankOrNewline(ch); });
                     if (ascii_util::iequal(text.substr(k, e - k), "as")) {
                         TokenizeShellRange(text, rest, k, tokens);
                         rest = EmitRange(tokens, k, e, SyntaxTokenType::Keyword);
@@ -1745,6 +1889,8 @@ void TokenizeMakeText(std::string_view text, size_t begin, size_t end, SyntaxTok
 // レシピ行は make の変数参照を Type で出し、参照の間をシェルとして色付けする。
 void TokenizeMakeRecipe(std::string_view text, size_t begin, size_t end, std::vector<SyntaxToken>& tokens)
 {
+    // 先頭の @ - + は make への指示で、続くコマンド名の一部ではない。
+    begin = SkipWhile(text, begin, end, [](char c) static noexcept { return IsBlank(c) || c == '@' || c == '-' || c == '+'; });
     TokenizeMakeRefs<false>(text, begin, end, tokens, [&](size_t from, size_t to) { TokenizeShellRange(text, from, to, tokens); });
 }
 
@@ -1825,12 +1971,6 @@ void TokenizeMakefile(std::string_view text, std::vector<SyntaxToken>& tokens)
 
 // ---------- Haskell / Lisp 共通 ----------
 
-// UTF-8 の 1 コードポイント分進めた位置（後続バイトを読み飛ばす）。pos < text.size() であること。
-constexpr size_t NextCodePoint(std::string_view text, size_t pos) noexcept
-{
-    return SkipWhile(text, pos + 1, [](char c) static noexcept { return (static_cast<unsigned char>(c) & 0xC0) == 0x80; });
-}
-
 // {- -} や #| |# の入れ子を数えて、最外の閉じの直後を返す。未終端なら text.size()。
 constexpr size_t ScanNestedComment(std::string_view text, size_t pos, std::string_view open, std::string_view close) noexcept
 {
@@ -1860,26 +2000,6 @@ constexpr size_t ScanNestedComment(std::string_view text, size_t pos, std::strin
 
 constexpr CharSet kHaskellSymbolChars{ "!#$%&*+./<=>?@\\^|-~:" };
 
-// 文字リテラル 'a' / '\n' / '\'' の終端。' が識別子の一部 (foldl') や型レベルの昇格 ('True) なら npos。
-constexpr size_t ScanHaskellChar(std::string_view text, size_t pos) noexcept
-{
-    constexpr size_t kMaxEscapeLength = 12; // '\x10FFFF' 等
-    if (pos + 1 >= text.size() || text[pos + 1] == '\n' || text[pos + 1] == '\'') {
-        return npos;
-    }
-    if (text[pos + 1] == '\\') {
-        // バックスラッシュ直後の 1 文字はエスケープの一部 ('\'' の 2 個目の ' を閉じと見ない)
-        const auto window = text.substr(0, std::min(text.size(), pos + kMaxEscapeLength + 1));
-        const size_t close = pos + 3 <= window.size() ? window.find('\'', pos + 3) : npos;
-        if (close == npos || text.substr(pos, close - pos).contains('\n')) {
-            return npos;
-        }
-        return close + 1;
-    }
-    const size_t after = NextCodePoint(text, pos + 1);
-    return after < text.size() && text[after] == '\'' ? after + 1 : npos;
-}
-
 // 大文字始まりの識別子は型・コンストラクタ、行頭の小文字始まりは定義名 (関数の型注釈と本体) とする。
 void TokenizeHaskell(std::string_view text, std::vector<SyntaxToken>& tokens)
 {
@@ -1887,16 +2007,15 @@ void TokenizeHaskell(std::string_view text, std::vector<SyntaxToken>& tokens)
     size_t i = 0;
     while (i < n) {
         const char c = text[i];
-        const char next = i + 1 < n ? text[i + 1] : '\0';
+        const char next = CharAt(text, i + 1);
         const bool col0 = i == 0 || text[i - 1] == '\n';
-        if (IsMarkupSpace(c)) {
+        if (IsBlankOrNewline(c)) {
             i++;
             continue;
         }
         if (c == '{' && next == '-') {
-            if (i + 2 < n && text[i + 2] == '#') {
-                const size_t p = text.find("#-}", i + 3);
-                i = EmitRange(tokens, i, p == npos ? n : p + 3, SyntaxTokenType::Preprocessor);
+            if (CharAt(text, i + 2) == '#') {
+                i = EmitRange(tokens, i, SkipPast(text, i + 3, "#-}"), SyntaxTokenType::Preprocessor);
             }
             else {
                 i = EmitRange(tokens, i, ScanNestedComment(text, i, "{-", "-}"), SyntaxTokenType::Comment);
@@ -1923,7 +2042,7 @@ void TokenizeHaskell(std::string_view text, std::vector<SyntaxToken>& tokens)
             continue;
         }
         if (c == '\'') {
-            const size_t e = ScanHaskellChar(text, i);
+            const size_t e = ScanCharLiteral(text, i);
             i = e != npos ? EmitRange(tokens, i, e, SyntaxTokenType::String) : i + 1;
             continue;
         }
@@ -1996,8 +2115,7 @@ constexpr bool IsLispNumber(std::string_view w) noexcept
 // # で始まるディスパッチ記法を読み、次の位置を返す。
 size_t ScanLispDispatch(std::string_view text, size_t i, std::vector<SyntaxToken>& tokens)
 {
-    const size_t n = text.size();
-    const char next = i + 1 < n ? text[i + 1] : '\0';
+    const char next = CharAt(text, i + 1);
     const bool col0 = i == 0 || text[i - 1] == '\n';
     size_t e = npos;
     SyntaxTokenType type = SyntaxTokenType::Plain;
@@ -2067,7 +2185,7 @@ void TokenizeLisp(std::string_view text, const LispDialect& d, std::vector<Synta
     size_t i = 0;
     while (i < n) {
         const char c = text[i];
-        if (IsMarkupSpace(c) || c == ',') {
+        if (IsBlankOrNewline(c) || c == ',') {
             i++;
             continue;
         }
@@ -2370,7 +2488,7 @@ VimHeredoc TokenizeVimLine(std::string_view text, size_t i, bool command_pos, bo
             continue;
         }
         if (IsAsciiDigit(c)) {
-            i = EmitRange(tokens, i, ScanNumber(text, i), SyntaxTokenType::Number);
+            i = EmitRange(tokens, i, ScanNumber<true, false>(text, i), SyntaxTokenType::Number);
             continue;
         }
         if (IsIdentStart(c)) {
@@ -2618,16 +2736,15 @@ inline constexpr LexerEntry kLexers[]{
     { SyntaxLanguage::Matlab,     MATLAB_LEXER_CONFIG, kw::MATLAB_KEYWORDS, kw::MATLAB_TYPES   },
 };
 
-// TokenizeRange で解析する言語なら、その設定とキーワード表で解析して true を返す。
-bool TokenizeByConfig(std::string_view text, SyntaxLanguage language, std::vector<SyntaxToken>& tokens)
+// TokenizeRange で解析する言語を、その設定とキーワード表で解析する。
+void TokenizeByConfig(std::string_view text, SyntaxLanguage language, std::vector<SyntaxToken>& tokens)
 {
-    return [&]<size_t... I>(std::index_sequence<I...>) {
-        return ((language == kLexers[I].language && (TokenizeRange<kLexers[I].config>(text, 0, kLexers[I].keywords, kLexers[I].types, tokens), true)) || ...);
+    [&]<size_t... I>(std::index_sequence<I...>) {
+        ((language == kLexers[I].language && (TokenizeRange<kLexers[I].config>(text, 0, kLexers[I].keywords, kLexers[I].types, tokens), true)) || ...);
     }(std::make_index_sequence<std::size(kLexers)>{});
 }
 
-// 専用 lexer の言語を解析する。
-void TokenizeStateful(std::string_view text, SyntaxLanguage language, std::vector<SyntaxToken>& tokens)
+void TokenizeInto(std::string_view text, SyntaxLanguage language, std::vector<SyntaxToken>& tokens)
 {
     switch (language) {
     case SyntaxLanguage::Yaml:
@@ -2665,7 +2782,7 @@ void TokenizeStateful(std::string_view text, SyntaxLanguage language, std::vecto
     case SyntaxLanguage::Vim9:
         return TokenizeVim(text, true, tokens);
     default:
-        return;
+        return TokenizeByConfig(text, language, tokens);
     }
 }
 
@@ -2678,8 +2795,6 @@ std::vector<SyntaxToken> Tokenize(std::string_view text, SyntaxLanguage language
         return tokens;
     }
     tokens.reserve(text.size() / 32);
-    if (!TokenizeByConfig(text, language, tokens)) {
-        TokenizeStateful(text, language, tokens);
-    }
+    TokenizeInto(text, language, tokens);
     return tokens;
 }

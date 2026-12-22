@@ -1,4 +1,5 @@
 #include "theme_service.h"
+#include "d2d_util.h"
 #include "theme_palette.h"
 #include "win32_util.h"
 #include <dwrite.h>
@@ -15,13 +16,9 @@ const Theme& BaseTheme(bool dark)
 
 std::wstring ResolveFontFamily(IDWriteFontCollection* collection, std::span<const wchar_t* const> candidates)
 {
-    if (collection) {
-        for (const wchar_t* name : candidates) {
-            UINT32 index = 0;
-            BOOL exists = FALSE;
-            if (SUCCEEDED(collection->FindFamilyName(name, &index, &exists)) && exists) {
-                return name;
-            }
+    for (const wchar_t* name : candidates) {
+        if (FindFontFamily(collection, name)) {
+            return name;
         }
     }
     return candidates.back();

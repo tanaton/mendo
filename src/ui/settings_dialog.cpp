@@ -88,16 +88,6 @@ void SettingsDialog::Activate(size_t row)
     }
 }
 
-bool SettingsDialog::UpdateHover(float x, float y)
-{
-    const auto hit = HitTest(x, y);
-    if (hit == hovered) {
-        return false;
-    }
-    hovered = hit;
-    return true;
-}
-
 void SettingsDialog::OnPress(UINT msg, float x, float y)
 {
     if (msg != WM_LBUTTONDOWN) {

@@ -147,7 +147,7 @@ std::string_view TextWithoutImages(const Node& heading, std::string& scratch)
 
 std::string_view TocHeadingText(const Node& heading, std::string& scratch)
 {
-    if (!heading.has_images()) {
+    if (!heading.has_images() && !heading.GetText().contains('\n')) {
         return heading.GetText();
     }
     scratch.clear();
@@ -158,6 +158,7 @@ std::string_view TocHeadingText(const Node& heading, std::string& scratch)
         scratch.append(part);
         return true;
     });
+    std::ranges::replace(scratch, '\n', ' ');
     while (!scratch.empty() && scratch.back() == ' ') {
         scratch.pop_back();
     }
@@ -247,6 +248,29 @@ NodeWordRange FindNodeWordBoundaries(std::span<const Node> nodes, size_t node, u
     return r;
 }
 
+WordBoundary FindLineBoundaries(const Node& node, uint32_t pos) noexcept
+{
+    const std::string_view text = node.GetText();
+    size_t begin = 0;
+    size_t end = text.size();
+    if (const auto* tbl = node.table_data()) {
+        const size_t cell = tbl->CellIndexAt(pos);
+        if (cell >= tbl->CellCount()) {
+            return {};
+        }
+        begin = tbl->cell_text_starts[cell];
+        end = begin + tbl->CellLength(cell);
+    }
+    const size_t at = std::clamp<size_t>(pos, begin, end);
+    if (const size_t before = text.substr(begin, at - begin).rfind('\n'); before != std::string_view::npos) {
+        begin += before + 1;
+    }
+    if (const size_t after = text.substr(at, end - at).find('\n'); after != std::string_view::npos) {
+        end = at + after;
+    }
+    return { static_cast<uint32_t>(begin), static_cast<uint32_t>(end) };
+}
+
 namespace {
 
 // text_equal は、テキスト (表なら NodeTableData を除く) が一致すると分かっているとき true。
@@ -306,11 +330,8 @@ std::vector<std::pair<size_t, size_t>> PairChangedDiagrams(std::span<const Node>
 
 int MapDiagramAcrossReload(std::span<const Node> old_nodes, std::span<const Node> new_nodes, const UnchangedEnds& ends, size_t old_index)
 {
-    if (old_index < ends.head) {
-        return static_cast<int>(old_index);
-    }
-    if (old_index >= ends.OldTailBegin()) {
-        return static_cast<int>(old_index - ends.OldTailBegin() + ends.NewTailBegin());
+    if (const auto mapped = ends.MapUnchanged(old_index)) {
+        return static_cast<int>(*mapped);
     }
     const auto pairs = PairChangedDiagrams(old_nodes, new_nodes, ends);
     const auto it = std::ranges::find(pairs, old_index, &std::pair<size_t, size_t>::first);
@@ -596,7 +617,8 @@ std::wstring ResolveLocalPath(std::string_view src, std::wstring_view doc_dir)
         return {};
     }
     // "my%20images/a.png" のようなエンコード済みの記述も多いので、デコードしてから引く。
-    const auto decoded = PercentDecode(src);
+    // "a.png?raw=true" や "guide.md?plain=1" の ? から後ろは GitHub への指定で、ファイル名には使えない文字なので外す。
+    const auto decoded = PercentDecode(src.substr(0, src.find('?')));
     // 制御文字は Windows のファイル名に使えない
     if (std::ranges::any_of(decoded, [](char c) { return static_cast<unsigned char>(c) < 0x20; })) {
         return {};

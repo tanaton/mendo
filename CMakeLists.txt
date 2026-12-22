@@ -75,12 +75,7 @@ if(MENDO_USE_TRACY)
         URL https://github.com/wolfpld/tracy/archive/refs/tags/v0.15.0.tar.gz
     )
     FetchContent_MakeAvailable(tracy)
-    # CRT 設定をプロジェクト全体と揃える（/MT[d]）。
-    if(TARGET TracyClient)
-        set_target_properties(TracyClient PROPERTIES
-            MSVC_RUNTIME_LIBRARY "MultiThreaded$<$<CONFIG:Debug>:Debug>")
-        target_compile_options(TracyClient PRIVATE /W0)
-    endif()
+    target_compile_options(TracyClient PRIVATE /W0)
 endif()
 
 # ---- QuickJS-ng（mermaid と KaTeX を動かす） ----
@@ -197,14 +192,14 @@ target_compile_definitions(mendo_core PUBLIC
 # リンクする OS のライブラリはここにまとめる (ソースの #pragma comment(lib) は使わない)。
 # windowscodecs は DLL を静的に読まないが、WIC の GUID がこの lib にある。
 target_link_libraries(mendo_core PUBLIC
-    md4c quickjs rapidhash d2d1 dwrite windowscodecs dwmapi uxtheme ole32 shell32 comdlg32 ktmw32
+    md4c quickjs rapidhash d2d1 dwrite windowscodecs dwmapi uxtheme ole32 runtimeobject shell32 comdlg32 ktmw32
 )
 if(MENDO_USE_TRACY)
     # profiler.h のマクロを Tracy 呼び出しに展開するスイッチ。TRACY_ENABLE は TracyClient から伝わる。
     target_compile_definitions(mendo_core PUBLIC MENDO_USE_TRACY)
     target_link_libraries(mendo_core PUBLIC Tracy::TracyClient)
 endif()
-# /Zc:preprocessor (__VA_OPT__ 等) は、profiler.h の MENDO_LOGF/TRACEF が利用側の TU でも展開されるので
+# /Zc:preprocessor (__VA_OPT__ 等) は、profiler.h の MENDO_TRACEF が利用側の TU でも展開されるので
 # PUBLIC で伝える (依存先の Tracy/md4c には伝わらない)。
 target_compile_options(mendo_core PUBLIC /W4 /utf-8 /Zc:preprocessor)
 
@@ -275,7 +270,6 @@ if(MENDO_ASM_LISTING)
         target_compile_options(${_mendo_target} PRIVATE
             /FAs "/Fa${CMAKE_BINARY_DIR}/asm/$<CONFIG>/")
     endforeach()
-    unset(_mendo_target)
 endif()
 
 # ---- テスト ----

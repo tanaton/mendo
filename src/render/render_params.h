@@ -83,7 +83,7 @@ constexpr bool HasSearchSelection(int selection_start, int caret_pos) noexcept
     return selection_start >= 0 && caret_pos >= 0 && selection_start != caret_pos;
 }
 
-// 本文ペインの描画コマンドを作る入力 (CommandGenerator::GenerateMdPane)。
+// 本文ペインの描画コマンドを作る入力 (GenerateMdPane)。
 struct MdPaneParams {
     std::span<const Node> nodes;
     const LayoutCache& cache;

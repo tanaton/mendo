@@ -8,17 +8,19 @@
 
 namespace {
 
-std::string BuildCfHtmlPayload(std::string_view fragment_utf8)
+template <typename CharT>
+std::basic_string<CharT> ReadGlobal(const UniqueGlobalMem& mem)
 {
-    std::string payload(CfHtmlPayloadSize(fragment_utf8.size()), '\0');
-    WriteCfHtmlPayload(payload.data(), fragment_utf8);
-    return payload;
+    const auto* p = static_cast<const CharT*>(GlobalLock(mem.get()));
+    std::basic_string<CharT> s = p ? std::basic_string<CharT>(p) : std::basic_string<CharT>{};
+    GlobalUnlock(mem.get());
+    return s;
 }
 
 } // namespace
 
 // ヘッダは CRLF 区切りで、オフセットは 10 桁ゼロ埋め。本体は <html><body> で fragment を挟む。
-TEST(BuildCfHtmlPayload, MatchesExpectedPayload)
+TEST(BuildGlobalCfHtml, MatchesExpectedPayload)
 {
     struct Case {
         std::string_view fragment;
@@ -31,6 +33,10 @@ TEST(BuildCfHtmlPayload, MatchesExpectedPayload)
         { "<p>x</p>",
           "Version:0.9\r\nStartHTML:0000000105\r\nEndHTML:0000000185\r\nStartFragment:0000000141\r\nEndFragment:0000000149\r\n"
           "<html>\r\n<body>\r\n<!--StartFragment--><p>x</p><!--EndFragment-->\r\n</body>\r\n</html>" },
+        // オフセットは文字数でなくバイト数。
+        { "<b>\xE3\x81\x82</b>",
+          "Version:0.9\r\nStartHTML:0000000105\r\nEndHTML:0000000187\r\nStartFragment:0000000141\r\nEndFragment:0000000151\r\n"
+          "<html>\r\n<body>\r\n<!--StartFragment--><b>\xE3\x81\x82</b><!--EndFragment-->\r\n</body>\r\n</html>" },
         // エスケープは呼び出し側で済んでいるので、実体参照も含めてそのまま入れる。
         { "<p>a &amp; b &lt; c</p>",
           "Version:0.9\r\nStartHTML:0000000105\r\nEndHTML:0000000200\r\nStartFragment:0000000141\r\nEndFragment:0000000164\r\n"
@@ -38,7 +44,7 @@ TEST(BuildCfHtmlPayload, MatchesExpectedPayload)
     };
     for (const auto& c : kCases) {
         SCOPED_TRACE(c.fragment);
-        EXPECT_EQ(BuildCfHtmlPayload(c.fragment), c.expected);
+        EXPECT_EQ(ReadGlobal<char>(BuildGlobalCfHtml(c.fragment)), c.expected);
     }
 }
 
@@ -72,19 +78,6 @@ TEST(WriteDibHeader, ProducesTopDown32bppRgb)
     EXPECT_EQ(bih->biSizeImage, 2u * 3u * 4u);
 }
 
-namespace {
-
-template <typename CharT>
-std::basic_string<CharT> ReadGlobal(const UniqueGlobalMem& mem)
-{
-    const auto* p = static_cast<const CharT*>(GlobalLock(mem.get()));
-    std::basic_string<CharT> s = p ? std::basic_string<CharT>(p) : std::basic_string<CharT>{};
-    GlobalUnlock(mem.get());
-    return s;
-}
-
-} // namespace
-
 // UTF-8 → UTF-16 を GlobalAlloc 先へ直接変換し、中間 wstring 版と同じ結果になる。
 TEST(BuildGlobalWideFromUtf8, MatchesUtf8ToWide)
 {
@@ -93,14 +86,6 @@ TEST(BuildGlobalWideFromUtf8, MatchesUtf8ToWide)
     ASSERT_TRUE(mem);
     EXPECT_EQ(ReadGlobal<wchar_t>(mem), std::wstring(string_convert::Utf8ToWide(utf8)));
     EXPECT_FALSE(BuildGlobalWideFromUtf8(""));
-}
-
-TEST(BuildGlobalCfHtml, MatchesBuildCfHtmlPayload)
-{
-    const std::string_view fragment = "<b>\xE3\x81\x82</b>";
-    const auto mem = BuildGlobalCfHtml(fragment);
-    ASSERT_TRUE(mem);
-    EXPECT_EQ(ReadGlobal<char>(mem), BuildCfHtmlPayload(fragment));
 }
 
 // ほかのプロセスが一瞬開いているだけなら、間を空けて開き直す。開けないまま上限に達したら諦める (待つのは試す間だけ)。

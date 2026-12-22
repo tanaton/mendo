@@ -160,7 +160,6 @@ private:
     DeliveredImages delivered_;
 
     HWND hwnd_ = nullptr;
-    WorkerWake wake_;
     TaskScheduler* scheduler_ = nullptr;
     std::atomic<uint32_t> drop_gen_{ 0 };
     struct ReadingSize {};

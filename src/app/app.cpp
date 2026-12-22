@@ -60,10 +60,14 @@ auto PostTo(HWND hwnd, UINT msg)
 bool App::Init(HWND hwnd)
 {
     hwnd_ = hwnd;
+    // Windows 11 で足された属性が通るかで見分ける。
+    state_.window.snap_layouts = SetRoundCorners(hwnd_, false);
 
     // 書式とブラシを 1 回で作るため、保存済みテーマ/ズームを Renderer 初期化前に読む。
     state_.view.viewport.Zoom() = session::LoadZoomLevel(config_);
-    theme_service_.Init(session::LoadDarkMode(config_), state_.view.viewport.Zoom());
+    // OS の設定は WinRT に聞くので、保存済みなら聞かない。
+    const auto saved_dark = session::LoadDarkMode(config_);
+    theme_service_.Init(saved_dark ? *saved_dark : IsSystemDarkMode(), state_.view.viewport.Zoom());
     const Theme& theme = theme_service_.GetTheme();
     if (!renderer_.Init(hwnd_, theme)) {
         return false;
@@ -435,7 +439,7 @@ void App::OnInlineMathRequested()
 
 void App::OnTableMeasured()
 {
-    const auto placed = layout_service_.PlaceMeasuredTables(state_.document.doc, state_.document.layout_cache, ComputePaneLayout(state_).md_rect.width,
+    const auto placed = layout_service_.PlaceMeasuredTables(state_.document.doc, state_.document.layout_cache, MdPaneRect(state_).width,
                                                             table_jobs_.TakeResults());
     if (!placed.placed) {
         return;
@@ -553,6 +557,8 @@ void App::RunCommand(AppCommand command)
         return;
     case AppCommand::Reload:
         if (state_.document.doc.HasBackingFile()) {
+            // フォルダの名前が変わると、今の監視は移った先を見続ける。途切れたかは分からないので、頼まれたら必ず開き直す。
+            rewatch_ = true;
             RunReloadCommand(reload_.OnReloadRequested(state_.view.IsSelectingText()));
         }
         return;
@@ -582,19 +588,26 @@ void App::Dispatch(const AppAction& action)
 
 void App::OnDropFiles(HDROP hDrop)
 {
-    const UINT required = DragQueryFileW(hDrop, 0, nullptr, 0);
-    if (required > 0) {
-        std::wstring path(required, L'\0');
-        if (DragQueryFileW(hDrop, 0, path.data(), required + 1)) {
-            // フォルダは読み込みに回すとファイルとして開けずに失敗する。ドロップした項目はエクスプローラーが触ったばかりなので、
-            // ネットワーク上でも UI スレッドで確かめてよい。
-            const DWORD attrs = GetFileAttributesW(path.c_str());
-            if (attrs != INVALID_FILE_ATTRIBUTES && (attrs & FILE_ATTRIBUTE_DIRECTORY)) {
-                Dispatch(OpenDirectoryAction{ std::move(path) });
-            }
-            else {
-                Dispatch(OpenPathAction{ std::move(path) });
-            }
+    // 2 つ目からは新しいウィンドウで開く。フォルダごと選んだときなどに、窓を開きすぎない。
+    constexpr UINT kMaxDropped = 10;
+    const UINT count = std::min(DragQueryFileW(hDrop, 0xFFFFFFFF, nullptr, 0), kMaxDropped);
+    for (UINT i = 0; i < count; ++i) {
+        std::wstring path(DragQueryFileW(hDrop, i, nullptr, 0), L'\0');
+        if (path.empty() || !DragQueryFileW(hDrop, i, path.data(), static_cast<UINT>(path.size()) + 1)) {
+            continue;
+        }
+        if (i > 0) {
+            OpenInNewWindow(path);
+            continue;
+        }
+        // フォルダは読み込みに回すとファイルとして開けずに失敗する。ドロップした項目はエクスプローラーが触ったばかりなので、
+        // ネットワーク上でも UI スレッドで確かめてよい。
+        const DWORD attrs = GetFileAttributesW(path.c_str());
+        if (attrs != INVALID_FILE_ATTRIBUTES && (attrs & FILE_ATTRIBUTE_DIRECTORY)) {
+            Dispatch(OpenDirectoryAction{ std::move(path) });
+        }
+        else {
+            Dispatch(OpenPathAction{ std::move(path) });
         }
     }
     DragFinish(hDrop);
@@ -623,6 +636,9 @@ void App::HandleTimer(UINT_PTR timer_id)
         return;
     case TOOLTIP:
         tooltip_.OnTimer();
+        return;
+    case SELECTION_SCROLL:
+        OnSelectionScrollTimer();
         return;
     case LOADING_ANIM:
         if (auto* spinning = std::get_if<SpinnerSpinning>(&spinner_)) {
@@ -779,6 +795,7 @@ void App::BeginAsyncLoad(std::wstring path, bool show_animation)
         ScheduleLoadingAnimation();
     }
     ReloadBase reload_base = ReloadBaseFor(state_.document.doc, path, reload_.AcceptGrowing());
+    reload_base.rewatch = rewatch_ || !file_watcher_.GetEventHandle();
     // 進行中の読み込み (preload を含む) は置き換える。
     load_coordinator_.Start(std::move(path), theme_service_.GetTheme(), MdContentWidth(state_), std::move(reload_base));
 }
@@ -877,10 +894,16 @@ void App::OnParseComplete()
     const auto dispose_result = [&] {
         DisposeOnWorker(scheduler_, std::move(outcome));
     };
+    if (result && result->watch.read && (step == ParseCompleteStep::ReloadUnchanged || step == ParseCompleteStep::ApplyReload)) {
+        StartFileWatch(std::move(result->watch));
+    }
     switch (step) {
     case ParseCompleteStep::IgnoreStale:
     case ParseCompleteStep::RetryLocked:
+        break;
     case ParseCompleteStep::ReloadUnchanged:
+        // 文書は同じでも、画像は後から置かれたかもしれない。
+        resource_manager_.RetryFailedImages();
         break;
     case ParseCompleteStep::Fail:
         MENDO_TRACE("OnParseComplete: load failed");
@@ -957,10 +980,9 @@ void App::ReloadDocument(Document next, LayoutCache estimated, const UnchangedEn
     ReplaceDocument(std::move(next), std::move(estimated));
 
     // 図と画像はコードやパスがキーなので、描画・デコード待ちも結果もそのまま使える。
-    // 編集で画像が置かれた可能性があるので失敗記録は消す。
-    image_loader_.ResetFailedPaths();
+    resource_manager_.RetryFailedImages();
 
-    const PaneRect md = ComputePaneLayout(state_).md_rect;
+    const PaneRect md = MdPaneRect(state_);
 
     // 図の推定高さを前に描いた寸法で上書きし、CalcScrollYForDiff の Y 計算がずれないようにする
     const bool applied = resource_manager_.ApplyCachedHeights({ ends.head, ends.NewTailBegin() });
@@ -1011,6 +1033,7 @@ void App::FollowViewerNode(const Document& next, const UnchangedEnds& ends)
 
 void App::StartFileWatch(FileWatchTarget target)
 {
+    rewatch_ = false;
     file_watcher_.StartWatching(std::move(target), [this] {
         RunReloadCommand(reload_.OnFileChanged());
     });
@@ -1018,7 +1041,7 @@ void App::StartFileWatch(FileWatchTarget target)
 
 void App::OpenFileDialog()
 {
-    if (auto path = file_dialog::OpenMarkdownFile(hwnd_); !path.empty()) {
+    if (auto path = file_dialog::OpenMarkdownFile(hwnd_, state_.file_explorer.GetDirectory()); !path.empty()) {
         Dispatch(OpenPathAction{ std::move(path) });
     }
 }
@@ -1116,7 +1139,7 @@ void App::SaveSession()
         session::SaveLastFilePath(config_, doc.GetFilePath());
         // ノードの無い文書でも書く。残すと前のファイルの位置がこのファイルの位置として復元される。
         const auto t = SnapshotVisibleTarget(state_);
-        session::SaveScrollPosition(config_, t.IsValid() ? t.node : -1, t.IsValid() ? t.offset : 0.0);
+        session::SaveScrollPosition(config_, t.node, t.offset);
     }
 
     session::SavePanes(config_, state_.view.panes);
@@ -1149,13 +1172,13 @@ void App::OnDestroy()
 
 int App::SearchInputPosAt(float dip_x)
 {
-    const auto sbl = SearchBarLayoutFor(state_, ComputePaneLayout(state_).md_rect);
+    const auto sbl = SearchBarLayoutFor(state_, MdPaneRect(state_));
     return renderer_.HitTestSearchInput(state_.search.query_wide, dip_x - sbl.text_left(), sbl.text_width());
 }
 
 int App::GetSearchImeX()
 {
-    const auto sbl = SearchBarLayoutFor(state_, ComputePaneLayout(state_).md_rect);
+    const auto sbl = SearchBarLayoutFor(state_, MdPaneRect(state_));
     const float x = sbl.text_left() + renderer_.SearchImeX(BuildSearchBarRenderState(state_), sbl.text_width());
     const float s = state_.window.cached_dpi_scale;
     // EDIT は GetSearchEditRect に置くので、同じ丸めの左端から数える。
@@ -1164,7 +1187,7 @@ int App::GetSearchImeX()
 
 RECT App::GetSearchEditRect()
 {
-    const auto sbl = SearchBarLayoutFor(state_, ComputePaneLayout(state_).md_rect);
+    const auto sbl = SearchBarLayoutFor(state_, MdPaneRect(state_));
     const float s = state_.window.cached_dpi_scale;
     return {
         DipToPixel(sbl.input_rect.left, s),
@@ -1221,6 +1244,39 @@ void App::ToggleDarkMode()
 App::HitResult App::HitTest(int px, int py)
 {
     return hit_test::HitTest(app_controller::MakeMdPaneHitContext(state_, ComputePaneLayout(state_), PixelToDip(px, py)));
+}
+
+App::HitResult App::HitTestForSelection(int px, int py)
+{
+    const auto layout = ComputePaneLayout(state_);
+    const PaneRect visible = VisibleMdRect(state_, layout);
+    auto dip = PixelToDip(px, py);
+    dip.y = std::max(visible.y, std::min(dip.y, visible.y + visible.height - 1.0f));
+    return hit_test::HitTest(app_controller::MakeMdPaneHitContext(state_, layout, dip));
+}
+
+bool App::IsTripleClick(int px, int py) const noexcept
+{
+    return double_click_time_ != 0 && static_cast<DWORD>(GetMessageTime()) - double_click_time_ <= GetDoubleClickTime() &&
+           std::abs(px - double_click_at_.x) <= GetSystemMetrics(SM_CXDOUBLECLK) / 2 &&
+           std::abs(py - double_click_at_.y) <= GetSystemMetrics(SM_CYDOUBLECLK) / 2;
+}
+
+void App::OnSelectionScrollTimer()
+{
+    POINT pt{};
+    GetCursorPos(&pt);
+    ScreenToClient(hwnd_, &pt);
+    const PaneRect visible = VisibleMdRect(state_, ComputePaneLayout(state_));
+    const float step = state_.view.IsSelectingText() ? app_controller::SelectionScrollStep(visible, PixelToDip(pt.x, pt.y).y) : 0.0f;
+    if (step == 0.0f) {
+        KillTimer(app_timer::Id::SELECTION_SCROLL);
+        selection_scrolling_ = false;
+        return;
+    }
+    // 見えている端まで選んでから送る。送った先は次の回に、描いて計測を終えた位置で選ぶ。
+    OnMouseMove(pt.x, pt.y);
+    Dispatch(SelectionScrollAction{ step });
 }
 
 void App::OnLButtonDown(int px, int py, bool is_double_click)
@@ -1280,7 +1336,7 @@ void App::OnLButtonUp(int px, int py)
     }
     const int dx = px - select->click_x;
     const int dy = py - select->click_y;
-    const auto hit = HitTest(px, py);
+    const auto hit = HitTestForSelection(px, py);
     const bool small_click = (dx * dx + dy * dy) < CLICK_DISTANCE_THRESHOLD_SQ;
     Dispatch(LeftDragEndedAction{ hit.node_index, hit.text_pos });
     if (!small_click || state_.view.viewport.GetSelection().active()) {
@@ -1300,19 +1356,24 @@ void App::OnLButtonUp(int px, int py)
 
 void App::OnMouseMove(int px, int py)
 {
-    const auto dip = PixelToDip(px, py);
-    LeftDragMovedAction action{ .dip_x = dip.x, .dip_y = dip.y };
-    // 入力欄とテキスト選択だけは、ポインタの位置を文字の位置に直して渡す。
     if (!state_.view.IsDragging()) {
         return;
     }
+    const auto dip = PixelToDip(px, py);
+    // 入力欄とテキスト選択だけは、ポインタの位置を文字の位置に直して渡す。
+    LeftDragMovedAction action{ .dip_x = dip.x, .dip_y = dip.y };
     if (std::holds_alternative<left_drag::SearchInput>(state_.view.drag)) {
         action.search_caret = SearchInputPosAt(dip.x);
     }
     else if (state_.view.IsSelectingText()) {
-        const auto hit = HitTest(px, py);
+        const auto hit = HitTestForSelection(px, py);
         action.node_index = hit.node_index;
         action.text_pos = hit.text_pos;
+        const PaneRect visible = VisibleMdRect(state_, ComputePaneLayout(state_));
+        if (!selection_scrolling_ && app_controller::SelectionScrollStep(visible, dip.y) != 0.0f) {
+            selection_scrolling_ = true;
+            SetTimer(app_timer::Id::SELECTION_SCROLL, app_timer::SELECTION_SCROLL_MS);
+        }
     }
     Dispatch(action);
 }
@@ -1476,7 +1537,7 @@ void App::HandleOverlayButtonClick(const OverlayButtonHit& hit)
             clipboard_manager_.CopyDiagramToClipboard(std::move(drawing), MdContentWidth(state_));
         }
         else {
-            clipboard_manager_.SaveDiagramAsPng(std::move(drawing), MdContentWidth(state_));
+            clipboard_manager_.SaveDiagramAsPng(std::move(drawing), MdContentWidth(state_), state_.file_explorer.GetDirectory());
         }
         return;
     }
@@ -1489,8 +1550,7 @@ void App::HandleOverlayButtonClick(const OverlayButtonHit& hit)
 bool App::TryStartBlockHScrollDrag(const MdPaneHitContext& hit_ctx, float dip_x)
 {
     const int hover = state_.view.hover.h_block;
-    const auto geom = ResolveBlockHScrollGeometry(state_, hover);
-    if (!geom.can_scroll() || !hit_test::BlockHScrollbarHitTest(hit_ctx, hover, geom.visible_width)) {
+    if (!hit_test::BlockHScrollbarHitTest(hit_ctx, hover)) {
         return false;
     }
     Dispatch(BlockHScrollDragStartedAction{ hover, dip_x });
@@ -1527,9 +1587,16 @@ void App::HandleMdPaneClick(float dip_x, float dip_y, int px, int py, bool is_do
         if (is_double_click) {
             // 単語はカーソル下の文字で決める。文字の上でない (行末より右等) ときはキャレット位置で決める。
             Dispatch(SelectWordAction{ hit.node_index, hit.char_pos != hit_test::HitResult::kNoChar ? hit.char_pos : hit.text_pos });
+            double_click_time_ = static_cast<DWORD>(GetMessageTime());
+            double_click_at_ = { px, py };
             return;
         }
-        Dispatch(TextSelectionStartedAction{ hit.node_index, hit.text_pos, px, py });
+        if (IsTripleClick(px, py)) {
+            Dispatch(SelectLineAction{ hit.node_index, hit.text_pos });
+            double_click_time_ = 0;
+            return;
+        }
+        Dispatch(TextSelectionStartedAction{ hit.node_index, hit.text_pos, px, py, IsKeyDown(VK_SHIFT) });
         return;
     }
     }
@@ -1566,7 +1633,7 @@ const FileEntry* App::FileEntryAt(float dip_x, float dip_y)
         return nullptr;
     }
     const auto hit = app_controller::ResolveSidePaneHit(state_, PaneTarget::File, ComputePaneLayout(state_), dip_x, dip_y);
-    if (hit.scrollbar || hit.item < 0) {
+    if (hit.item < 0) {
         return nullptr;
     }
     return &state_.file_explorer.GetEntries()[hit.item];
@@ -1626,7 +1693,7 @@ void App::RefreshHoverAtCursor()
         return;
     }
     // リサイズ枠やキャプションの上でカーソルを矢印に戻さない。
-    if (SendMessageW(hwnd_, WM_NCHITTEST, 0, MAKELPARAM(pt.x, pt.y)) != HTCLIENT) {
+    if (const LRESULT hit = SendMessageW(hwnd_, WM_NCHITTEST, 0, MAKELPARAM(pt.x, pt.y)); hit != HTCLIENT && hit != HTMAXBUTTON) {
         return;
     }
     ScreenToClient(hwnd_, &pt);
@@ -1673,16 +1740,16 @@ void App::OnContextMenu(int screen_x, int screen_y)
         .on_zoom = [this, zoom_pane](ZoomDirection direction) { Dispatch(ZoomAction{ direction, 1, zoom_pane }); },
     };
 
-    switch (const int cmd = ContextMenu::Show(hwnd_, params); cmd) {
-    case IDM_NEW_WINDOW:
+    switch (const MenuCommand cmd = ContextMenu::Show(hwnd_, params)) {
+    case MenuCommand::NewWindow:
         // 項目の外なら空のまま渡し、表示中の文書を開かせる。
         OpenInNewWindow(entry_path);
         break;
-    case IDM_NAV_BACK:
-    case IDM_NAV_FORWARD:
-        Dispatch(NavigateHistoryAction{ .forward = cmd == IDM_NAV_FORWARD });
+    case MenuCommand::NavBack:
+    case MenuCommand::NavForward:
+        Dispatch(NavigateHistoryAction{ .forward = cmd == MenuCommand::NavForward });
         break;
-    case IDM_EDIT_FILE: {
+    case MenuCommand::EditFile: {
         // メニューを開いている間もメッセージは回り、文書が差し替わりうるので確かめ直す。
         const auto& file_path = state_.document.doc.GetFilePath();
         if (IsEditableTextFile(file_path)) {
@@ -1690,17 +1757,17 @@ void App::OnContextMenu(int screen_x, int screen_y)
         }
         break;
     }
-    case IDM_COPY:
-    case IDM_COPY_FORMATTED:
-        RunCommand(cmd == IDM_COPY_FORMATTED ? AppCommand::CopyFormatted : AppCommand::Copy);
+    case MenuCommand::Copy:
+    case MenuCommand::CopyFormatted:
+        RunCommand(cmd == MenuCommand::CopyFormatted ? AppCommand::CopyFormatted : AppCommand::Copy);
         break;
-    case IDM_TOGGLE_DARK_MODE:
+    case MenuCommand::ToggleDarkMode:
         RunCommand(AppCommand::ToggleDarkMode);
         break;
-    case IDM_TOGGLE_FILE_PANE:
+    case MenuCommand::ToggleFilePane:
         Dispatch(TogglePaneAction{ PaneTarget::File });
         break;
-    case IDM_TOGGLE_TOC_PANE:
+    case MenuCommand::ToggleTocPane:
         Dispatch(TogglePaneAction{ PaneTarget::Toc });
         break;
     default:
@@ -1775,7 +1842,7 @@ void App::FinishLayout(LayoutChange change, LayoutCaller caller)
     auto& viewport = state_.view.viewport;
     if (change == LayoutChange::Remeasure) {
         // 可視範囲を即時計測し、スクロールの目的地 (ScrollTarget) があれば scroll_y を再評価する。
-        const PaneRect md = ComputePaneLayout(state_).md_rect;
+        const PaneRect md = MdPaneRect(state_);
         layout_service_.ViewportLayout(state_.document.doc, state_.document.layout_cache, md.width, md.height);
     }
     // 計測や図の確定で内容が縮んだら、scroll_y を上限に収める。
@@ -1811,7 +1878,7 @@ void App::OnDeferredLayout()
     // 区切るたびに走査・Y の組み直し・ワーカーの待ち合わせが挟まる。
     constexpr auto kDeferredLayoutBudget = std::chrono::milliseconds(4);
 
-    const PaneRect md = ComputePaneLayout(state_).md_rect;
+    const PaneRect md = MdPaneRect(state_);
     auto& run = deferred_layout_;
     const auto batch = layout_service_.ProcessDirtyBatch(
         state_.document.doc, state_.document.layout_cache, md.width, std::chrono::steady_clock::now() + kDeferredLayoutBudget,
@@ -1834,7 +1901,7 @@ void App::OnDeferredLayout()
 
 void App::EnsureNodeLayout(int node_index)
 {
-    layout_service_.EnsureNodeLayout(state_.document.doc, state_.document.layout_cache, ComputePaneLayout(state_).md_rect.width, node_index);
+    layout_service_.EnsureNodeLayout(state_.document.doc, state_.document.layout_cache, MdPaneRect(state_).width, node_index);
 }
 
 void App::OnInlineImagesUpdated(bool pending_resolved, bool sizes_changed)

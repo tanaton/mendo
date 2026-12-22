@@ -10,7 +10,6 @@ void ExpectIdle(const MouseGesture& g)
     EXPECT_EQ(g.GetPhase(), GesturePhase::Idle);
     EXPECT_EQ(g.GetDirection(), NavDirection::None);
     EXPECT_FALSE(g.IsGestureActive());
-    EXPECT_FALSE(g.IsOverlayVisible());
     EXPECT_TRUE(g.GetTrailPoints().empty());
 }
 
@@ -60,7 +59,6 @@ TEST_F(MouseGestureTest, ReleaseResultFollowsMove)
         EXPECT_EQ(gesture_.GetPhase(), c.phase);
         EXPECT_EQ(gesture_.IsGestureActive(), c.phase == GesturePhase::Tracking);
         EXPECT_EQ(gesture_.GetDirection(), c.direction);
-        EXPECT_EQ(gesture_.IsOverlayVisible(), c.direction != NavDirection::None);
 
         EXPECT_EQ(gesture_.OnRButtonUp(), c.direction);
         ExpectIdle(gesture_);
@@ -71,13 +69,12 @@ TEST_F(MouseGestureTest, OverlayTogglesAsDirectionChanges)
 {
     gesture_.OnRButtonDown(100.0f, 100.0f);
     gesture_.OnMouseMove(200.0f, 100.0f);
-    EXPECT_TRUE(gesture_.IsOverlayVisible());
+    EXPECT_NE(gesture_.GetDirection(), NavDirection::None);
 
     gesture_.OnMouseMove(100.0f, 200.0f);
-    EXPECT_FALSE(gesture_.IsOverlayVisible());
+    EXPECT_EQ(gesture_.GetDirection(), NavDirection::None);
 
     gesture_.OnMouseMove(0.0f, 100.0f);
-    EXPECT_TRUE(gesture_.IsOverlayVisible());
     EXPECT_EQ(gesture_.GetDirection(), NavDirection::Back);
 }
 
@@ -114,7 +111,7 @@ TEST_F(MouseGestureTest, ResetClearsEverything)
 {
     gesture_.OnRButtonDown(100.0f, 100.0f);
     gesture_.OnMouseMove(200.0f, 100.0f);
-    EXPECT_TRUE(gesture_.IsOverlayVisible());
+    EXPECT_NE(gesture_.GetDirection(), NavDirection::None);
 
     gesture_.Reset();
     ExpectIdle(gesture_);

@@ -3,6 +3,7 @@
 #include <cstdint>
 #include <functional>
 #include <map>
+#include <optional>
 #include <set>
 #include <string>
 #include <string_view>
@@ -86,7 +87,8 @@ void SaveLanguage(ConfigService& config, std::wstring_view lang_key);
 std::wstring LoadLanguage(const ConfigService& config);
 
 void SaveDarkMode(ConfigService& config, bool dark);
-bool LoadDarkMode(const ConfigService& config);
+// 未保存なら nullopt。
+std::optional<bool> LoadDarkMode(const ConfigService& config);
 
 void SaveZoomLevel(ConfigService& config, ZoomLevel zoom);
 ZoomLevel LoadZoomLevel(const ConfigService& config);

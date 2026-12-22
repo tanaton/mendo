@@ -4,14 +4,55 @@
 #include "win_handle.h"
 #include <windows.h>
 #include <algorithm>
+#include <cstddef>
 #include <cstdint>
 #include <expected>
 #include <filesystem>
 #include <limits>
+#include <memory>
 #include <optional>
 #include <string>
 #include <string_view>
 #include <utility>
+
+// 確保した後で書き込んで埋めるバイト列 (ファイルの読み込みなど)。std::vector と違い確保時に 0 で埋めない。
+// 0 で埋める手間は、読み込みに対して無視できない。
+class ByteBuffer {
+public:
+    ByteBuffer() noexcept = default;
+    // 中身は未初期化。呼び出し側が size バイトを書き込む。
+    explicit ByteBuffer(size_t size) : data_(std::make_unique_for_overwrite<uint8_t[]>(size)), size_(size)
+    {}
+
+    uint8_t* data() noexcept
+    {
+        return data_.get();
+    }
+    const uint8_t* data() const noexcept
+    {
+        return data_.get();
+    }
+    size_t size() const noexcept
+    {
+        return size_;
+    }
+    bool empty() const noexcept
+    {
+        return size_ == 0;
+    }
+    const uint8_t* begin() const noexcept
+    {
+        return data_.get();
+    }
+    const uint8_t* end() const noexcept
+    {
+        return data_.get() + size_;
+    }
+
+private:
+    std::unique_ptr<uint8_t[]> data_;
+    size_t size_ = 0;
+};
 
 namespace path_util {
 
@@ -206,9 +247,9 @@ bool WriteFileBytes(const std::filesystem::path& path, const void* data, size_t 
 namespace file_dialog {
 
 // キャンセル時は空文字列。
-[[nodiscard]] std::wstring OpenMarkdownFile(HWND owner);
+[[nodiscard]] std::wstring OpenMarkdownFile(HWND owner, const std::wstring& initial_dir);
 
 // キャンセル時は空文字列。
-[[nodiscard]] std::wstring SavePngFile(HWND owner, const wchar_t* default_filename);
+[[nodiscard]] std::wstring SavePngFile(HWND owner, std::wstring_view default_filename, const std::wstring& initial_dir);
 
 } // namespace file_dialog

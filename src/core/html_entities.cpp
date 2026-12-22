@@ -1,19 +1,8 @@
 #include "parser.h"
 #include "html_entity_table.h"
 #include "utf8_codec.h"
-#include <algorithm>
 #include <charconv>
-
-namespace {
-
-constexpr std::string_view EntityName(const HtmlNamedEntity& e) noexcept
-{
-    return { kHtmlEntityData.data() + e.offset, e.name_len };
-}
-
-static_assert(std::ranges::is_sorted(kHtmlNamedEntities, {}, EntityName));
-
-} // namespace
+#include <utility>
 
 std::string_view ResolveHtmlEntity(std::string_view entity, char (&buffer)[4])
 {
@@ -32,11 +21,7 @@ std::string_view ResolveHtmlEntity(std::string_view entity, char (&buffer)[4])
                 return text;
             }
         }
-        const auto it = std::ranges::lower_bound(kHtmlNamedEntities, name, {}, EntityName);
-        if (it == std::ranges::end(kHtmlNamedEntities) || EntityName(*it) != name) {
-            return entity;
-        }
-        return { kHtmlEntityData.data() + it->offset + it->name_len, it->utf8_len };
+        return HtmlEntityTable::Find(name).value_or(entity);
     }
 
     // "&#" / "&#x" と末尾 ';' を除いた数字部分。

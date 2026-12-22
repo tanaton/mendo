@@ -121,6 +121,7 @@ TEST(ExtractSelectedText, MathCopiesTexOnly)
         { "a $x^2$ b", 0, 1000, "a x^2 b" },
         { "a $x^2$ b", 2, 4, "x" },
         { "a $x^2$ b", 4, 7, "^2" },
+        { "a $`x^2`$ b", 0, 1000, "a x^2 b" },
         { "$$E=mc^2$$", 0, 1000, "E=mc^2" },
         { "a $$y$$ b $z$", 0, 1000, "a y b z" },
         { "```math\na\nb\n```", 0, 1000, "a\r\nb" },
@@ -169,7 +170,14 @@ TEST(ExtractSelectedTextAsHtml, CopyAllProducesHtml)
         { "text `code` more", "<p>text <code>code</code> more</p>" },
         // 重なった装飾は外側から <a> <strong> <em> <s> <code> の順に開き、逆順に閉じる。
         { "[***~~`x`~~***](https://a.com)", "<p><a href=\"https://a.com\"><strong><em><s><code>x</code></s></em></strong></a></p>" },
-        { "> quoted text", "<blockquote>quoted text</blockquote>" },
+        { "> quoted text", "<blockquote><p>quoted text</p></blockquote>" },
+        // 引用の中のものは、段落・リスト・コード・入れ子の引用とも 1 つの <blockquote> に入れる。
+        { "> a\n>\n> b", "<blockquote><p>a</p><p>b</p></blockquote>" },
+        { "> a\n\n> b", "<blockquote><p>a</p></blockquote><blockquote><p>b</p></blockquote>" },
+        { "> # h\n> - a\n>   - b\n>\n> > c\n>\n> d", "<blockquote><h1>h</h1><ul><li>a<ul><li>b</li></ul></li></ul><blockquote><p>c</p></blockquote><p>d</p></blockquote>" },
+        { "> > a", "<blockquote><blockquote><p>a</p></blockquote></blockquote>" },
+        { "- a\n\n  > b\n\n  c", "<ul><li><p>a</p><blockquote><p>b</p></blockquote><p>c</p></li></ul>" },
+        { "a<br>b", "<p>a<br>b</p>" },
         { "before\n\n---\n\nafter", "<p>before</p><hr><p>after</p>" },
         { "First\n\nSecond", "<p>First</p><p>Second</p>" },
         { "- one\n- two", "<ul><li>one</li><li>two</li></ul>" },
@@ -186,7 +194,7 @@ TEST(ExtractSelectedTextAsHtml, CopyAllProducesHtml)
         { "5. a\n   1. x\n6. b", "<ol start=\"5\"><li>a<ol><li>x</li></ol></li><li>b</li></ol>" },
         // 区切り記号が違う番号付きリストは別のリスト。1 つにまとめると貼り付け先で番号が振り直される。
         { "1. a\n1) b", "<ol><li>a</li></ol><ol><li>b</li></ol>" },
-        { "- a\n\n> q", "<ul><li>a</li></ul><blockquote>q</blockquote>" },
+        { "- a\n\n> q", "<ul><li>a</li></ul><blockquote><p>q</p></blockquote>" },
     };
     for (const auto& c : kCases) {
         SCOPED_TRACE(c.md);
@@ -356,7 +364,7 @@ TEST(ExtractSelectedTextAsHtml, TableDarkModeUsesDarkBorder)
         /*dark_mode=*/true);
     EXPECT_TRUE(html.starts_with("<table")) << html;
     EXPECT_TRUE(html.contains("border:1px solid #404040"));
-    EXPECT_FALSE(html.contains("#d0d0d0"));
+    EXPECT_FALSE(html.contains("#d1d9e0"));
 }
 
 // 見出しの中の画像の alt は、アンカーにも目次にも入れない (GitHub は見出しの文字だけを使う)。
@@ -374,6 +382,7 @@ TEST(TocHeadingText, ExcludesImageAlt)
         { "# Before ![](y.png) after", "Before  after", "Before after" },
         { "# Title ![badge](b.svg)", "Title ", "Title" },
         { "# [![b](b.svg)](u) Linked", " Linked", "Linked" },
+        { "# First<br>Second", "First\nSecond", "First Second" },
     };
     for (const auto& c : kCases) {
         SCOPED_TRACE(c.md);
@@ -563,9 +572,9 @@ TEST(ExtractSelectedTextAsHtml, ManyLinksKeepPerUrlSafety)
 TEST(ExtractSelectedTextAsHtml, QuoteInsideItemInsideQuoteStaysInItem)
 {
     const auto inside = CopyAllAsHtml("> - a\n>\n>   > q");
-    EXPECT_TRUE(inside.ends_with("<blockquote>q</blockquote></li></ul>")) << inside;
+    EXPECT_TRUE(inside.ends_with("<blockquote><p>q</p></blockquote></li></ul></blockquote>")) << inside;
     const auto outside = CopyAllAsHtml("> - a\n>\n> > q");
-    EXPECT_TRUE(outside.ends_with("</li></ul><blockquote>q</blockquote>")) << outside;
+    EXPECT_TRUE(outside.ends_with("</li></ul><blockquote><p>q</p></blockquote></blockquote>")) << outside;
 }
 
 TEST(ExtractSelectedTextAsHtml, PartialSelectionInParagraph)
@@ -877,6 +886,9 @@ TEST(ExtractSelectedText, TableSelection)
     ASSERT_EQ(nodes[0].GetText(), nodes[0].table_data()->concat_text);
     EXPECT_EQ(ExtractSelectedText(nodes, TextSelection::MakeOrdered(0, 0, 0, 3)), "A\tB");
     EXPECT_EQ(ExtractSelectedText(nodes, SelectAll(nodes)), "A\tB\r\n1\t2");
+    // セルの中の改行は空白にし、行を割らない。
+    const auto breaks = ParseNodes("|a<br>b|c|\n|---|---|\n|d|e<br>f|");
+    EXPECT_EQ(ExtractSelectedText(breaks, SelectAll(breaks)), "a b\tc\r\nd\te f");
 
     const auto words = ParseNodes("| Name | Value |\n|------|-------|\n| foo  | bar   |");
     ASSERT_EQ(words.size(), 1u);
@@ -1672,6 +1684,9 @@ TEST(HandleLinkClickTest, ClassifiesLinks)
         { "other.md#usage", Type::LocalFile, "usage", L"C:\\docs\\other.md" },
         { "other.md#%E4%BD%BF%E3%81%84%E6%96%B9", Type::LocalFile, "使い方", L"C:\\docs\\other.md" },
         { "other.md#", Type::LocalFile, "", L"C:\\docs\\other.md" },
+        // GitHub への指定は外す。
+        { "guide.md?plain=1", Type::LocalFile, "", L"C:\\docs\\guide.md" },
+        { "guide.md?plain=1#usage", Type::LocalFile, "usage", L"C:\\docs\\guide.md" },
         // 同じ文書は開き直さない。
         { "readme.md#usage", Type::Anchor, "usage" },
         { "README.MD", Type::None, "" },
@@ -1693,6 +1708,13 @@ TEST(HandleLinkClickTest, ClassifiesLinks)
         EXPECT_EQ(result.target, c.target);
         EXPECT_EQ(result.path, c.path);
     }
+}
+
+TEST(ResolveLocalPath, DropsGitHubQuery)
+{
+    EXPECT_EQ(ResolveLocalPath("img/a.png?raw=true", L"C:/docs"), L"C:\\docs\\img\\a.png");
+    // エンコードした ? はファイル名のつもりなので外さない (Windows には無い名前)。
+    EXPECT_NE(ResolveLocalPath("a%3Fb.png", L"C:/docs"), L"C:\\docs\\a");
 }
 
 // 埋め込みの文書とパスの無い文書には文書のフォルダが無いので、相対パスは開かない。

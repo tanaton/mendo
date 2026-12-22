@@ -74,6 +74,7 @@ struct TableLayoutData {
     const size_t col_count; // セルの番号 (CellIndex) のストライド
     // インラインコードを含むか。含む表だけ、行の計測でインラインコードの背景を作る。
     const bool has_inline_code;
+    const float cell_padding; // Theme::table_cell_padding。ズームは幾何ごと作り直す
     std::vector<float> col_widths;
     std::vector<float> row_heights;
     std::vector<float> natural_col_widths;  // リサイズ高速パス用キャッシュ
@@ -107,8 +108,8 @@ struct TableLayoutData {
     float last_applied_max_width = 0.0f;
 
     // セル単位・行単位の配列を表の大きさで確保する (セル layout は空)。
-    TableLayoutData(size_t rows, size_t cols, bool inline_code)
-        : row_count(rows), col_count(cols), has_inline_code(inline_code),
+    TableLayoutData(size_t rows, size_t cols, bool inline_code, float padding)
+        : row_count(rows), col_count(cols), has_inline_code(inline_code), cell_padding(padding),
           col_widths(cols), row_heights(rows), natural_col_widths(cols), min_col_widths(cols), cell_natural_widths(rows * cols), cell_nowrap_heights(rows * cols),
           row_cum_y(rows + 1), col_cum_x(cols + 1), row_layouts_(rows), row_evicted_(rows), live_rows_{ 0, rows }
     {
@@ -214,6 +215,19 @@ struct TableLayoutData {
         return has_geometry_;
     }
 
+    // 1 列が列幅の外に使う幅 (左右の余白と左の罫線)。表はこれを列の数だけ並べ、右端の罫線を足した幅になる。
+    constexpr float ColumnFrame() const noexcept
+    {
+        return cell_padding * 2.0f + TABLE_BORDER_WIDTH;
+    }
+
+    // セル枠の左端 (左罫線の右) と行上端 (上罫線の位置) から、セル本文の描画原点を求める。
+    // 描画 (GenTable) とヒットテストで同じ位置を使う。
+    constexpr D2D1_POINT_2F CellTextOrigin(float cell_left, float row_top) const noexcept
+    {
+        return { cell_left + cell_padding, row_top + cell_padding };
+    }
+
     // 列幅 + パディング + 罫線の合計。
     float TableWidth() const noexcept
     {
@@ -230,14 +244,18 @@ struct TableLayoutData {
         return static_cast<float>(row_cum_y[row_count] + TABLE_BORDER_WIDTH);
     }
 
-    // local_y (エントリ上端からのローカル座標) がヒットする行インデックスを返す。ヒットなしは -1。
+    // 点のある行と列。座標は表の原点 (エントリ上端 / base_x) からのローカル系で、罫線の帰属は描画 (GenTable) に合わせる:
+    // 行 r は上罫線を含む [row_cum_y[r], row_cum_y[r+1])、列 c は左罫線を含む [col_cum_x[c] - border, col_cum_x[c+1] - border)。
+    // 行が無ければ -1。
     int RowIndexAt(double local_y) const noexcept;
+    // 表の左右の外側は端の列にする。
+    size_t ColIndexAt(float local_x) const noexcept;
 
 private:
     // 列 c の左端から次の列の左端までの幅 (列幅 + 左右パディング + 罫線)。col_cum_x の刻み幅。
     float ColumnStep(size_t c) const noexcept
     {
-        return col_widths[c] + TABLE_CELL_PADDING * 2.0f + TABLE_BORDER_WIDTH;
+        return col_widths[c] + ColumnFrame();
     }
     void RebuildColCumX();
     // セル layout とインラインコードの背景を一緒に捨てる (背景は復元するときの行の計測で必ず作り直す)。
@@ -256,13 +274,6 @@ private:
     IndexRange live_rows_;
     bool has_geometry_ = false;
 };
-
-// セル枠の左端 (左罫線の右) と行上端 (上罫線の位置) から、セル本文の描画原点を求める。
-// 描画 (GenTable) とヒットテストで同じ位置を使う。
-constexpr D2D1_POINT_2F TableCellTextOrigin(float cell_left, float row_top) noexcept
-{
-    return { cell_left + TABLE_CELL_PADDING, row_top + TABLE_CELL_PADDING };
-}
 
 // Y の閉区間 [top, bottom]。文書座標でも、エントリ上端からのローカル座標でも使う。どちらも float の刻みが粗くなる
 // 大きさになりうる (文書の Y と、巨大な表の中の Y) ので double で持つ。
@@ -285,6 +296,11 @@ struct YRange {
     {
         return { top - entry_top, bottom - entry_top };
     }
+    // [t, b] と重なるか。端が接しているのも重なりとする。物理ピクセルに揃えた後で接する行は、実際には 1 px 分見えるため。
+    constexpr bool Overlaps(double t, double b) const noexcept
+    {
+        return b >= top && t <= bottom;
+    }
 };
 
 namespace layout {
@@ -306,10 +322,6 @@ struct NodeLayoutEntry {
     // 表はセルを並列に作るので std::atomic_ref で書く。
     bool pending_inline = false;
 
-    constexpr bool is_measured() const noexcept
-    {
-        return cached_width_ != 0;
-    }
     // width (NodeLayoutWidth) で組んだか。0.5 DIP 刻みで比べる。
     bool measured_at(float width) const noexcept
     {
@@ -423,6 +435,8 @@ struct NodeLayoutEntry {
     // 丸まると「次へ」でスクロールしない。text_offset_w は IDWriteTextLayout のヒットテストに渡すので
     // UTF-16 単位を渡すこと (UTF-8 byte を渡すと非 ASCII を含む段落で行 Y がずれる)。
     std::pair<double, float> GetMatchYRange(int table_row, int table_col, uint32_t text_offset_w, double entry_text_top) const noexcept;
+    // 同じマッチの左右の端。本文の左端 (表は表の左端) を 0 とし、横スクロールする前の位置。layout の無いセルでは列の左端。
+    std::pair<float, float> GetMatchXRange(int table_row, int table_col, uint32_t text_offset_w, uint32_t length_w) const noexcept;
 
 private:
     struct Aux {
@@ -476,7 +490,7 @@ private:
         return units >= static_cast<float>(kNoWrapWidthUnits) ? kNoWrapWidthUnits : static_cast<uint16_t>(std::max(units, 1.0f));
     }
 
-    // 直近に組んだ幅 (NodeLayoutWidth)。同じ幅へ戻った際に EstimateInvisibleNodeHeight の上書きを避け、MeasureNode が同じ幅で
+    // 直近に組んだ幅 (NodeLayoutWidth)。同じ幅へ戻った際に RaiseHeightToEstimate の上書きを避け、MeasureNode が同じ幅で
     // 組んだ layout を組み直さないのに使う。全ノード分並ぶので 0.5 DIP 刻みの 2 バイトにしてエントリを 16B に収める。
     // 0.5 DIP 未満の幅の違いは同じ幅とみなして前の layout を使い (折り返しが 1 画素未満ずれうる)、全ノード分のメモリを減らす
     // ほうを選んだ。
@@ -569,7 +583,7 @@ struct DiagramEntry : DiagramResult {
     void ReleaseImage() noexcept
     {
         if (drawing) {
-            SetResult({ .width = width, .height = height });
+            EvictForRetry();
         }
     }
 
@@ -794,13 +808,6 @@ constexpr double ComputeTotalContentHeight(const LayoutCache& cache, float margi
         return 0.0;
     }
     return cache.Bottom(cache.size() - 1) + margin_bottom;
-}
-
-// ノードの Y 範囲 [y, y+h] が [range_top, range_bottom] と重ならなければ true。端が接している (y+h == range_top 等) のは
-// 重なり扱い (false = 描画対象)。ピクセル境界 (DIP→物理 px のスナップ後) で接する行は実際には 1 px 分見えるため。
-constexpr bool IsOffscreen(float y, float h, double range_top, double range_bottom) noexcept
-{
-    return y + h < range_top || y > range_bottom;
 }
 
 // 下端が viewport_top を超える最初のノードを二分探索で見つける。該当なしの場合は cache.size() を返す。

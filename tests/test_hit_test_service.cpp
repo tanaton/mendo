@@ -13,6 +13,10 @@
 
 // DirectWrite の経路は test_hit_test_service_dwrite.cpp で見る。
 
+using layout::NodeBoxPadBottom;
+using layout::NodeBoxPadTop;
+using layout::NodeIndent;
+
 class HitTestTest : public MockLayoutTestBase {
 protected:
     // ペインの原点を窓の原点に置いたときの、窓の座標 (x, y) の点。
@@ -181,7 +185,7 @@ TEST_F(HitTestTest, HitTest_InsideEmptyAltImageHitsImage)
     EXPECT_TRUE(image->alt.empty());
 }
 
-// ホバーは HitNode でノードだけ求めるので、HitTest と同じノードを返すこと。
+// ホバーは HitNode でノードだけ求める。ノードの上では HitTest と同じノードを返し、余白と文書の下の空白では -1。
 TEST_F(HitTestTest, HitNodeMatchesHitTestNodeIndex)
 {
     auto pr = ParseAndLayout("![](x.png)\n\nHello\n\n| a | b |\n|---|---|\n| 1 | 2 |\n\n```cpp\nint x;\n```\n\n---\n\nWorld");
@@ -189,66 +193,68 @@ TEST_F(HitTestTest, HitNodeMatchesHitTestNodeIndex)
     const double bottom = pr.cache.Bottom(pr.nodes.size() - 1) + 50.0f;
     for (float y = -10.0f; y < bottom; y += 3.0f) {
         const auto ctx = Ctx(pr, y, 50, 0);
-        EXPECT_EQ(hit_test::HitNode(ctx), hit_test::HitTest(ctx).node_index) << "y=" << y;
+        const int node = hit_test::HitNode(ctx);
+        const int i = static_cast<int>(FindFirstNodeBelow(pr.cache, y)) - 1;
+        const bool inside = i >= 0 && y <= pr.cache.Bottom(static_cast<size_t>(i)) + layout::NodeBoxPadBottom(pr.nodes[static_cast<size_t>(i)], theme_);
+        EXPECT_EQ(node, inside ? i : -1) << "y=" << y;
+        if (node >= 0 && pr.nodes[static_cast<size_t>(node)].type != NodeType::HorizontalRule) {
+            EXPECT_EQ(node, hit_test::HitTest(ctx).node_index) << "y=" << y;
+        }
     }
 }
 
-// ---- HitTestTable ----
+// ---- 表 ----
 
-TEST_F(HitTestTest, HitTestTable_NoLayoutDataReturnsTextEnd)
+TEST_F(HitTestTest, Table_NoLayoutDataReturnsTextEnd)
 {
     auto pr = ParseAndLayout("| A | B |\n|---|---|\n| 1 | 2 |");
     const int table_idx = FindFirstNodeIndexByType(pr.nodes, NodeType::Table);
     ASSERT_GE(table_idx, 0);
 
-    // テーブル幾何を持たない (計測前の) エントリ
-    const NodeLayoutEntry entry{};
-    ASSERT_EQ(entry.table_layout(), nullptr);
+    // 高さだけを持ち、表の幾何は持たない (計測前の) エントリ。
+    const auto i = static_cast<size_t>(table_idx);
+    pr.cache[i].release_layout_state();
+    ASSERT_EQ(pr.cache[i].table_layout(), nullptr);
 
-    auto r = hit_test::HitTestTable(pr.nodes[table_idx], entry, table_idx, theme_, 100.0f, 5.0, 0.0f);
+    const auto r = hit_test::HitTest(Ctx(pr, 0.0, 100.0f, pr.cache.Top(i) + 5.0));
     EXPECT_EQ(r.node_index, table_idx);
-    EXPECT_EQ(r.text_pos,
-              static_cast<uint32_t>(pr.nodes[table_idx].GetText().size()));
+    EXPECT_EQ(r.text_pos, static_cast<uint32_t>(pr.nodes[i].GetText().size()));
 }
 
-TEST_F(HitTestTest, HitTestTable_ClickAboveAllRowsReturnsTextEnd)
+// 下端の罫線はどの行のものでもない。末尾は concat_text の長さ (0 だと先頭セルと区別できない)。
+TEST_F(HitTestTest, Table_BottomBorderReturnsTextEnd)
 {
     auto pr = ParseAndLayout("| A | B |\n|---|---|\n| 1 | 2 |\n| 3 | 4 |");
     const int table_idx = FindFirstNodeIndexByType(pr.nodes, NodeType::Table);
     ASSERT_GE(table_idx, 0);
 
-    const auto& entry = pr.cache[table_idx];
-    ASSERT_NE(entry.table_layout(), nullptr);
+    const auto i = static_cast<size_t>(table_idx);
+    const auto* tl = pr.cache[i].table_layout();
+    ASSERT_NE(tl, nullptr);
 
-    // テーブル上端より 10 dip 上 → FindTableRow は -1 を返す
-    auto r = hit_test::HitTestTable(pr.nodes[table_idx], entry, table_idx, theme_, theme_.margin_left + 10.0f, -10.0, 0.0f);
+    const auto r = hit_test::HitTest(Ctx(pr, 0.0, theme_.margin_left + 10.0f, pr.cache.Top(i) + tl->row_cum_y[tl->row_count] + 0.5));
     EXPECT_EQ(r.node_index, table_idx);
-    // 末尾は concat_text の長さ (0 だと先頭セルと区別できない)。
-    EXPECT_EQ(r.text_pos, static_cast<uint32_t>(pr.nodes[table_idx].GetText().size()));
+    EXPECT_EQ(r.text_pos, static_cast<uint32_t>(pr.nodes[i].GetText().size()));
 }
 
-TEST_F(HitTestTest, HitTestTable_HitsFirstCellWithoutCellLayout)
+TEST_F(HitTestTest, Table_HitsFirstCellWithoutCellLayout)
 {
-    // MockTextMeasurer はセル layout を生成しないので text_pos は flat_offset。先頭行・先頭列の flat_offset は 0。
+    // MockTextMeasurer はセル layout を生成しないので text_pos はセルの先頭。先頭行・先頭列では 0。
     auto pr = ParseAndLayout("| A | B |\n|---|---|\n| 1 | 2 |");
     const int table_idx = FindFirstNodeIndexByType(pr.nodes, NodeType::Table);
     ASSERT_GE(table_idx, 0);
 
-    const auto& entry = pr.cache[table_idx];
-    ASSERT_NE(entry.table_layout(), nullptr);
-    const auto& tl = *entry.table_layout();
-    ASSERT_GE(tl.row_heights.size(), 1u);
-    ASSERT_GE(tl.col_widths.size(), 1u);
+    const auto i = static_cast<size_t>(table_idx);
+    const auto* tl = pr.cache[i].table_layout();
+    ASSERT_NE(tl, nullptr);
 
-    const float col0_mid_x = theme_.margin_left + tl.col_widths[0] * 0.5f;
-
-    auto r = hit_test::HitTestTable(pr.nodes[table_idx], entry, table_idx, theme_, col0_mid_x, tl.row_heights[0] * 0.5, 0.0f);
+    const auto r = hit_test::HitTest(Ctx(pr, 0.0, theme_.margin_left + tl->col_widths[0] * 0.5f, pr.cache.Top(i) + tl->row_heights[0] * 0.5));
     EXPECT_EQ(r.node_index, table_idx);
     EXPECT_EQ(r.text_pos, 0u);
 }
 
 // 表の中の Y が float では 2 DIP 刻みになる大きさでも、行の境目の前後で正しい行に当たる (文書の Y の点から当てる)。
-TEST_F(HitTestTest, HitTestTable_GiantTableRowBoundaries)
+TEST_F(HitTestTest, Table_GiantTableRowBoundaries)
 {
     std::string md = "| a | b |\n|---|---|\n";
     for (int r = 0; r < 10; ++r) {
@@ -271,6 +277,27 @@ TEST_F(HitTestTest, HitTestTable_GiantTableRowBoundaries)
     }
 }
 
+// ---- BlockHScrollbarHitTest ----
+
+// 本文幅に収まらないコードブロックの、下端に置くバーの上だけ。収まるブロックにはバーが無い。
+TEST_F(HitTestTest, BlockHScrollbar_HitsBarOfScrollableBlockOnly)
+{
+    auto pr = ParseAndLayout("text\n\n```\ncode\n```");
+    const int code_idx = FindFirstNodeIndexByType(pr.nodes, NodeType::CodeBlock);
+    ASSERT_GE(code_idx, 0);
+    const auto i = static_cast<size_t>(code_idx);
+    const float x = theme_.margin_left + 10.0f;
+    const double bar_y = pr.cache.Top(i) + BlockHScrollbarBarY(pr.cache[i].height, NodeBoxPadBottom(pr.nodes[i], theme_)) + 1.0;
+
+    pr.cache[i].set_natural_code_width(theme_.ContentWidth(800.0f) + 100.0f);
+    EXPECT_TRUE(hit_test::BlockHScrollbarHitTest(OverlayCtx(pr, x, bar_y), code_idx));
+    EXPECT_FALSE(hit_test::BlockHScrollbarHitTest(OverlayCtx(pr, x, bar_y - 30.0), code_idx));
+    EXPECT_FALSE(hit_test::BlockHScrollbarHitTest(OverlayCtx(pr, x, bar_y), -1));
+
+    pr.cache[i].set_natural_code_width(10.0f);
+    EXPECT_FALSE(hit_test::BlockHScrollbarHitTest(OverlayCtx(pr, x, bar_y), code_idx));
+}
+
 // ---- OverlayButtonHitTest ----
 
 TEST_F(HitTestTest, SaveButton_UnrenderedDiagramReturnsNegative)
@@ -288,9 +315,6 @@ TEST_F(HitTestTest, SaveButton_UnrenderedDiagramReturnsNegative)
     const auto ctx = OverlayCtx(pr, theme_.margin_left + content_width - 10.0f, entry_text_top + 5.0f);
     EXPECT_NE(hit_test::OverlayButtonHitTest(ctx).kind, OverlayButton::DiagramSave);
 }
-
-using layout::NodeBoxPadTop;
-using layout::NodeIndent;
 
 class CopyButtonTest : public HitTestTest {
 protected:

@@ -41,8 +41,6 @@ bool Renderer::Init(HWND hwnd, const Theme& theme)
     RecreateAllTextFormats();
     DecodeAppIcon();
 
-    cmd_generator_.Init(theme, fmt_.md, text_layouts_);
-
     return true;
 }
 
@@ -55,7 +53,8 @@ void Renderer::PrepareChrome(const TitleBarRenderState& titlebar, const SidePane
         }
     }
     frame_cmds_.clear();
-    chrome::EmitTitleBar({ frame_cmds_, text_layouts_ }, fmt_.ui_icon.Get(), fmt_.titlebar_text.Get(), app_icon_bitmap_.Get(), theme_->dark, titlebar);
+    const CmdWriter w{ frame_cmds_, text_layouts_ };
+    chrome::EmitTitleBar(w, fmt_.ui_icon.Get(), fmt_.titlebar_text.Get(), app_icon_bitmap_.Get(), theme_->dark, titlebar);
     const auto& file_fmt = pane_list_fmt_[std::to_underlying(PaneTarget::File)];
     const auto& toc_fmt = pane_list_fmt_[std::to_underlying(PaneTarget::Toc)];
     const chrome::SidePaneFormats fmts{
@@ -66,7 +65,7 @@ void Renderer::PrepareChrome(const TitleBarRenderState& titlebar, const SidePane
         .file_icon = file_fmt.icon.Get(),
         .item_fonts = pane_item_fonts_,
     };
-    chrome::EmitSidePanes({ frame_cmds_, text_layouts_ }, fmts, *theme_, sp);
+    chrome::EmitSidePanes(w, fmts, *theme_, sp);
 }
 
 Renderer::FrameResult Renderer::Render(const RenderParams& p)
@@ -83,7 +82,7 @@ Renderer::FrameResult Renderer::Render(const RenderParams& p)
     text_layouts_.BeginFrame();
     PrepareChrome(p.titlebar, p.side_panes);
     if (!p.loading_angle) {
-        cmd_generator_.GenerateMdPane(frame_cmds_, p.md, DpiScaleFrom(dpi_));
+        GenerateMdPane({ frame_cmds_, text_layouts_ }, fmt_.md, *theme_, p.md, DpiScaleFrom(dpi_));
     }
     GenOverlays(p);
     MENDO_PLOT("draw.command_count", static_cast<int64_t>(frame_cmds_.size()));
@@ -114,22 +113,24 @@ Renderer::FrameResult Renderer::Render(const RenderParams& p)
 void Renderer::GenOverlays(const RenderParams& p)
 {
     gesture_trail_.Reset();
+    const CmdWriter w{ frame_cmds_, text_layouts_ };
     const PaneRect& md_pane_rect = p.md.md_pane_rect;
+    const PaneRect above_search = AboveSearchBar(md_pane_rect, p.search_bar.visible);
     const bool dark = theme_->dark;
     if (p.loading_angle) {
         overlay::EmitLoadingSpinner(frame_cmds_, *p.loading_angle, md_pane_rect);
     }
     else {
         if (p.can_go_back || p.can_go_forward) {
-            overlay::EmitNavButtons({ frame_cmds_, text_layouts_ }, fmt_.nav_button.Get(), md_pane_rect, dark, p.can_go_back, p.can_go_forward, p.nav_hovered);
+            overlay::EmitNavButtons(w, fmt_.nav_button.Get(), above_search, dark, p.can_go_back, p.can_go_forward, p.nav_hovered);
         }
         if (p.gesture.trail) {
             GenGestureTrail(*p.gesture.trail);
         }
     }
     // 読み込み中もジェスチャーとトーストは出す。
-    overlay::EmitGestureOverlay({ frame_cmds_, text_layouts_ }, fmt_.gesture_overlay.Get(), md_pane_rect, dark, p.gesture.direction);
-    overlay::EmitToast({ frame_cmds_, text_layouts_ }, fmt_.toast_text.Get(), md_pane_rect, dark, p.toast_message);
+    overlay::EmitGestureOverlay(w, fmt_.gesture_overlay.Get(), md_pane_rect, dark, p.gesture.direction);
+    overlay::EmitToast(w, fmt_.toast_text.Get(), above_search, dark, p.toast_message);
     if (p.loading_angle) {
         return;
     }
@@ -137,14 +138,13 @@ void Renderer::GenOverlays(const RenderParams& p)
         const auto sbl = ComputeSearchBarLayout(md_pane_rect, !p.search_bar.query.empty());
         const auto input = MeasureSearchInput(text_layouts_, fmt_.search_input.Get(), p.search_bar, sbl.text_width(), search_scroll_x_);
         search_scroll_x_ = input.scroll_x;
-        overlay::EmitSearchBar({ frame_cmds_, text_layouts_ }, fmt_.ui_icon.Get(), fmt_.search_count.Get(), sbl, p.search_bar, input);
+        overlay::EmitSearchBar(w, fmt_.ui_icon.Get(), fmt_.search_count.Get(), sbl, p.search_bar, input);
     }
     const auto bar = MdPaneScrollbar(p.md.cache, md_pane_rect, theme_->margin_bottom);
     if (const auto thumb = VScrollThumb(md_pane_rect, bar.info, p.md.scroll_y, bar.may_grow)) {
         frame_cmds_.push_back(*thumb);
     }
-    overlay::EmitLinkStatus({ frame_cmds_, text_layouts_ }, fmt_.link_status.Get(), LinkStatusBand(md_pane_rect, p.search_bar.visible), p.link_status_dock,
-                            p.link_status);
+    overlay::EmitLinkStatus(w, fmt_.link_status.Get(), LinkStatusBand(above_search), p.link_status_dock, p.link_status);
 }
 
 void Renderer::GenGestureTrail(const std::vector<DipPoint>& points)
