@@ -548,9 +548,10 @@ void AddArcBounds(Bounds& out, double x1, double y1, double rx, double ry, doubl
     out.Add(cx + hx, cy + hy);
 }
 
-// path の d を、絶対座標の区間にして visitor に順に渡す
+// path の d を、絶対座標の区間にして visitor に順に渡す。読めないところで止め、そこまでを使わせる (ブラウザと同じ。KaTeX の \lfloor の
+// path には、形を閉じた後に余分な文字がある)。
 template <class Visitor>
-bool WalkPath(std::string_view d, Visitor& visitor)
+void WalkPath(std::string_view d, Visitor& visitor)
 {
     double x = 0.0, y = 0.0, start_x = 0.0, start_y = 0.0;
     double ctrl_x = 0.0, ctrl_y = 0.0; // 直前の C/S・Q/T の制御点
@@ -574,14 +575,14 @@ bool WalkPath(std::string_view d, Visitor& visitor)
     for (;;) {
         SkipSeparators(d);
         if (d.empty()) {
-            return true;
+            return;
         }
         if (ascii_util::IsAsciiAlpha(d[0])) {
             command = d[0];
             d.remove_prefix(1);
         }
         else if (command == 0) {
-            return false;
+            return;
         }
         const bool rel = command >= 'a';
         const double ox = rel ? x : 0.0;
@@ -598,7 +599,7 @@ bool WalkPath(std::string_view d, Visitor& visitor)
             continue;
         case 'M':
             if (!numbers(v, 2)) {
-                return false;
+                return;
             }
             x = start_x = ox + v[0];
             y = start_y = oy + v[1];
@@ -608,7 +609,7 @@ bool WalkPath(std::string_view d, Visitor& visitor)
             continue;
         case 'L':
             if (!numbers(v, 2)) {
-                return false;
+                return;
             }
             x = ox + v[0];
             y = oy + v[1];
@@ -617,7 +618,7 @@ bool WalkPath(std::string_view d, Visitor& visitor)
         case 'H':
         case 'V':
             if (!numbers(v, 1)) {
-                return false;
+                return;
             }
             (upper == 'H' ? x : y) = (upper == 'H' ? ox : oy) + v[0];
             visitor.Line(x, y);
@@ -627,7 +628,7 @@ bool WalkPath(std::string_view d, Visitor& visitor)
             const bool smooth = upper == 'S';
             const int n = smooth ? 4 : 6;
             if (!numbers(v, n)) {
-                return false;
+                return;
             }
             const bool reflect = last == 'C' || last == 'S';
             const double c1x = !smooth ? ox + v[0] : reflect ? 2 * x - ctrl_x
@@ -646,7 +647,7 @@ bool WalkPath(std::string_view d, Visitor& visitor)
             const bool smooth = upper == 'T';
             const int n = smooth ? 2 : 4;
             if (!numbers(v, n)) {
-                return false;
+                return;
             }
             const bool reflect = last == 'Q' || last == 'T';
             ctrl_x = !smooth ? ox + v[0] : reflect ? 2 * x - ctrl_x
@@ -662,7 +663,7 @@ bool WalkPath(std::string_view d, Visitor& visitor)
             bool large = false;
             bool sweep = false;
             if (!number(v[0]) || !number(v[1]) || !number(v[2]) || !flag(large) || !flag(sweep) || !number(v[3]) || !number(v[4])) {
-                return false;
+                return;
             }
             const double x1 = x;
             const double y1 = y;
@@ -672,7 +673,7 @@ bool WalkPath(std::string_view d, Visitor& visitor)
             break;
         }
         default:
-            return false;
+            return;
         }
         last = upper;
     }
@@ -2797,9 +2798,9 @@ ComPtr<ID2D1PathGeometry> BuildPathGeometry(ID2D1Factory* d2d, std::string_view 
             End(D2D1_FIGURE_END_CLOSED);
         }
     } visitor{ sink.Get() };
-    const bool ok = WalkPath(d, visitor);
+    WalkPath(d, visitor);
     visitor.End(D2D1_FIGURE_END_OPEN);
-    if (FAILED(sink->Close()) || !ok) {
+    if (FAILED(sink->Close())) {
         return nullptr;
     }
     return geometry;
@@ -3040,6 +3041,15 @@ KStyle KatexLayout::Compute(uint32_t i, const KInherit& parent)
     if (has("cd-arrow-pad")) {
         own.padding_l = 0.27778f * em;
         own.padding_r = 0.55556f * em;
+    }
+    // left / right: calc(50% + 0.3em)。余白は箱の幅に入るので、0.3em は margin で足す。
+    if (has("cd-label-left")) {
+        own.right = KLen{ 0.5f, true };
+        own.margin_r = 0.3f * em;
+    }
+    if (has("cd-label-right")) {
+        own.left = KLen{ 0.5f, true };
+        own.margin_l = 0.3f * em;
     }
     if (has("boxpad")) {
         own.padding_l = own.padding_r = 0.3f * em;
@@ -3530,10 +3540,19 @@ KBox KatexLayout::Element(uint32_t i, const KInherit& parent, const KCtx& ctx, b
         const float outer_w = bl + cb_w + br;
         const float outer_h = bt + (bottom - top) + bb;
         fill(outer_top, outer_w, outer_h);
-        rule(Side::Top, own.margin_l, outer_top, outer_w, bt);
-        rule(Side::Bottom, own.margin_l, bottom, outer_w, bb);
-        rule(Side::Left, own.margin_l, outer_top, bl, outer_h);
-        rule(Side::Right, cb_x + cb_w, outer_top, br, outer_h);
+        if (bt > 0.0f && br > 0.0f && outer_w == br && outer_h == bt) {
+            // \rule は中身の無い箱の上枠と右枠で出来ている。同じ場所を二度塗ると半透明の色が濃くなるので、1 枚で塗る。
+            // 1 px より細ければ、細いほうの向きの枠として出して 1 px を残す。
+            const Side side = bt < 1.0f ? Side::Top : br < 1.0f ? Side::Right
+                                                                : Side::Fill;
+            out.items.emplace_back(MathDrawing::Rect{ own.margin_l, outer_top, outer_w, outer_h, side, false, own.border_color ? own.border_color : inh.color });
+        }
+        else {
+            rule(Side::Top, own.margin_l, outer_top, outer_w, bt);
+            rule(Side::Bottom, own.margin_l, bottom, outer_w, bb);
+            rule(Side::Left, own.margin_l, outer_top, bl, outer_h);
+            rule(Side::Right, cb_x + cb_w, outer_top, br, outer_h);
+        }
         AppendItems(out, std::move(content), edge_l + AlignOffset(inh.align, cw - content.w), -va);
     }
 

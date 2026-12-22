@@ -250,6 +250,15 @@ TEST_F(MermaidEngineTest, DrawsColorBoxBackgrounds)
         }
     }
     EXPECT_EQ(borders, 4u);
+
+    // \rule は 1 枚で塗る (半透明の色を重ねない)。1 px より細いものは、その向きの枠として 1 px を残す。
+    using Side = MathDrawing::Rect::Side;
+    for (const auto& [tex, side] : { std::pair{ "\\rule{2em}{1em}", Side::Fill }, { "\\rule{2em}{0.02em}", Side::Top }, { "\\rule{0.02em}{2em}", Side::Right } }) {
+        const auto rule = Math(tex);
+        ASSERT_NE(rule, nullptr) << tex;
+        ASSERT_EQ(CountItems<MathDrawing::Rect>(*rule), 1u) << tex;
+        EXPECT_EQ(std::get<MathDrawing::Rect>(rule->items[0]).side, side) << tex;
+    }
 }
 
 // KaTeX の書体に無い文字 (\text{} の日本語) は、システムのフォールバックの書体で描く。
@@ -578,6 +587,44 @@ protected:
 };
 
 } // namespace
+
+// KaTeX の \\lfloor の path には閉じた後に余分な文字があるが、ブラウザと同じく手前までの形を描く。
+TEST_F(MathDrawTest, TallFloorBracketsAreDrawn)
+{
+    const auto math = Math("\\left\\lfloor \\begin{matrix} a \\\\ b \\\\ c \\end{matrix} \\right\\rfloor");
+    ASSERT_NE(math, nullptr);
+    ASSERT_GT(CountItems<MathDrawing::Path>(*math), 0u);
+    const auto canvas = MakeCanvas(*math, 1.0f);
+    const auto pixels = Draw(canvas, { math.get(), 1 });
+    // 左右の縦棒。文字は中央の列にあるので掛からない。
+    const auto dark_rows = [&](UINT from, UINT to) {
+        UINT rows = 0;
+        for (UINT y = 0; y < canvas.height; ++y) {
+            const auto row = std::span(pixels).subspan(static_cast<size_t>(y) * canvas.width + from, to - from);
+            rows += std::ranges::any_of(row, [](uint32_t p) { return (p & 0xFF) < 0xC0; }) ? 1u : 0u;
+        }
+        return static_cast<float>(rows);
+    };
+    EXPECT_GT(dark_rows(0, canvas.width / 3), math->height);
+    EXPECT_GT(dark_rows(canvas.width - canvas.width / 3, canvas.width), math->height);
+}
+
+// 可換図式の縦矢印のラベルは、矢印の左右に分けて置く。
+TEST_F(MathDrawTest, CommutativeDiagramLabelsStayBesideArrow)
+{
+    const auto left_only = Math("\\begin{CD} A \\\\ @VcVV \\\\ C \\end{CD}");
+    const auto right_only = Math("\\begin{CD} A \\\\ @VVdV \\\\ C \\end{CD}");
+    ASSERT_NE(left_only, nullptr);
+    ASSERT_NE(right_only, nullptr);
+    // 小さい字 (ラベル) の x と、矢印の中心 (図は 1 列なので幅の中央)。
+    const auto label_x = [](const MathDrawing& math) {
+        const auto runs = ItemsOf<MathDrawing::Glyphs>(math);
+        const auto it = std::ranges::min_element(runs, {}, &MathDrawing::Glyphs::size);
+        return it->x;
+    };
+    EXPECT_LT(label_x(*left_only), left_only->width * 0.5f - 3.0f);
+    EXPECT_GT(label_x(*right_only), right_only->width * 0.5f + 3.0f);
+}
 
 // マスクで塗った SVG の形は、形を毎回塗るのとほぼ同じ画素になる。箱の左上を画素に合わせるので、置く位置の端数に依らない。
 TEST_F(MathDrawTest, MaskedShapesMatchFilledShapes)
