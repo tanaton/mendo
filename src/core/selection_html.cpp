@@ -407,33 +407,76 @@ void AppendTableHtml(std::string& out, const Node& node, uint32_t start, uint32_
     out.append("</table>");
 }
 
-// 開いているリストを外側から積む。各段の <li> は次の項目かその段を出るまで開いたままにし、
-// loose list の本文や項目内のコードブロック・入れ子のリスト (LI の後ろに別ノードで並ぶ) を同じ <li> に入れる。
-class HtmlListStack {
+// 開いている引用とリストを外側から積む。引用の中の段落・リスト・コード・表は同じ <blockquote> に入れる。
+// リストの各段の <li> は次の項目かその段を出るまで開いたままにし、loose list の本文や項目内のコードブロック・
+// 入れ子のリスト (LI の後ろに別ノードで並ぶ) を同じ <li> に入れる。
+class HtmlContainerStack {
 public:
-    explicit HtmlListStack(std::string& out) noexcept : out_(out)
+    explicit HtmlContainerStack(std::string& out) noexcept : out_(out)
     {}
 
-    // node を含まない段を閉じ、node が項目なら <li> を開く (同じリストの続きなら前の </li> を閉じる)。
+    // node を含まない入れ物を閉じ、node の引用を開く。node が項目なら <li> も開く (同じリストの続きなら前の </li> を閉じる)。
     void Enter(const Node& node)
     {
-        while (!levels_.empty() && !InOpenItem(levels_.back(), node)) {
-            CloseInnermost();
+        const auto outside = std::ranges::find_if_not(open_, [&](const Container& c) { return Contains(c, node); });
+        CloseDownTo(static_cast<size_t>(outside - open_.begin()));
+        for (int depth = QuoteDepth(); depth < node.quote_depth; ++depth) {
+            out_.append("<blockquote>");
+            open_.push_back({ .quote_depth = depth + 1, .quote_group = node.blockquote_group });
         }
-        if (!IsListItem(node)) {
-            return;
+        if (IsListItem(node)) {
+            EnterListItem(node);
         }
+    }
+
+    void CloseAll()
+    {
+        CloseDownTo(0);
+    }
+
+private:
+    struct Container {
+        int quote_depth = 0; // 引用なら自身の深さ、リストなら項目のある深さ
+        int quote_group = 0; // 引用だけ
+        int indent = -1;     // リストだけ。引用は -1
+        bool ordered = false;
+        int32_t next_number = 0;
+
+        constexpr bool is_list() const noexcept
+        {
+            return indent >= 0;
+        }
+    };
+
+    // リストは、同じ引用の深さなら段以上のインデントが項目の中。引用の深さが変わるノードは、その引用が項目の中で
+    // 始まったとき (段より深いインデント) だけ含める。リストを出た直後の引用もインデントが上がるため。
+    static constexpr bool Contains(const Container& c, const Node& node) noexcept
+    {
+        if (!c.is_list()) {
+            return node.quote_depth >= c.quote_depth && node.blockquote_group == c.quote_group;
+        }
+        return node.quote_depth == c.quote_depth ? node.indent_level >= c.indent
+                                                 : node.quote_depth > c.quote_depth && node.indent_level > c.indent;
+    }
+
+    int QuoteDepth() const noexcept
+    {
+        return open_.empty() ? 0 : open_.back().quote_depth;
+    }
+
+    void EnterListItem(const Node& node)
+    {
         const bool ordered = node.list_ordered();
         const int32_t number = node.list_number();
-        const bool same_level = !levels_.empty() && levels_.back().indent == node.indent_level && levels_.back().quote_depth == node.quote_depth;
+        const bool same_level = !open_.empty() && open_.back().is_list() && open_.back().indent == node.indent_level && open_.back().quote_depth == node.quote_depth;
         // 番号が続かない番号付きは別のリスト ("1. a" の後の "1) b" 等)。
-        if (same_level && levels_.back().ordered == ordered && (!ordered || levels_.back().next_number == number)) {
+        if (same_level && open_.back().ordered == ordered && (!ordered || open_.back().next_number == number)) {
             out_.append("</li>");
-            levels_.back().next_number = number + 1;
+            open_.back().next_number = number + 1;
             return;
         }
         if (same_level) {
-            CloseInnermost();
+            CloseDownTo(open_.size() - 1);
         }
         if (!ordered) {
             out_.append("<ul>");
@@ -444,40 +487,20 @@ public:
         else {
             std::format_to(std::back_inserter(out_), "<ol start=\"{}\">", number);
         }
-        levels_.push_back({ node.indent_level, node.quote_depth, ordered, number + 1 });
+        open_.push_back({ .quote_depth = node.quote_depth, .indent = node.indent_level, .ordered = ordered, .next_number = number + 1 });
     }
 
-    void CloseAll()
+    void CloseDownTo(size_t count)
     {
-        while (!levels_.empty()) {
-            CloseInnermost();
+        for (; open_.size() > count; open_.pop_back()) {
+            const Container& c = open_.back();
+            out_.append(!c.is_list() ? "</blockquote>" : c.ordered ? "</li></ol>"
+                                                                   : "</li></ul>");
         }
     }
 
-private:
-    struct Level {
-        int indent;
-        int quote_depth;
-        bool ordered;
-        int32_t next_number;
-    };
-
-    // 同じ引用の深さなら段以上のインデントが項目の中。引用の深さが変わるノードは、その引用が項目の中で
-    // 始まったとき (段より深いインデント) だけ含める。リストを出た直後の引用もインデントが上がるため。
-    static constexpr bool InOpenItem(const Level& l, const Node& node) noexcept
-    {
-        return node.quote_depth == l.quote_depth ? node.indent_level >= l.indent
-                                                 : node.quote_depth > l.quote_depth && node.indent_level > l.indent;
-    }
-
-    void CloseInnermost()
-    {
-        out_.append(levels_.back().ordered ? "</li></ol>" : "</li></ul>");
-        levels_.pop_back();
-    }
-
     std::string& out_;
-    std::vector<Level> levels_;
+    std::vector<Container> open_;
 };
 
 // node の [start, end) を、数式の区切り ($ / $$) と画像の置き換え文字を除いた断片に分けて順に fn へ渡す。
@@ -535,13 +558,6 @@ void ForEachCopiedSlice(const Node& node, uint32_t start, uint32_t end, Fn&& fn)
     }
 }
 
-// 段落を包むタグ (開き, 閉じ)。引用の中の段落は <blockquote>。loose の LI も吸った段落をこれで包む。
-std::pair<std::string_view, std::string_view> ParagraphTags(const Node& node) noexcept
-{
-    return node.quote_depth > 0 ? std::pair<std::string_view, std::string_view>{ "<blockquote>", "</blockquote>" }
-                                : std::pair<std::string_view, std::string_view>{ "<p>", "</p>" };
-}
-
 // 選んだ範囲のバイト数の和。コピーの文字列の予約に使う (ノード全体で見積もると、巨大な表の数セルだけのコピーで
 // ノード全体分を確保する)。
 size_t SelectedBytes(std::span<const Node> nodes, const TextSelection& selection)
@@ -567,16 +583,23 @@ std::string ExtractSelectedText(std::span<const Node> nodes, const TextSelection
     // (100MB 級) の伸長で一時的に旧新のバッファを持つのを避けるだけなのでやめた。
     std::string result;
     result.reserve(SelectedBytes(nodes, selection));
-    const auto put = [&result](std::string_view s) {
-        for (size_t lf = s.find('\n'); lf != std::string_view::npos; lf = s.find('\n')) {
-            result.append(s.substr(0, lf)).append("\r\n");
-            s.remove_prefix(lf + 1);
-        }
-        result.append(s);
-    };
     ForEachSelectedNode(nodes, selection, [&](int i, const Node& node, uint32_t start, uint32_t end) {
+        // セルの中の改行 (<br>) は空白にし、貼り付けた先で表の行が割れないようにする。行の区切りだけの表 (大半) は調べない。
+        const auto* const tbl = node.table_data();
+        const std::string_view text = node.GetText();
+        const bool has_cell_breaks = tbl && std::ranges::count(text, '\n') >= tbl->row_count;
+        const auto in_cell = [&](const char* lf) {
+            const auto pos = static_cast<uint32_t>(lf - text.data());
+            return has_cell_breaks && pos + 1 != tbl->cell_text_starts[tbl->CellIndexAt(pos) + 1];
+        };
         if (start < end) {
-            ForEachCopiedSlice(node, start, end, put);
+            ForEachCopiedSlice(node, start, end, [&](std::string_view s) {
+                for (size_t lf = s.find('\n'); lf != std::string_view::npos; lf = s.find('\n')) {
+                    result.append(s.substr(0, lf)).append(in_cell(s.data() + lf) ? " " : "\r\n");
+                    s.remove_prefix(lf + 1);
+                }
+                result.append(s);
+            });
         }
         if (i < selection.end_node && !JoinsNextInline(nodes, static_cast<size_t>(i))) {
             result.append("\r\n");
@@ -596,9 +619,9 @@ std::string ExtractSelectedTextAsHtml(std::span<const Node> nodes, const TextSel
     // 3 倍の予約は 100MB 選択で 300MB を確保するため 2 倍に留め、超過分は成長に任せる。
     out.reserve(SelectedBytes(nodes, selection) * 2 + 128);
 
-    HtmlListStack lists(out);
+    HtmlContainerStack containers(out);
     ForEachSelectedNode(nodes, selection, [&](int i, const Node& node, uint32_t start, uint32_t end) {
-        lists.Enter(node);
+        containers.Enter(node);
         // 区切ったテキストの並びは 1 つの要素にまとめ、間に元の改行を戻す。
         const bool opens = !node.continues_prev() || i == selection.start_node;
         const bool closes = !node.continues_next() || i == selection.end_node;
@@ -624,11 +647,9 @@ std::string ExtractSelectedTextAsHtml(std::span<const Node> nodes, const TextSel
             std::format_to(std::back_inserter(out), "</h{}>", level);
             break;
         }
-        case NodeType::Paragraph: {
-            const auto [open, close] = ParagraphTags(node);
-            wrap_inline(open, close);
+        case NodeType::Paragraph:
+            wrap_inline("<p>", "</p>");
             break;
-        }
         case NodeType::CodeBlock:
         case NodeType::Diagram:
             if (opens) {
@@ -654,8 +675,7 @@ std::string ExtractSelectedTextAsHtml(std::span<const Node> nodes, const TextSel
                 break;
             }
             // loose の項目は吸った段落を段落と同じに包む。
-            const auto [open, close] = ParagraphTags(node);
-            wrap_inline(std::string{ head }.append(open), close);
+            wrap_inline(std::string{ head }.append("<p>"), "</p>");
             break;
         }
         case NodeType::HorizontalRule:
@@ -666,6 +686,6 @@ std::string ExtractSelectedTextAsHtml(std::span<const Node> nodes, const TextSel
             break;
         }
     });
-    lists.CloseAll();
+    containers.CloseAll();
     return out;
 }

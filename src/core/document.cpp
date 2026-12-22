@@ -3,6 +3,7 @@
 #include "file_io.h"
 #include "profiler.h"
 #include <windows.h>
+#include <algorithm>
 #include <cassert>
 #include <string>
 
@@ -81,7 +82,10 @@ int Document::FindAnchorIndex(std::string_view anchor)
     std::string scratch;
     for (size_t i = index.heading_count(); i < indices.toc_entries.size(); ++i) {
         const int node_index = indices.toc_entries[i].node_index;
-        if (index.Add(TextWithoutImages(GetNodes()[node_index], scratch), node_index) == key) {
+        // 絵文字の短縮名のある見出しは、置き換える前の文字から作る。
+        const auto named = std::ranges::find(indices.heading_anchor_texts, node_index, &HeadingAnchorText::node_index);
+        const std::string_view text = named != indices.heading_anchor_texts.end() ? named->text : TextWithoutImages(GetNodes()[node_index], scratch);
+        if (index.Add(text, node_index) == key) {
             return node_index;
         }
     }

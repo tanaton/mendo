@@ -699,6 +699,17 @@ TEST_F(DWriteInlineImageTest, UnavailableImageShowsIconAndAlt)
 }
 
 // 表のセルの画像は、収まれば原寸で列の自然幅に入る。寸法を待つ表も組み直す印を付ける。
+// セルの <br> は行を増やし、列の幅は長いほうの行で決まる。
+TEST_F(DWriteInlineImageTest, BreakInTableCellAddsLine)
+{
+    auto [nodes, cache] = ParseAndLayout("| h |\n|---|\n| one |\n| one<br>longer text |\n| longer text |\n");
+    ASSERT_EQ(nodes.size(), 1u);
+    const auto* tl = cache[0].table_layout();
+    ASSERT_NE(tl, nullptr);
+    EXPECT_GT(tl->row_heights[2], tl->row_heights[1] * 1.4f);
+    EXPECT_FLOAT_EQ(tl->cell_natural_widths[2], tl->cell_natural_widths[3]);
+}
+
 TEST_F(DWriteInlineImageTest, ImageInTableCellWidensColumn)
 {
     auto [nodes, cache] = ParseAndLayout("| h |\n|---|\n| ![i](i.png) |\n");

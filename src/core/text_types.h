@@ -103,17 +103,24 @@ bool ForEachTextOutsideImages(std::string_view text, std::span<const TextRun> ru
     return visit(text.substr(pos));
 }
 
-// 数式の run の前後にある区切り ($ か $$) の長さ。数式は区切りの内側 (TeX) だけを描いてコピーする。
+// 数式の run の前後にある区切り ($ か $$、GitHub の $`…`$ ならバッククォートも) の長さ。数式は区切りの内側 (TeX) だけを描いてコピーする。
 // 数式でない run と、区切りがそろっていない run (長い本文を区切って片側の $$ が無いもの) は 0 で、原文のまま扱う。
 constexpr uint32_t MathDelimiterLength(std::string_view text, const TextRun& run) noexcept
 {
     if (!run.math()) {
         return 0;
     }
-    const std::string_view delim = run.double_dollar_math() ? "$$" : "$";
     const std::string_view whole = text.substr(run.start, run.length);
-    const bool balanced = whole.size() > delim.size() * 2 && whole.starts_with(delim) && whole.ends_with(delim);
-    return balanced ? static_cast<uint32_t>(delim.size()) : 0;
+    const auto enclosed = [whole](std::string_view open, std::string_view close) noexcept {
+        return whole.size() > open.size() + close.size() && whole.starts_with(open) && whole.ends_with(close);
+    };
+    if (run.double_dollar_math()) {
+        return enclosed("$$", "$$") ? 2 : 0;
+    }
+    if (enclosed("$`", "`$")) {
+        return 2;
+    }
+    return enclosed("$", "$") ? 1 : 0;
 }
 
 // テキスト選択: 位置は (ノード番号, ノードのテキストでの UTF-8 byte オフセット) の組で表す。

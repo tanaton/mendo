@@ -110,10 +110,10 @@ TEST(HtmlEntity, ReplacesNonCharacterNumbers)
 // 全件の展開値が正しい UTF-8 で、名前で引き直せることを確かめる。
 TEST(HtmlEntity, TableRoundTrips)
 {
-    EXPECT_EQ(std::size(kHtmlNamedEntities), 2125u);
-    for (const HtmlNamedEntity& e : kHtmlNamedEntities) {
-        const std::string_view name{ kHtmlEntityData.data() + e.offset, e.name_len };
-        const std::string_view value{ kHtmlEntityData.data() + e.offset + e.name_len, e.utf8_len };
+    EXPECT_EQ(HtmlEntityTable::kEntries.size(), 2125u);
+    for (const auto& e : HtmlEntityTable::kEntries) {
+        const std::string_view name = HtmlEntityTable::Name(e);
+        const std::string_view value{ name.data() + name.size(), e.utf8_len };
         SCOPED_TRACE(name);
         for (uint32_t pos = 0; pos < value.size();) {
             const auto d = utf8_codec::DecodeAt(value, pos);

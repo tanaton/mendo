@@ -57,20 +57,31 @@ size_t WriteLowerNonAscii(utf8_codec::DecodedCp decoded, const char* src, char* 
 // 主要な記号ブロックで近似し、文字 (Letter) を誤って落とすより稀な記号を通す方向に倒す。
 constexpr bool IsAnchorSkippableSymbol(uint32_t cp) noexcept
 {
-    // ラテン1補助の記号 (U+00A0–U+00BF)
-    if (cp >= 0x00A0 && cp <= 0x00BF) {
+    const auto in = [cp](uint32_t first, uint32_t last) noexcept {
+        return cp >= first && cp <= last;
+    };
+    // ラテン1補助の記号。ª µ º は文字
+    if (in(0x00A0, 0x00BF)) {
+        return cp != 0x00AA && cp != 0x00B5 && cp != 0x00BA;
+    }
+    // 一般句読点・通貨・矢印・数学記号等と、補助句読点。ローマ数字 (U+2160–U+2188) は文字
+    if (in(0x2000, 0x2BFF) || in(0x2E00, 0x2E7F)) {
+        return !in(0x2160, 0x2188);
+    }
+    // CJK 記号と句読点。々〆〇 (U+3005–U+3007) は文字
+    if (in(0x3000, 0x303F)) {
+        return !in(0x3005, 0x3007);
+    }
+    // 絵文字。🅰 など囲みの英字 (U+1F130–U+1F189) は文字
+    if (in(0x1F000, 0x1FAFF)) {
+        return !in(0x1F130, 0x1F189);
+    }
+    // ゛゜、・、㈱ や ㍿ などの囲み文字と組み文字
+    if (in(0x309B, 0x309C) || cp == 0x30FB || in(0x3200, 0x33FF)) {
         return true;
     }
-    // 一般句読点・通貨・矢印・数学記号等 (U+2000–U+2BFF)、補助句読点 (U+2E00–U+2E7F)
-    if ((cp >= 0x2000 && cp <= 0x2BFF) || (cp >= 0x2E00 && cp <= 0x2E7F)) {
-        return true;
-    }
-    // CJK 記号と句読点 (U+3000–U+303F)
-    if (cp >= 0x3000 && cp <= 0x303F) {
-        return true;
-    }
-    // 全角 ASCII 対応の記号関連
-    return (cp >= 0xFF01 && cp <= 0xFF0F) || (cp >= 0xFF1A && cp <= 0xFF20) || (cp >= 0xFF3B && cp <= 0xFF40) || (cp >= 0xFF5B && cp <= 0xFF65);
+    // 全角 ASCII 対応の記号関連。＿ は半角の _ と同じく残す
+    return in(0xFF01, 0xFF0F) || in(0xFF1A, 0xFF20) || (in(0xFF3B, 0xFF40) && cp != 0xFF3F) || in(0xFF5B, 0xFF65);
 }
 
 // kSlug なら GitHub のスラグ、そうでなければ小文字にするだけ。

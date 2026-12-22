@@ -147,7 +147,7 @@ std::string_view TextWithoutImages(const Node& heading, std::string& scratch)
 
 std::string_view TocHeadingText(const Node& heading, std::string& scratch)
 {
-    if (!heading.has_images()) {
+    if (!heading.has_images() && !heading.GetText().contains('\n')) {
         return heading.GetText();
     }
     scratch.clear();
@@ -158,6 +158,7 @@ std::string_view TocHeadingText(const Node& heading, std::string& scratch)
         scratch.append(part);
         return true;
     });
+    std::ranges::replace(scratch, '\n', ' ');
     while (!scratch.empty() && scratch.back() == ' ') {
         scratch.pop_back();
     }
@@ -596,7 +597,8 @@ std::wstring ResolveLocalPath(std::string_view src, std::wstring_view doc_dir)
         return {};
     }
     // "my%20images/a.png" のようなエンコード済みの記述も多いので、デコードしてから引く。
-    const auto decoded = PercentDecode(src);
+    // "a.png?raw=true" や "guide.md?plain=1" の ? から後ろは GitHub への指定で、ファイル名には使えない文字なので外す。
+    const auto decoded = PercentDecode(src.substr(0, src.find('?')));
     // 制御文字は Windows のファイル名に使えない
     if (std::ranges::any_of(decoded, [](char c) { return static_cast<unsigned char>(c) < 0x20; })) {
         return {};
