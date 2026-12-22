@@ -558,7 +558,9 @@ SidePaneHit ResolveSidePaneHit(const AppState& state, PaneTarget target, const P
     // スクロールしていると、ヘッダーの位置にもその下に隠れた項目が並んでいる。
     else {
         hit.scrollbar = IsOverPaneScrollbar(dip_x, rect, SidePaneScrollInfo(state, target, layout));
-        hit.item = SidePaneItemAt(state, target, rect, dip_y);
+        if (!hit.scrollbar) {
+            hit.item = SidePaneItemAt(state, target, rect, dip_y);
+        }
     }
     return hit;
 }

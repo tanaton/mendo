@@ -96,27 +96,35 @@ void ContextMenu::ComputeLayout()
     height = y + PAD_Y;
 }
 
-MenuCommand ContextMenu::HitTest(float x, float y) const noexcept
+std::vector<ContextMenu::Target> ContextMenu::Targets() const
 {
-    const struct {
-        const DipRect& rect;
-        MenuCommand command;
-        bool enabled;
-    } buttons[] = {
-        { nav_layout.back_rect,   MenuCommand::NavBack,    nav_layout.back_enabled             },
-        { nav_layout.fwd_rect,    MenuCommand::NavForward, nav_layout.fwd_enabled              },
-        { zoom_layout.out_rect,   MenuCommand::ZoomOut,    zoom->CanStep(ZoomDirection::Out)   },
-        { zoom_layout.in_rect,    MenuCommand::ZoomIn,     zoom->CanStep(ZoomDirection::In)    },
-        { zoom_layout.reset_rect, MenuCommand::ZoomReset,  zoom->CanStep(ZoomDirection::Reset) },
-    };
-    for (const auto& b : buttons) {
-        if (b.enabled && PointInRect(x, y, b.rect)) {
-            return b.command;
+    std::vector<Target> targets;
+    for (const auto& item : items) {
+        switch (item.type) {
+        case ItemType::NavRow:
+            targets.push_back({ nav_layout.back_rect, MenuCommand::NavBack, nav_layout.back_enabled });
+            targets.push_back({ nav_layout.fwd_rect, MenuCommand::NavForward, nav_layout.fwd_enabled });
+            break;
+        case ItemType::ZoomRow:
+            targets.push_back({ zoom_layout.out_rect, MenuCommand::ZoomOut, zoom->CanStep(ZoomDirection::Out) });
+            targets.push_back({ zoom_layout.in_rect, MenuCommand::ZoomIn, zoom->CanStep(ZoomDirection::In) });
+            targets.push_back({ zoom_layout.reset_rect, MenuCommand::ZoomReset, zoom->CanStep(ZoomDirection::Reset) });
+            break;
+        case ItemType::Text:
+            targets.push_back({ item.rect, item.command, item.enabled });
+            break;
+        case ItemType::Separator:
+            break;
         }
     }
-    for (const auto& item : items) {
-        if (item.type == ItemType::Text && item.enabled && PointInRect(x, y, item.rect)) {
-            return item.command;
+    return targets;
+}
+
+MenuCommand ContextMenu::HitTest(float x, float y) const
+{
+    for (const auto& target : Targets()) {
+        if (target.enabled && PointInRect(x, y, target.rect)) {
+            return target.command;
         }
     }
     return MenuCommand::None;
@@ -124,10 +132,61 @@ MenuCommand ContextMenu::HitTest(float x, float y) const noexcept
 
 void ContextMenu::OnPress(UINT msg, float x, float y)
 {
-    if (msg == WM_MBUTTONDOWN) {
-        return;
+    if (msg != WM_MBUTTONDOWN) {
+        Run(HitTest(x, y));
     }
-    switch (const MenuCommand hit = HitTest(x, y)) {
+}
+
+bool ContextMenu::OnKeyDown(WPARAM key)
+{
+    const auto targets = Targets();
+    const auto count = static_cast<int>(targets.size());
+    // hovered から step ずつ、押せるものまで進む。端では反対の端へ回る。
+    const auto move = [&](int from, int step) {
+        for (int i = 0, at = from; i < count; ++i) {
+            at = (at + step + count) % count;
+            if (targets[static_cast<size_t>(at)].enabled) {
+                hovered = targets[static_cast<size_t>(at)].command;
+                return;
+            }
+        }
+    };
+    const auto it = std::ranges::find(targets, hovered, &Target::command);
+    const int current = it != targets.end() ? static_cast<int>(it - targets.begin()) : -1;
+    switch (key) {
+    case VK_DOWN:
+    case VK_RIGHT:
+    case VK_TAB:
+        move(current, 1);
+        return true;
+    case VK_UP:
+    case VK_LEFT:
+        move(std::max(current, 0), -1);
+        return true;
+    case VK_HOME:
+        move(-1, 1);
+        return true;
+    case VK_END:
+        move(0, -1);
+        return true;
+    case VK_RETURN:
+    case VK_SPACE:
+        if (current < 0) {
+            return false;
+        }
+        // 端の倍率に着くと、選んだまま押せなくなる。
+        if (it->enabled) {
+            Run(hovered);
+        }
+        return true;
+    default:
+        return false;
+    }
+}
+
+void ContextMenu::Run(MenuCommand command)
+{
+    switch (command) {
     case MenuCommand::None:
         break;
     // ズームは閉じずに倍率だけ変え、続けて押せるようにする。端に着いたボタンは押せなくなる。
@@ -141,7 +200,7 @@ void ContextMenu::OnPress(UINT msg, float x, float y)
         on_zoom(ZoomDirection::Reset);
         break;
     default:
-        selected = hit;
+        selected = command;
         done = true;
         break;
     }

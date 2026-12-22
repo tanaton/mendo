@@ -14,6 +14,7 @@
 #include <string_view>
 #include <utility>
 
+// Windows 11 が窓の角を丸める半径。
 inline constexpr float POPUP_CORNER = 8.0f;
 // 縁は背後の本文と同じような明るさになるので、区切り線より濃い文字色で描く。
 inline constexpr float POPUP_FRAME_WIDTH = 2.0f;
@@ -53,6 +54,7 @@ struct PopupEnv {
 //   T HitTest(float x, float y) const;           押せるものを返す (== で比べる値で、無ければ T{})
 //   T hovered;                                   ポインタの下の押せるもの。土台が HitTest で引き直す
 //   void OnPress(UINT msg, float x, float y);    範囲内の押下 (WM_LBUTTONDOWN / WM_RBUTTONDOWN / WM_MBUTTONDOWN)
+//   bool OnKeyDown(WPARAM key);                  使ったら true。無ければ土台の OnKeyDown (使わない) になる
 template <class Derived>
 struct PopupWindow {
     // 描画先から作るので、描画先と一緒に捨てる。
@@ -71,6 +73,10 @@ struct PopupWindow {
     HWND owner = nullptr;
     // 立ったらモーダルループを抜けて閉じる。
     bool done = false;
+    // OS が角を丸めている (Windows 11)。丸めなければ、縁も四角に描く。
+    bool rounded = false;
+    // 最後にホバーを引いたカーソルの位置 (クライアントの px)。動いていない WM_MOUSEMOVE で、キーで選んだ項目を戻さない。
+    POINT hover_at{ -1, -1 };
     float dpi_scale = 1.0f;
     // DIP。Derived がレイアウトで決める。
     float width = 0.0f;
@@ -173,6 +179,7 @@ struct PopupWindow {
         if (!hwnd) {
             return;
         }
+        rounded = SetRoundCorners(hwnd, true);
         // 窓は置いた先のモニタの DPI で作られ、作るときは WM_DPICHANGED が来ない。本体が DPI の違うモニタにまたがると本体と違う。
         if (const UINT dpi = GetDpiForWindow(hwnd); dpi != 0) {
             dpi_scale = DpiScaleFrom(static_cast<float>(dpi));
@@ -201,7 +208,11 @@ struct PopupWindow {
         if (swap_target.dc() && !swap_target.Resize(static_cast<UINT>(pixel_w), static_cast<UINT>(pixel_h), dpi_scale * DEFAULT_DPI)) {
             DropDevice();
         }
-        ApplyRegion(pixel_w, pixel_h);
+    }
+
+    bool OnKeyDown(WPARAM /*key*/) noexcept
+    {
+        return false;
     }
 
     POINT CenteredIn(const RECT& around) const noexcept
@@ -225,8 +236,10 @@ struct PopupWindow {
         }
 
         case WM_MOUSEMOVE: {
-            const auto [x, y] = client_dip();
-            HoverAt(x, y);
+            const POINT at{ static_cast<short>(LOWORD(lParam)), static_cast<short>(HIWORD(lParam)) };
+            if (at.x != hover_at.x || at.y != hover_at.y) {
+                HoverAt(at);
+            }
             return 0;
         }
 
@@ -254,6 +267,11 @@ struct PopupWindow {
         case WM_MOUSEHWHEEL:
             // 座標はスクリーン座標のまま渡せる。渡さないとホイールは本体のキューに溜まらず消える。
             SendMessageW(owner, msg, wParam, lParam);
+            // Ctrl+ホイールで本体の倍率が変わると、メニューの倍率と押せるボタンも変わる。
+            if (hwnd) {
+                RefreshHover();
+                InvalidateRect(hwnd, nullptr, FALSE);
+            }
             return 0;
 
         case WM_CAPTURECHANGED:
@@ -277,7 +295,13 @@ struct PopupWindow {
             return 0;
 
         case WM_KEYDOWN:
-            // 選んだ時点で反映済みなので、Enter も閉じるだけ。
+            if (derived().OnKeyDown(wParam)) {
+                if (!done && hwnd) {
+                    InvalidateRect(hwnd, nullptr, FALSE);
+                }
+                return 0;
+            }
+            // 何も選んでいないか、選んだ時点で反映済みなので、Enter も閉じるだけ。
             if (wParam == VK_ESCAPE || wParam == VK_RETURN) {
                 done = true;
             }
@@ -322,8 +346,10 @@ private:
         return static_cast<Derived&>(*this);
     }
 
-    void HoverAt(float x, float y)
+    void HoverAt(POINT client)
     {
+        hover_at = client;
+        const auto [x, y] = PixelToDip(client.x, client.y, dpi_scale);
         if (const auto hit = derived().HitTest(x, y); hit != derived().hovered) {
             derived().hovered = hit;
             InvalidateRect(hwnd, nullptr, FALSE);
@@ -337,8 +363,7 @@ private:
         if (!GetCursorPos(&pt) || !ScreenToClient(hwnd, &pt)) {
             return;
         }
-        const auto [x, y] = PixelToDip(pt.x, pt.y, dpi_scale);
-        HoverAt(x, y);
+        HoverAt(pt);
     }
 
     static LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam)
@@ -364,17 +389,6 @@ private:
         const int x = std::max(std::min(static_cast<int>(pos.x), static_cast<int>(mi.rcWork.right) - pixel_w), static_cast<int>(mi.rcWork.left));
         const int y = std::max(std::min(static_cast<int>(pos.y), static_cast<int>(mi.rcWork.bottom) - pixel_h), static_cast<int>(mi.rcWork.top));
         return { x, y, x + pixel_w, y + pixel_h };
-    }
-
-    void ApplyRegion(int pixel_w, int pixel_h) noexcept
-    {
-        // SetWindowRgn は成功時のみ rgn の所有権を OS に移譲する。失敗時は呼び出し側で DeleteObject。
-        // CreateRoundRectRgn は角の楕円の幅 (半径の 2 倍) を取る。縁の外周 (POPUP_CORNER + 太さの半分) に合わせ、外の背景を見せない。
-        const int corner_px = DipToPixel(2.0f * POPUP_CORNER + POPUP_FRAME_WIDTH, dpi_scale);
-        const HRGN rgn = CreateRoundRectRgn(0, 0, pixel_w + 1, pixel_h + 1, corner_px, corner_px);
-        if (rgn && !SetWindowRgn(hwnd, rgn, IsWindowVisible(hwnd))) {
-            DeleteObject(rgn);
-        }
     }
 
     void RunLoop() noexcept
@@ -411,8 +425,8 @@ private:
 
     bool CreateDeviceResources()
     {
-        // 本体のデバイスに窓のスワップチェーンを作って描く。角を丸める region (SetWindowRgn) が効くよう、BitBlt 方式にする。
-        if (!swap_target.Create(d3d, device, hwnd, dpi_scale * DEFAULT_DPI, WindowSwapTarget::Mode::BitBlt)) {
+        // 本体のデバイスに窓のスワップチェーンを作って描く。
+        if (!swap_target.Create(d3d, device, hwnd, dpi_scale * DEFAULT_DPI)) {
             return false;
         }
         const auto with_alpha = [](D2D1_COLOR_F c, float a) static noexcept {
@@ -440,10 +454,11 @@ private:
         dc->BeginDraw();
         dc->Clear(theme->Color(BrushId::PaneBg));
         constexpr float half = POPUP_FRAME_WIDTH * 0.5f;
+        const float corner = rounded ? POPUP_CORNER - half : 0.0f;
         const D2D1_ROUNDED_RECT frame{
             { half, half, width - half, height - half },
-            POPUP_CORNER,
-            POPUP_CORNER
+            corner,
+            corner
         };
         dc->DrawRoundedRectangle(frame, brushes.frame.Get(), POPUP_FRAME_WIDTH);
         derived().PaintContent();

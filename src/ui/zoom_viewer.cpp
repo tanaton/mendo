@@ -302,7 +302,7 @@ bool ZoomWindow::EnsureTarget()
     }
     // 大きさは窓に合わせて ResizeBuffers する。Present は垂直同期を待つ (HwndRenderTarget の既定と同じ。待たない
     // D2D1_PRESENT_OPTIONS_IMMEDIATELY は、スクロールバーが出て窓が縮んだ直後の 1 枚が画面に出ないことがあった)。
-    if (!target_.Create(d3d_.Get(), device_.Get(), hwnd_, Scale() * DEFAULT_DPI, WindowSwapTarget::Mode::Flip) ||
+    if (!target_.Create(d3d_.Get(), device_.Get(), hwnd_, Scale() * DEFAULT_DPI) ||
         FAILED(target_.dc()->CreateSolidColorBrush(D2D1::ColorF(0), &brush_))) {
         ReleaseTarget();
         return false;

@@ -329,7 +329,14 @@ TEST_F(PointerHitTest, SidePaneClickSeesScrollbarBeforeItem)
     const auto on_bar = app_controller::ResolveSidePaneHit(h_.state, PaneTarget::Toc, layout_, right - 3.0f, item_y);
     EXPECT_FALSE(on_bar.in_header);
     EXPECT_TRUE(on_bar.scrollbar) << "目次は 20 項目以上でペインに収まらない";
-    EXPECT_EQ(on_bar.item, 0);
+    EXPECT_EQ(on_bar.item, -1);
+    const auto on_item = app_controller::ResolveSidePaneHit(h_.state, PaneTarget::Toc, layout_, layout_.toc_rect.x + 5.0f, item_y);
+    EXPECT_FALSE(on_item.scrollbar);
+    EXPECT_EQ(on_item.item, 0);
+    // バーの上では、下の項目の強調もツールチップも出さない。
+    const auto hover_bar = Hover(right - 3.0f, item_y);
+    EXPECT_EQ(hover_bar.hover.side_index[std::to_underlying(PaneTarget::Toc)], -1);
+    EXPECT_TRUE(hover_bar.hover.tooltip.text.empty());
 
     const auto in_header = app_controller::ResolveSidePaneHit(h_.state, PaneTarget::Toc, layout_, layout_.toc_rect.x + 5.0f, kTop + 2.0f);
     EXPECT_TRUE(in_header.in_header);

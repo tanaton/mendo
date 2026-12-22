@@ -120,6 +120,17 @@ struct ContextMenu : PopupWindow<ContextMenu> {
     // PopupWindow から呼ばれる。
     void PaintContent();
     void OnPress(UINT msg, float x, float y);
+    // 矢印・Home・End・Tab で押せるものを移り、Enter と Space で押す。
+    bool OnKeyDown(WPARAM key);
+
+    // 押せるものを、上の行から左右の順に並べる。
+    struct Target {
+        DipRect rect{};
+        MenuCommand command = MenuCommand::None;
+        bool enabled = false;
+    };
+    std::vector<Target> Targets() const;
+    void Run(MenuCommand command);
 
     void DrawNavRow();
     void DrawZoomRow(const Item& item);
@@ -127,7 +138,7 @@ struct ContextMenu : PopupWindow<ContextMenu> {
     void DrawTextItem(const Item& item);
 
     // 区切り・倍率の数字・押せない項目やボタンの上は None。
-    MenuCommand HitTest(float x, float y) const noexcept;
+    MenuCommand HitTest(float x, float y) const;
 
     MenuCommand selected = MenuCommand::None;
     MenuCommand hovered = MenuCommand::None;

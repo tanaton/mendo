@@ -57,8 +57,6 @@ bool Tooltip::EnsureWindow()
     ti.lpszText = const_cast<LPWSTR>(L"");
     SendMessageW(hwnd_, TTM_ADDTOOLW, 0, reinterpret_cast<LPARAM>(&ti));
 
-    // 長い URL の折り返し用
-    SendMessageW(hwnd_, TTM_SETMAXTIPWIDTH, 0, 600);
     if (dark_) {
         ApplyDarkModeToWindow(hwnd_, true);
     }
@@ -95,6 +93,9 @@ void Tooltip::Show()
         return;
     }
 
+    const UINT dpi = GetDpiForWindow(parent_);
+    // 長い URL の折り返し用
+    SendMessageW(hwnd_, TTM_SETMAXTIPWIDTH, 0, MulDiv(600, dpi, USER_DEFAULT_SCREEN_DPI));
     TOOLINFOW ti = MakeToolInfo(parent_);
     ti.lpszText = const_cast<LPWSTR>(text_.c_str());
     SendMessageW(hwnd_, TTM_UPDATETIPTEXTW, 0, reinterpret_cast<LPARAM>(&ti));
@@ -102,7 +103,6 @@ void Tooltip::Show()
     // 表示時点のカーソル位置に出す。待つ間に同じ対象の中で動いても reducer は Arm を呼び直さず、Arm の時点の位置は古い。
     POINT pt{};
     GetCursorPos(&pt);
-    const UINT dpi = GetDpiForWindow(parent_);
     const int offset_y = MulDiv(20, dpi, USER_DEFAULT_SCREEN_DPI);
     SendMessageW(hwnd_, TTM_TRACKPOSITION, 0, MAKELPARAM(pt.x, pt.y + offset_y));
 

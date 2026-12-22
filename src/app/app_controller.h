@@ -62,9 +62,9 @@ struct SidePaneHit {
     // ヘッダーの上。ボタンの外でもクリックは消費する。
     bool in_header = false;
     PaneHeaderButton button = PaneHeaderButton::None;
-    // スクロールバーの上 (ヘッダーの外だけ見る)。項目より優先する。
+    // スクロールバーの上 (ヘッダーの外だけ見る)。
     bool scrollbar = false;
-    // 点の高さにある項目。無ければ -1。
+    // 点の高さにある項目。スクロールバーの上か、無ければ -1。
     int item = -1;
 };
 SidePaneHit ResolveSidePaneHit(const AppState& state, PaneTarget target, const PaneLayout& layout, float dip_x, float dip_y) noexcept;

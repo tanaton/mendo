@@ -402,6 +402,44 @@ TEST_F(ContextMenuLayoutTest, OnPressZoomsWithoutClosingAndSelectsItems)
     EXPECT_EQ(menu_.selected, MenuCommand::NewWindow);
 }
 
+// 矢印は押せるものだけを見た目の順に巡り、端で反対側へ回る。Enter は選んだものを押す。
+TEST_F(ContextMenuLayoutTest, KeysMoveOverEnabledItemsAndRun)
+{
+    auto p = MakeParams();
+    p.can_go_back = false;
+    p.can_go_forward = true;
+    BuildAndLayout(p);
+    std::vector<ZoomDirection> zoomed;
+    menu_.on_zoom = [&](ZoomDirection d) { zoomed.push_back(d); };
+
+    // 何も選んでいない Enter は、土台に任せて閉じるだけ。
+    EXPECT_FALSE(menu_.OnKeyDown(VK_RETURN));
+    EXPECT_TRUE(menu_.OnKeyDown(VK_DOWN));
+    EXPECT_EQ(menu_.hovered, MenuCommand::NavForward);
+    menu_.OnKeyDown(VK_DOWN);
+    EXPECT_EQ(menu_.hovered, MenuCommand::NewWindow);
+    menu_.OnKeyDown(VK_UP);
+    menu_.OnKeyDown(VK_UP);
+    EXPECT_EQ(menu_.hovered, MenuCommand::ToggleTocPane);
+    menu_.OnKeyDown(VK_DOWN);
+    EXPECT_EQ(menu_.hovered, MenuCommand::NavForward);
+    menu_.OnKeyDown(VK_END);
+    EXPECT_EQ(menu_.hovered, MenuCommand::ToggleTocPane);
+    menu_.OnKeyDown(VK_HOME);
+    EXPECT_EQ(menu_.hovered, MenuCommand::NavForward);
+
+    menu_.hovered = MenuCommand::ZoomIn;
+    EXPECT_TRUE(menu_.OnKeyDown(VK_RETURN));
+    EXPECT_EQ(zoomed, std::vector{ ZoomDirection::In });
+    EXPECT_FALSE(menu_.done);
+
+    menu_.hovered = MenuCommand::ToggleDarkMode;
+    EXPECT_TRUE(menu_.OnKeyDown(VK_RETURN));
+    EXPECT_TRUE(menu_.done);
+    EXPECT_EQ(menu_.selected, MenuCommand::ToggleDarkMode);
+    EXPECT_FALSE(menu_.OnKeyDown(VK_ESCAPE));
+}
+
 TEST_F(ContextMenuLayoutTest, NavButtonsHitTest)
 {
     using Nav = ContextMenu::NavRowLayout;
