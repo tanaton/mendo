@@ -4,7 +4,7 @@ A lightweight, high-speed Markdown viewer.
 
 ## Opening Files
 
-- Drag & drop a file onto the window
+- Drag & drop a file onto the window (when you drop several, the second and later ones open in new windows)
 - Press `Ctrl+O` or click the open file button in the title bar to open a file dialog
 - Click a file in the left file pane
 - Press `Ctrl+N` or choose "New Window" from the right-click menu to open the current file in a new window
@@ -14,7 +14,7 @@ A lightweight, high-speed Markdown viewer.
 
 - Mouse wheel for smooth scrolling
 - `Up` / `Down` arrow keys for line-by-line scrolling
-- `Page Up` / `Page Down` for page-by-page scrolling
+- `Page Up` / `Page Down` or `Shift+Space` / `Space` for page-by-page scrolling
 - `Home` / `End` to jump to the top or bottom
 
 ## Back / Forward
@@ -57,8 +57,8 @@ A lightweight, high-speed Markdown viewer.
 | `F1` | Show this help |
 | `F5` | Reload file |
 | `Up` / `Down` | Scroll |
-| `Page Up` / `Page Down` | Page scroll |
-| `Home` / `End` | Jump to top / bottom |
+| `Page Up` / `Page Down`, `Shift+Space` / `Space` | Page scroll |
+| `Home` / `End`, `Ctrl+Home` / `Ctrl+End` | Jump to top / bottom |
 | `Escape` | Clear selection / close search bar |
 
 ## Tips
@@ -68,7 +68,7 @@ A lightweight, high-speed Markdown viewer.
 - **Show / Hide Panes**: Toggle the file pane and TOC pane from the title bar buttons or the right-click menu
 - **Live Reload**: When the open file changes, it is reloaded automatically and scrolled to the changed position
 - **Links**: Click to open external links in your browser / jump to headings in the page / open linked Markdown files. Middle-click or `Ctrl+click` a link to a Markdown file or a heading to open it in a new window. Hover over a link to see where it goes at the bottom left of the document (local Markdown files as full paths)
-- **Text Selection**: Drag to select a range, or double-click to select a word
+- **Text Selection**: Drag to select a range, double-click to select a word, or triple-click to select a paragraph (a line in a code block, a cell in a table). Drag past the top or bottom edge to scroll, and `Shift+click` to extend the selection
 - **Code Block Copy**: Click the copy button at the top-right of a code block
 - **Copy as HTML**: Press `Ctrl+Shift+C` or select "Copy as HTML" from the right-click menu to put HTML rich text on the clipboard while preserving headings, emphasis, links, and more. Pasting into Word or Outlook keeps the formatting.
 - **Diagram Save / Copy**: Hover over a Mermaid diagram and use the buttons that appear at its top-right to save it as PNG or copy it to the clipboard
