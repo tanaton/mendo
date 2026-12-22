@@ -212,7 +212,7 @@ namespace {
 // 高さ 10 の行が 3 行 ([0,10) [10,20) [20,30))。
 TableLayoutData MakeThreeRowTable()
 {
-    TableLayoutData tl(3, 1, false);
+    TableLayoutData tl(3, 1, false, 8.0f);
     tl.row_cum_y = { 0.0f, 10.0f, 20.0f, 30.0f };
     return tl;
 }
@@ -398,7 +398,7 @@ TEST(RaiseHeightToEstimate, TableCacheHitPreservesTableLayout)
     NodeLayoutEntry entry;
     entry.height = 200.0f;
     entry.set_cached_width(300.0f);
-    auto& tl = entry.set_table_layout(std::make_unique<TableLayoutData>(0, 2, false));
+    auto& tl = entry.set_table_layout(std::make_unique<TableLayoutData>(0, 2, false, 8.0f));
     tl.col_widths = { 100.0f, 200.0f };
     tl.CommitGeometry(300.0f);
     const auto& theme = GetLightTheme();

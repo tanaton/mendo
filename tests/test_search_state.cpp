@@ -185,7 +185,7 @@ TEST(SearchStateTest, SetCurrentMatchNearUsesTableRowY)
     LayoutCache cache(1);
     cache.SetTop(0, 0.0f);
     cache[0].height = 300.0f;
-    auto& tl = cache[0].set_table_layout(std::make_unique<TableLayoutData>(3, 1, false));
+    auto& tl = cache[0].set_table_layout(std::make_unique<TableLayoutData>(3, 1, false, 8.0f));
     tl.row_heights = { 100.0f, 100.0f, 100.0f };
     tl.row_cum_y = { 0.0f, 100.0f, 200.0f, 300.0f };
 

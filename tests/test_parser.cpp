@@ -837,6 +837,11 @@ TEST(Parser, TableAlignment)
     EXPECT_EQ(tbl->ColAlign(0), TableAlign::Left);
     EXPECT_EQ(tbl->ColAlign(1), TableAlign::Center);
     EXPECT_EQ(tbl->ColAlign(2), TableAlign::Right);
+    // 揃えの指定が無ければ、見出しだけ中央に置く。
+    const auto plain = ParseNodes("| A |\n|---|\n| a |");
+    EXPECT_EQ(plain[0].table_data()->CellAlign(0, 0), TableAlign::Center);
+    EXPECT_EQ(plain[0].table_data()->CellAlign(1, 0), TableAlign::Default);
+    EXPECT_EQ(tbl->CellAlign(0, 0), TableAlign::Left);
 }
 
 TEST(Parser, TableMultipleRows)

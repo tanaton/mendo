@@ -62,7 +62,7 @@ private:
         const size_t col_count = tbl->col_count;
         const auto row_count = tbl->row_count;
         auto* const existing = entry.table_layout();
-        auto& tl = existing ? *existing : entry.set_table_layout(std::make_unique<TableLayoutData>(row_count, col_count, false));
+        auto& tl = existing ? *existing : entry.set_table_layout(std::make_unique<TableLayoutData>(row_count, col_count, false, 8.0f));
         // 列幅は max_width/col_count の均等割りで、実装 (dwrite_measurer の内容依存の ComputeColumnWidths) と違うので
         // TableWidth() / col_widths の絶対値は検証に使わない。行数・列数への依存形と border の入り方だけ実装に揃える。
         const float col_w = max_width / static_cast<float>(col_count);

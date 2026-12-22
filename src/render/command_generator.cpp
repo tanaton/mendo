@@ -81,8 +81,7 @@ constexpr D2D1_RECT_F SquareAround(float cx, float cy, float half) noexcept
 // DIP。
 constexpr float NAV_BTN_CORNER = 6.0f;
 constexpr float OVERLAY_BTN_CORNER = 4.0f;
-constexpr float INLINE_CODE_CORNER = 6.0f;
-constexpr float CODE_BLOCK_CORNER = 4.0f;
+constexpr float CODE_BLOCK_CORNER = 6.0f;
 constexpr float LIST_BULLET_X_FACTOR = 0.6f;
 // 円と同じ直径の四角は面積が 4/π 倍あって重く見えるので、半辺を半径より少し小さくする。
 constexpr float LIST_SQUARE_HALF_FACTOR = 0.85f;
@@ -108,28 +107,23 @@ DrawTextLayoutCmd MakeTextLayoutCmd(D2D1_POINT_2F origin, IDWriteTextLayout* lay
     return cmd;
 }
 
-FillRoundedRectCmd MakeInlineCodeBgCmd(const D2D1_RECT_F& r) noexcept
-{
-    return { r, INLINE_CODE_CORNER, BrushId::InlineCodeBg };
-}
-
 // bgs はレイアウト原点相対矩形。
-void GenInlineCodeBgs(DrawCommandList& cmds, std::span<const InlineCodeBg> bgs, float origin_x, float origin_y, YRange visible)
+void GenInlineCodeBgs(DrawCommandList& cmds, std::span<const InlineCodeBg> bgs, float corner, float origin_x, float origin_y, YRange visible)
 {
     for (const auto& bg : bgs) {
         const auto r = OffsetRectF(bg, origin_x, origin_y);
         if (visible.Overlaps(r.top, r.bottom)) {
-            cmds.emplace_back(MakeInlineCodeBgCmd(r));
+            cmds.emplace_back(FillRoundedRectCmd{ r, corner, BrushId::InlineCodeBg });
         }
     }
 }
 
 // row_bgs は列の昇順なので、col 以下を先頭から消費し col のセルの背景だけを描く。列を昇順に渡せば行全体で O(背景数)。
-void GenCellInlineCodeBgs(DrawCommandList& cmds, std::span<const CellInlineCodeBg>& row_bgs, size_t col, float origin_x, float origin_y)
+void GenCellInlineCodeBgs(DrawCommandList& cmds, std::span<const CellInlineCodeBg>& row_bgs, size_t col, float corner, float origin_x, float origin_y)
 {
     while (!row_bgs.empty() && row_bgs.front().col <= col) {
         if (row_bgs.front().col == col) {
-            cmds.emplace_back(MakeInlineCodeBgCmd(OffsetRectF(row_bgs.front().rect, origin_x, origin_y)));
+            cmds.emplace_back(FillRoundedRectCmd{ OffsetRectF(row_bgs.front().rect, origin_x, origin_y), corner, BrushId::InlineCodeBg });
         }
         row_bgs = row_bgs.subspan(1);
     }
@@ -802,7 +796,8 @@ struct NodeOverhang {
 
 NodeOverhang MaxNodeOverhang(const Theme& theme) noexcept
 {
-    const float underline = HeadingUnderlineGap(theme) + std::max(theme.GetHeadingUnderlineThickness(1), theme.GetHeadingUnderlineThickness(2));
+    // 下線は細くても 1 物理ピクセル (1 DIP 以下) で描く。
+    const float underline = HeadingUnderlineGap(theme) + std::max(theme.heading_underline_thickness, 1.0f);
     // 空 LI は height=0 だが bullet/checkbox は text_top より下に描かれる。
     const float empty_li = layout::BodyLineHeight(theme);
     // コードブロックの padding 内の装飾・アラート背景・引用バーは上下両方へ出る。
@@ -846,6 +841,21 @@ struct MdPaneEmitter : CmdWriter {
         return static_cast<float>(LocalTopExact(i));
     }
 
+    float Snap(float v) const noexcept
+    {
+        return SnapToPhysicalPixel(v, dpi_scale);
+    }
+    // 罫線の太さを物理ピクセルの整数 (1 以上) に切り捨てる。ブラウザの枠線と同じ丸め方で、位置もそろえれば滲まない。
+    float RuleThickness(float v) const noexcept
+    {
+        return std::max(1.0f, std::floor(v * dpi_scale)) / dpi_scale;
+    }
+    void GenHorizontalLine(float left, float right, float top, float thickness)
+    {
+        const float y = Snap(top);
+        out.emplace_back(FillRectCmd{ D2D1::RectF(Snap(left), y, Snap(right), y + RuleThickness(thickness)), BrushId::Hr });
+    }
+
     // entry_top はペインローカルの上端。巨大な表では float の刻みが粗くなる大きさになるので、表の中 (GenTable) と
     // 下端は double のまま求める。
     void GenerateNode(const Node& node, const NodeLayoutEntry& entry, int node_index, double entry_top)
@@ -863,10 +873,11 @@ struct MdPaneEmitter : CmdWriter {
             const float scroll_x = LookupBlockScrollX(p.block_h_scroll.scroll_x, geom);
             // スクロールできるなら scroll_x が 0 でも右端で切る (ペインの余白に内容がはみ出る)。
             if (geom.can_scroll()) {
-                out.emplace_back(PushClipCmd{ clip });
+                // 端の罫線は物理ピクセルにそろえて描くので、クリップもそろえて欠けないようにする。
+                out.emplace_back(PushClipCmd{ D2D1::RectF(Snap(clip.left), Snap(clip.top), Snap(clip.right), Snap(clip.bottom)) });
             }
             if (scroll_x > 0.0f) {
-                out.emplace_back(SetTransformCmd{ pane_transform * D2D1::Matrix3x2F::Translation(-scroll_x, 0) });
+                out.emplace_back(SetTransformCmd{ pane_transform * D2D1::Matrix3x2F::Translation(-Snap(scroll_x), 0) });
             }
             gen_content(scroll_x);
             if (scroll_x > 0.0f) {
@@ -925,10 +936,7 @@ struct MdPaneEmitter : CmdWriter {
         case NodeType::Heading: {
             const int8_t lv = node.heading_level;
             if (lv <= 2) {
-                const float line_y = entry_bottom + HeadingUnderlineGap(theme);
-                out.emplace_back(DrawLineCmd{
-                    D2D1::Point2F(x, line_y), D2D1::Point2F(x + cw, line_y),
-                    theme.GetHeadingUnderlineThickness(lv), BrushId::Hr });
+                GenHorizontalLine(x, x + cw, entry_bottom + HeadingUnderlineGap(theme), theme.heading_underline_thickness);
             }
             break;
         }
@@ -950,7 +958,7 @@ struct MdPaneEmitter : CmdWriter {
             return;
         }
 
-        GenInlineCodeBgs(out, entry.view_inline_code_bgs(), text_x, entry_text_top, visible);
+        GenInlineCodeBgs(out, entry.view_inline_code_bgs(), theme.inline_code_corner, text_x, entry_text_top, visible);
 
         // 背の高いノードでは検索と選択を可視範囲の前後の行に絞って引き、全行選択でも矩形を可視行数ぶんで済ませる。
         const auto nm = FindNodeSearchMatches(node_index);
@@ -986,10 +994,7 @@ struct MdPaneEmitter : CmdWriter {
 
     void GenHorizontalRule(float x, float w, float entry_text_top)
     {
-        const float y = entry_text_top + theme.paragraph_spacing * 0.5f;
-        out.emplace_back(DrawLineCmd{
-            D2D1::Point2F(x, y), D2D1::Point2F(x + w, y),
-            theme.hr_thickness, BrushId::Hr });
+        GenHorizontalLine(x, x + w, entry_text_top + theme.paragraph_spacing * 0.5f, theme.hr_thickness);
     }
 
     // box は padding 込みの矩形 (ペインローカル)。区切ったコードブロックの継ぎ目の側は角を丸めず、隣の背景とつなげる。
@@ -1246,7 +1251,6 @@ struct MdPaneEmitter : CmdWriter {
 
         const float border = TABLE_BORDER_WIDTH;
         const auto& tl = *tl_ptr;
-        const auto row_count = tbl->row_count;
 
         const float table_width = tl.TableWidth();
 
@@ -1267,22 +1271,26 @@ struct MdPaneEmitter : CmdWriter {
 
         const auto search_nm = FindNodeSearchMatches(node_index);
 
+        // 罫線は、行と列の間に取ってある幅の中に塗る。
+        const float line = RuleThickness(border);
+        const float left = Snap(offset_x);
+        const float right = Snap(offset_x + table_width);
+        const auto fill = [&](float l, float t, float r, float b, BrushId brush) { out.emplace_back(FillRectCmd{ D2D1::RectF(l, t, r, b), brush }); };
+
         for (size_t r = r_begin; r < r_end; r++) {
             const float y = row_top(r);
-            const float row_h = tl.row_heights[r];
             const bool is_header_row = tbl->IsHeaderRow(r);
-            if (is_header_row || r % 2 == 0) {
-                out.emplace_back(FillRectCmd{ D2D1::RectF(offset_x, y, offset_x + table_width, y + row_h + border),
-                                              is_header_row ? BrushId::CodeBg : BrushId::TableStripe });
+            const float line_y = Snap(y);
+            if (!is_header_row && r % 2 == 0) {
+                fill(left, line_y, right, Snap(row_top(r + 1)), BrushId::TableStripe);
             }
-
-            out.emplace_back(DrawLineCmd{ D2D1::Point2F(offset_x, y), D2D1::Point2F(offset_x + table_width, y), border, BrushId::Hr });
+            fill(left, line_y, right, line_y + line, BrushId::Hr);
 
             std::span<const CellInlineCodeBg> row_bgs = tl.RowCodeBgs(r);
             for (size_t c = c_begin; c < c_end; c++) {
-                const auto [text_x, text_y] = TableCellTextOrigin(offset_x + tl.col_cum_x[c], y);
+                const auto [text_x, text_y] = tl.CellTextOrigin(offset_x + tl.col_cum_x[c], y);
 
-                GenCellInlineCodeBgs(out, row_bgs, c, text_x, text_y);
+                GenCellInlineCodeBgs(out, row_bgs, c, theme.inline_code_corner, text_x, text_y);
 
                 // evict 中のセルは layout が復元されてから描く。
                 if (IDWriteTextLayout* const cell_layout = tl.GetCellLayout(r, c)) {
@@ -1296,18 +1304,16 @@ struct MdPaneEmitter : CmdWriter {
         }
 
         // r_end で打ち切った場合も下端線はテーブル全体の底に置く (可視外ならクリップされる)
-        const float table_top = row_top(0);
-        const float table_bottom = row_top(row_count);
-        out.emplace_back(DrawLineCmd{ D2D1::Point2F(offset_x, table_bottom), D2D1::Point2F(offset_x + table_width, table_bottom), border, BrushId::Hr });
+        const float table_top = Snap(row_top(0));
+        const float table_bottom = Snap(row_top(tbl->row_count)) + line;
+        fill(left, table_bottom - line, right, table_bottom, BrushId::Hr);
 
         // 縦罫線は可視列ごとに表の上端から下端まで 1 本で引く (行ごとに引くと 行×列 本になる)。可視外はクリップされる。
-        const auto vline = [&](float x) {
-            out.emplace_back(DrawLineCmd{ D2D1::Point2F(x, table_top), D2D1::Point2F(x, table_bottom), border, BrushId::Hr });
-        };
         for (size_t c = c_begin; c < c_end; c++) {
-            vline(offset_x + tl.col_cum_x[c] - border);
+            const float x = Snap(offset_x + tl.col_cum_x[c] - border);
+            fill(x, table_top, x + line, table_bottom, BrushId::Hr);
         }
-        vline(offset_x + table_width);
+        fill(right - line, table_top, right, table_bottom, BrushId::Hr);
     }
 
     // range の矩形のうち可視 Y 範囲と重なるものを塗る。

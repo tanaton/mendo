@@ -387,7 +387,7 @@ TEST_F(SearchBarTest, NextMatchAcrossTableRowsAdvancesScroll)
     SetDocument("| hit |\n|---|\n| hit |\n| hit |\n| hit |\n| hit |\n", 2000.0f);
     ASSERT_EQ(Nodes().size(), 1u);
     ASSERT_EQ(Nodes()[0].type, NodeType::Table);
-    auto& tl = state_.document.layout_cache[0].set_table_layout(std::make_unique<TableLayoutData>(5, 1, false));
+    auto& tl = state_.document.layout_cache[0].set_table_layout(std::make_unique<TableLayoutData>(5, 1, false, 8.0f));
     tl.row_heights = { 400.0f, 400.0f, 400.0f, 400.0f, 400.0f };
     tl.row_cum_y = { 0.0f, 400.0f, 800.0f, 1200.0f, 1600.0f, 2000.0f };
     SetPaneHeight(600.0f);

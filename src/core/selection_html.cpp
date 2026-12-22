@@ -283,7 +283,7 @@ constexpr std::string_view kCodeBlockClose = "</code></pre>";
 // font-family をテーマのフォント候補から組むためにコンパイル時に連結する。
 constexpr std::string BuildCodeBlockStyleTail()
 {
-    std::string s = ";padding:12px;border-radius:4px;overflow:auto;font-family:";
+    std::string s = ";padding:16px;border-radius:6px;overflow:auto;font-family:";
     for (const std::wstring_view name : theme_palette::kMonospaceFontCandidates) {
         s += '\'';
         for (const wchar_t c : name) {

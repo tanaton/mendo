@@ -72,11 +72,13 @@ float GetSpacingAbove(const Node& node, const Theme& theme) noexcept
     switch (SpacingType(node)) {
     case NodeType::Heading:
         return theme.heading_spacing_above;
+    // 背景は文字の外へ余白の分だけ広がるので、その分を足して前後のブロックとの間を保つ。
     case NodeType::CodeBlock:
+        return theme.code_block_padding;
     case NodeType::Diagram:
-        return theme.code_block_spacing_above;
+        return theme.block_spacing_above;
     case NodeType::Paragraph:
-        return node.quote_depth > 0 ? theme.code_block_spacing_above : 0.0f;
+        return node.quote_depth > 0 ? theme.block_spacing_above : 0.0f;
     case NodeType::ListItem:
     case NodeType::TaskListItem:
     case NodeType::HorizontalRule:
@@ -96,8 +98,9 @@ float GetSpacingBelow(const Node& node, const Theme& theme) noexcept
         // h1/h2 は下線を描くため、下線と次行の余白を確保すべく大きめの値を返す。
         return (node.heading_level <= 2) ? theme.heading_spacing_below_h1h2 : theme.heading_spacing_below;
     case NodeType::CodeBlock:
+        return theme.paragraph_spacing + theme.code_block_padding;
     case NodeType::Diagram:
-        return theme.paragraph_spacing + theme.code_block_spacing_above;
+        return theme.paragraph_spacing + theme.block_spacing_above;
     case NodeType::ListItem:
     case NodeType::TaskListItem:
         return IsEmptyListItemContainer(node) ? 0.0f : theme.list_item_spacing;
@@ -134,7 +137,7 @@ void ComputeColumnWidths(std::vector<float>& out, std::span<const float> natural
 
 bool ComputeTableColumnWidths(std::vector<float>& out, const TableLayoutData& tl, float max_width)
 {
-    const float frame_width = static_cast<float>(tl.col_count) * TABLE_COLUMN_FRAME + TABLE_BORDER_WIDTH;
+    const float frame_width = static_cast<float>(tl.col_count) * tl.ColumnFrame() + TABLE_BORDER_WIDTH;
     ComputeColumnWidths(out, tl.natural_col_widths, tl.min_col_widths, max_width - frame_width);
     // 列幅を配列に作ってから前の列幅と比べる。作らずに比べても、幅を変えるたびの差は表 1 つあたりわずかしか無い。
     return out != tl.col_widths;

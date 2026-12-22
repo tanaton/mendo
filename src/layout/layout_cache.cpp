@@ -86,7 +86,7 @@ std::pair<double, float> NodeLayoutEntry::GetMatchYRange(
         }
         if (layout != nullptr) {
             // 行上端からセル本文までの差だけ足す (行上端は float に収まらない大きさになりうる)。
-            base_y += TableCellTextOrigin(0.0f, 0.0f).y;
+            base_y += tl->cell_padding;
         }
     }
     else {

@@ -142,8 +142,8 @@ TEST_F(HitTestDWriteTest, RightHalfOfLastLinkCharInTableCellHitsLink)
     FLOAT x = 0.0f, y = 0.0f;
     DWRITE_HIT_TEST_METRICS m{};
     ASSERT_HRESULT_SUCCEEDED(cell->HitTestTextPosition(0, FALSE, &x, &y, &m));
-    const float text_x = theme_.margin_left + NodeIndent(node, theme_) + tl->col_cum_x[0] + TABLE_CELL_PADDING;
-    const double text_y = pl.cache.Top(static_cast<size_t>(idx)) + tl->row_cum_y[1] + TABLE_CELL_PADDING;
+    const float text_x = theme_.margin_left + NodeIndent(node, theme_) + tl->col_cum_x[0] + theme_.table_cell_padding;
+    const double text_y = pl.cache.Top(static_cast<size_t>(idx)) + tl->row_cum_y[1] + theme_.table_cell_padding;
 
     const auto r = hit_test::HitTest(Ctx(pl, { text_x + m.left + m.width * 0.75f, text_y + m.top + m.height * 0.5f }));
 
@@ -166,8 +166,8 @@ TEST_F(HitTestDWriteTest, TableHitDetectsRowAndColumn)
 
     // 3 行目 2 列目のセルの中。
     const auto& tl = *pl.cache[table_idx].table_layout();
-    const float x = theme_.margin_left + tl.col_cum_x[1] + TABLE_CELL_PADDING + 2.0f;
-    const double y = pl.cache.Top(table_idx) + tl.row_cum_y[2] + TABLE_CELL_PADDING + 4.0f;
+    const float x = theme_.margin_left + tl.col_cum_x[1] + theme_.table_cell_padding + 2.0f;
+    const double y = pl.cache.Top(table_idx) + tl.row_cum_y[2] + theme_.table_cell_padding + 4.0f;
     const auto r = hit_test::HitTest(Ctx(pl, { x, y }));
 
     ASSERT_EQ(r.node_index, table_idx);
@@ -215,7 +215,8 @@ protected:
     }
 };
 
-// 罫線上の点は、描画でその罫線を発行しているセル (列は左罫線、行は上罫線の持ち主) に帰属する。
+// 罫線上の点は、描画でその罫線を発行しているセル (列は左罫線、行は上罫線の持ち主) に帰属する。罫線は物理ピクセルにそろえて
+// 描くので、線の中心で比べる。
 TEST_F(TableCellIndexTest, BordersAttributedLikeDrawing)
 {
     const size_t col_count = t_.tl->col_widths.size();
@@ -226,15 +227,15 @@ TEST_F(TableCellIndexTest, BordersAttributedLikeDrawing)
     std::vector<float> col_lines;
     std::vector<double> row_lines;
     for (const auto& c : cmds) {
-        const auto* l = std::get_if<DrawLineCmd>(&c);
+        const auto* l = std::get_if<FillRectCmd>(&c);
         if (!l || l->brush_id != BrushId::Hr) {
             continue;
         }
-        if (l->p0.x == l->p1.x) {
-            col_lines.push_back(l->p0.x - theme_.margin_left);
+        if (l->rect.right - l->rect.left <= TABLE_BORDER_WIDTH) {
+            col_lines.push_back((l->rect.left + l->rect.right) * 0.5f - theme_.margin_left);
         }
-        else if (l->p0.y == l->p1.y) {
-            row_lines.push_back(l->p0.y - t_.top);
+        else {
+            row_lines.push_back((l->rect.top + l->rect.bottom) * 0.5 - t_.top);
         }
     }
     std::ranges::sort(col_lines);
@@ -249,11 +250,11 @@ TEST_F(TableCellIndexTest, BordersAttributedLikeDrawing)
     for (size_t c = 0; c < col_count; c++) {
         EXPECT_EQ(tl.ColIndexAt(col_lines[c]), c) << "col line " << c;
         if (c > 0) {
-            EXPECT_EQ(tl.ColIndexAt(col_lines[c] - 0.25f), c - 1) << "col line " << c;
+            EXPECT_EQ(tl.ColIndexAt(col_lines[c] - 1.01f), c - 1) << "col line " << c;
         }
     }
     for (size_t r = 0; r < t_.row_count; r++) {
         EXPECT_EQ(tl.RowIndexAt(row_lines[r]), static_cast<int>(r)) << "row line " << r;
-        EXPECT_EQ(tl.RowIndexAt(row_lines[r] - 0.25f), static_cast<int>(r) - 1) << "row line " << r;
+        EXPECT_EQ(tl.RowIndexAt(row_lines[r] - 1.01), static_cast<int>(r) - 1) << "row line " << r;
     }
 }

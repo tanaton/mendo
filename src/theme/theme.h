@@ -42,14 +42,18 @@ struct Theme {
     float heading_spacing_above = 0.0f;
     float heading_spacing_below = 0.0f;      // h3〜h6（下線なし）の下マージン
     float heading_spacing_below_h1h2 = 0.0f; // h1/h2（下線あり）の下マージン — 下線と次行の余白を確保するため大きめ
-    float code_block_spacing_above = 0.0f;
+    float block_spacing_above = 0.0f;
     float code_block_padding = 0.0f;
+    float table_cell_padding = 0.0f;
+    float inline_code_inset = 0.0f;   // 背景を行の高さから上下に縮める量
+    float inline_code_spacing = 0.0f; // 範囲の両端に足す字間で、背景の左右の余白になる
+    float inline_code_corner = 0.0f;
     float indent_width = 0.0f;
     float blockquote_bar_width = 0.0f;
     float list_bullet_offset = 0.0f;
     float list_bullet_radius = 0.0f;
     float hr_thickness = 0.0f;
-    float h2_underline_thickness = 0.0f;
+    float heading_underline_thickness = 0.0f;
 
     float pane_item_height = 0.0f;
     float pane_header_height = 0.0f;
@@ -69,10 +73,6 @@ struct Theme {
     {
         assert(level >= 1 && level <= 6);
         return font_size_h[level - 1];
-    }
-    constexpr float GetHeadingUnderlineThickness(int level) const noexcept
-    {
-        return (level == 2) ? h2_underline_thickness : hr_thickness;
     }
     // 倍率 1 のテーマ (BaseTheme や GetLightTheme の写し) に倍率を掛ける。誤差を溜めないよう、倍率を変えるたびに
     // ベーステーマから作り直す (ThemeService::ApplyZoom)。

@@ -364,7 +364,7 @@ TEST(ExtractSelectedTextAsHtml, TableDarkModeUsesDarkBorder)
         /*dark_mode=*/true);
     EXPECT_TRUE(html.starts_with("<table")) << html;
     EXPECT_TRUE(html.contains("border:1px solid #404040"));
-    EXPECT_FALSE(html.contains("#d0d0d0"));
+    EXPECT_FALSE(html.contains("#d1d9e0"));
 }
 
 // 見出しの中の画像の alt は、アンカーにも目次にも入れない (GitHub は見出しの文字だけを使う)。

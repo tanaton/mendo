@@ -115,7 +115,7 @@ hit_test::HitResult HitTestTable(const MdPaneHitContext& ctx, const DirectHit& d
     const uint32_t flat_offset = tbl->CellTextStart(r, c);
     hit_test::HitResult result{ direct.node_index, flat_offset };
     if (IDWriteTextLayout* const cell_layout = tl->GetCellLayout(r, c)) {
-        const auto [text_x, text_y] = TableCellTextOrigin(base_x + tl->col_cum_x[c], 0.0f);
+        const auto [text_x, text_y] = tl->CellTextOrigin(base_x + tl->col_cum_x[c], 0.0f);
         ResolveTextHit(result, cell_layout, ctx.point.x - text_x, row_y - text_y, tbl->GetCellText(r, c), flat_offset, node.has_images());
     }
     return result;

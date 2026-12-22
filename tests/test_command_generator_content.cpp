@@ -45,22 +45,20 @@ TEST_F(CmdGenContentTest, HeadingUnderlineOnlyForH1AndH2)
     struct Case {
         const char* md;
         bool underline;
-        float thickness;
     };
     const Case kCases[] = {
-        { "# Title",     true,  theme_.hr_thickness           },
-        { "## Subtitle", true,  theme_.h2_underline_thickness },
-        { "### Sub",     false, 0.0f                          },
+        { "# Title",     true  },
+        { "## Subtitle", true  },
+        { "### Sub",     false },
     };
-    EXPECT_LT(theme_.h2_underline_thickness, theme_.hr_thickness);
     for (const auto& c : kCases) {
         SCOPED_TRACE(c.md);
         const auto cmds = Generate(c.md);
-        ASSERT_EQ(CountCmd<DrawLineCmd>(cmds), c.underline ? 1 : 0);
+        ASSERT_EQ(CountCmd<FillRectCmd>(cmds), c.underline ? 1 : 0);
         if (c.underline) {
-            const auto underline = FindFirst<DrawLineCmd>(cmds);
+            const auto underline = FindFirst<FillRectCmd>(cmds);
             EXPECT_EQ(underline->brush_id, BrushId::Hr);
-            EXPECT_FLOAT_EQ(underline->stroke_width, c.thickness);
+            EXPECT_FLOAT_EQ(underline->rect.bottom - underline->rect.top, theme_.heading_underline_thickness);
         }
     }
 }
@@ -99,6 +97,41 @@ TEST_F(CmdGenContentTest, PushClipAndPopClipArePaired)
     auto cmds = Generate("Hello\n\n---\n\nWorld");
     EXPECT_EQ(CountCmd<PushClipCmd>(cmds), 1);
     EXPECT_EQ(CountCmd<PopClipCmd>(cmds), 1);
+}
+
+// 罫線は物理ピクセルにそろえて塗り、端数の倍率でもにじまない。横スクロールする表の外枠もクリップで欠けない。
+TEST_F(CmdGenContentTest, RulesSnapToPhysicalPixels)
+{
+    std::string row = "|";
+    std::string rule = "|";
+    for (int c = 0; c < 30; ++c) {
+        row += " column |";
+        rule += "---|";
+    }
+    Parse("# Title\n\n---\n\n| A | B |\n|---|---|\n| 1 | 2 |\n\n" + row + "\n" + rule + "\n" + row);
+    for (const float scale : { 1.0f, 1.25f, 1.5f, 1.75f, 2.0f }) {
+        SCOPED_TRACE(scale);
+        const auto cmds = Draw(PaneRect{ 0.0f, 0.0f, kViewportW, 2000.0f }, 0.3, scale);
+        const auto is_whole = [scale](float v) { return std::abs(v * scale - std::round(v * scale)) < 0.01f; };
+        int rules = 0;
+        D2D1_RECT_F clip{};
+        for (const auto& cmd : cmds) {
+            if (const auto* c = std::get_if<PushClipCmd>(&cmd)) {
+                clip = c->rect;
+            }
+            const auto* r = std::get_if<FillRectCmd>(&cmd);
+            if (!r || r->brush_id != BrushId::Hr) {
+                continue;
+            }
+            ++rules;
+            EXPECT_TRUE(is_whole(r->rect.left) && is_whole(r->rect.top) && is_whole(r->rect.right) && is_whole(r->rect.bottom));
+            EXPECT_GE(std::min(r->rect.right - r->rect.left, r->rect.bottom - r->rect.top) * scale, 0.99f);
+            EXPECT_GE(r->rect.left, clip.left);
+            EXPECT_GE(r->rect.top, clip.top);
+            EXPECT_LE(r->rect.bottom, clip.bottom);
+        }
+        EXPECT_GT(rules, 10);
+    }
 }
 
 TEST_F(CmdGenContentTest, TransformsArePaired)
@@ -290,15 +323,16 @@ TEST_F(CmdGenContentTest, GiantTableRowLinesStayAtRowTops)
         SCOPED_TRACE(scroll_y);
         const double snapped = SnapToPhysicalPixel(scroll_y, 1.0f);
         int lines = 0;
-        for (const auto& l : CollectCmds<DrawLineCmd>(Draw(PaneRect{ 0.0f, 0.0f, kViewportW, 200.0f }, scroll_y))) {
-            if (l.brush_id != BrushId::Hr || l.p0.y != l.p1.y) {
+        for (const auto& l : CollectCmds<FillRectCmd>(Draw(PaneRect{ 0.0f, 0.0f, kViewportW, 200.0f }, scroll_y))) {
+            if (l.brush_id != BrushId::Hr || l.rect.right - l.rect.left <= TABLE_BORDER_WIDTH) {
                 continue;
             }
-            const double doc_y = l.p0.y + snapped;
+            const double doc_y = l.rect.top + snapped;
             const auto r = std::ranges::min(std::views::iota(size_t{ 0 }, tl->row_count + 1), {}, [&](size_t k) {
                 return std::abs(top + tl->row_cum_y[k] - doc_y);
             });
-            EXPECT_NEAR(doc_y, top + tl->row_cum_y[r], 1e-3) << "row " << r;
+            // 物理ピクセルにそろえる分だけずれる。
+            EXPECT_NEAR(doc_y, top + tl->row_cum_y[r], 0.501) << "row " << r;
             ++lines;
         }
         EXPECT_GE(lines, 3);

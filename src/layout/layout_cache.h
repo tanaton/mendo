@@ -74,6 +74,7 @@ struct TableLayoutData {
     const size_t col_count; // セルの番号 (CellIndex) のストライド
     // インラインコードを含むか。含む表だけ、行の計測でインラインコードの背景を作る。
     const bool has_inline_code;
+    const float cell_padding; // Theme::table_cell_padding。ズームは幾何ごと作り直す
     std::vector<float> col_widths;
     std::vector<float> row_heights;
     std::vector<float> natural_col_widths;  // リサイズ高速パス用キャッシュ
@@ -107,8 +108,8 @@ struct TableLayoutData {
     float last_applied_max_width = 0.0f;
 
     // セル単位・行単位の配列を表の大きさで確保する (セル layout は空)。
-    TableLayoutData(size_t rows, size_t cols, bool inline_code)
-        : row_count(rows), col_count(cols), has_inline_code(inline_code),
+    TableLayoutData(size_t rows, size_t cols, bool inline_code, float padding)
+        : row_count(rows), col_count(cols), has_inline_code(inline_code), cell_padding(padding),
           col_widths(cols), row_heights(rows), natural_col_widths(cols), min_col_widths(cols), cell_natural_widths(rows * cols), cell_nowrap_heights(rows * cols),
           row_cum_y(rows + 1), col_cum_x(cols + 1), row_layouts_(rows), row_evicted_(rows), live_rows_{ 0, rows }
     {
@@ -214,6 +215,19 @@ struct TableLayoutData {
         return has_geometry_;
     }
 
+    // 1 列が列幅の外に使う幅 (左右の余白と左の罫線)。表はこれを列の数だけ並べ、右端の罫線を足した幅になる。
+    constexpr float ColumnFrame() const noexcept
+    {
+        return cell_padding * 2.0f + TABLE_BORDER_WIDTH;
+    }
+
+    // セル枠の左端 (左罫線の右) と行上端 (上罫線の位置) から、セル本文の描画原点を求める。
+    // 描画 (GenTable) とヒットテストで同じ位置を使う。
+    constexpr D2D1_POINT_2F CellTextOrigin(float cell_left, float row_top) const noexcept
+    {
+        return { cell_left + cell_padding, row_top + cell_padding };
+    }
+
     // 列幅 + パディング + 罫線の合計。
     float TableWidth() const noexcept
     {
@@ -241,7 +255,7 @@ private:
     // 列 c の左端から次の列の左端までの幅 (列幅 + 左右パディング + 罫線)。col_cum_x の刻み幅。
     float ColumnStep(size_t c) const noexcept
     {
-        return col_widths[c] + TABLE_COLUMN_FRAME;
+        return col_widths[c] + ColumnFrame();
     }
     void RebuildColCumX();
     // セル layout とインラインコードの背景を一緒に捨てる (背景は復元するときの行の計測で必ず作り直す)。
@@ -260,13 +274,6 @@ private:
     IndexRange live_rows_;
     bool has_geometry_ = false;
 };
-
-// セル枠の左端 (左罫線の右) と行上端 (上罫線の位置) から、セル本文の描画原点を求める。
-// 描画 (GenTable) とヒットテストで同じ位置を使う。
-constexpr D2D1_POINT_2F TableCellTextOrigin(float cell_left, float row_top) noexcept
-{
-    return { cell_left + TABLE_CELL_PADDING, row_top + TABLE_CELL_PADDING };
-}
 
 // Y の閉区間 [top, bottom]。文書座標でも、エントリ上端からのローカル座標でも使う。どちらも float の刻みが粗くなる
 // 大きさになりうる (文書の Y と、巨大な表の中の Y) ので double で持つ。

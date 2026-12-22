@@ -162,6 +162,11 @@ struct NodeTableData {
     {
         return aligns[c];
     }
+    // 揃えの指定が無い見出しのセルは中央に置く (ブラウザの <th> の既定)。
+    constexpr TableAlign CellAlign(size_t r, size_t c) const noexcept
+    {
+        return aligns[c] == TableAlign::Default && IsHeaderRow(r) ? TableAlign::Center : aligns[c];
+    }
 
     bool operator==(const NodeTableData& other) const noexcept
     {

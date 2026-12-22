@@ -17,11 +17,8 @@ constexpr float DpiScaleFrom(float dpi) noexcept
     return (dpi > 0.0f) ? (dpi / DEFAULT_DPI) : 1.0f;
 }
 
-// テーブル描画で共有するレイアウト定数
-inline constexpr float TABLE_CELL_PADDING = 8.0f;
+// 表の罫線の幅。ズームしても変えない。
 inline constexpr float TABLE_BORDER_WIDTH = 1.0f;
-// 表の 1 列が列幅の外に使う幅 (左右の余白と左の罫線)。表はこれを列の数だけ並べ、右端の罫線を足した幅になる。
-inline constexpr float TABLE_COLUMN_FRAME = TABLE_CELL_PADDING * 2.0f + TABLE_BORDER_WIDTH;
 
 // 図を描き終えるまでの placeholder 最小高さ (DIP)。
 inline constexpr float MIN_DIAGRAM_PLACEHOLDER_HEIGHT = 60.0f;

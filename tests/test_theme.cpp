@@ -33,14 +33,18 @@ constexpr LayoutField kScalableFields[] = {
     { "heading_spacing_above", &Theme::heading_spacing_above },
     { "heading_spacing_below", &Theme::heading_spacing_below },
     { "heading_spacing_below_h1h2", &Theme::heading_spacing_below_h1h2 },
-    { "code_block_spacing_above", &Theme::code_block_spacing_above },
+    { "block_spacing_above", &Theme::block_spacing_above },
     { "code_block_padding", &Theme::code_block_padding },
     { "indent_width", &Theme::indent_width },
     { "blockquote_bar_width", &Theme::blockquote_bar_width },
     { "list_bullet_offset", &Theme::list_bullet_offset },
     { "list_bullet_radius", &Theme::list_bullet_radius },
     { "hr_thickness", &Theme::hr_thickness },
-    { "h2_underline_thickness", &Theme::h2_underline_thickness },
+    { "heading_underline_thickness", &Theme::heading_underline_thickness },
+    { "table_cell_padding", &Theme::table_cell_padding },
+    { "inline_code_inset", &Theme::inline_code_inset },
+    { "inline_code_spacing", &Theme::inline_code_spacing },
+    { "inline_code_corner", &Theme::inline_code_corner },
 };
 // サイドペインの寸法。本文のズームでは変えない。
 constexpr LayoutField kPaneFields[] = {

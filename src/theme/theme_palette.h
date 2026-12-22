@@ -29,8 +29,8 @@ struct SharedColors {
 
 inline constexpr SharedColors kLight = {
     .code_bg = 0xf6f8fa,
-    .code_text = 0x24292e,
-    .rule = 0xd0d0d0,
+    .code_text = 0x1f2328,
+    .rule = 0xd1d9e0,
     .syntax_keyword = 0xaf00db,
     .syntax_type = 0x267f99,
     .syntax_string = 0xa31515,

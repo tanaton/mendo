@@ -22,14 +22,18 @@ constexpr float Theme::* kScalableThemeFields[]{
     &Theme::heading_spacing_above,
     &Theme::heading_spacing_below,
     &Theme::heading_spacing_below_h1h2,
-    &Theme::code_block_spacing_above,
+    &Theme::block_spacing_above,
     &Theme::code_block_padding,
+    &Theme::table_cell_padding,
+    &Theme::inline_code_inset,
+    &Theme::inline_code_spacing,
+    &Theme::inline_code_corner,
     &Theme::indent_width,
     &Theme::blockquote_bar_width,
     &Theme::list_bullet_offset,
     &Theme::list_bullet_radius,
     &Theme::hr_thickness,
-    &Theme::h2_underline_thickness,
+    &Theme::heading_underline_thickness,
 };
 } // namespace
 
@@ -76,14 +80,20 @@ void ApplyCommonLayout(Theme& t)
     t.heading_spacing_above = 12.0f;
     t.heading_spacing_below = 10.0f;
     t.heading_spacing_below_h1h2 = 16.0f;
-    t.code_block_spacing_above = 8.0f;
-    t.code_block_padding = 12.0f;
+    t.block_spacing_above = 8.0f;
+    t.code_block_padding = 16.0f;
+    t.table_cell_padding = 8.0f;
+    // 行送り 24 DIP で、背景の高さと隙間を GitHub と同じ 21 / 3 DIP にする。
+    t.inline_code_inset = 1.5f;
+    // 背景は字間までに留め、GitHub と同じく前後の空白を背景の外にまるごと残す。
+    t.inline_code_spacing = 5.0f;
+    t.inline_code_corner = 6.0f;
     t.indent_width = 24.0f;
     t.blockquote_bar_width = 4.0f;
     t.list_bullet_offset = 20.0f;
     t.list_bullet_radius = 3.0f;
-    t.hr_thickness = 1.5f;
-    t.h2_underline_thickness = 1.0f;
+    t.hr_thickness = 4.0f;
+    t.heading_underline_thickness = 1.0f;
 
     t.pane_item_height = 28.0f;
     t.pane_header_height = 32.0f;
@@ -129,10 +139,10 @@ constexpr ThemeColor kThemeColors[]{
     { BrushId::Background, Rgb(0xFFFFFF), Rgb(0x1e1e1e) },
     // GitHub のインラインコード背景 (ライトは rgba(129,139,152,0.12)、ダークは rgba(101,108,118,0.2)) を背景色に重ねた色。
     { BrushId::InlineCodeBg, Rgb(0xf0f1f2), Rgb(0x2c2e30) },
-    { BrushId::Text, Rgb(0x24292e), Rgb(0xd4d4d4) },
-    { BrushId::Heading, Rgb(0x1a1a1a), Rgb(0xe0e0e0) },
-    { BrushId::Link, Rgb(0x0366d6), Rgb(0x569cd6) },
-    { BrushId::BlockquoteBar, Rgb(0xdfe2e5), Rgb(0x505050) },
+    { BrushId::Text, Rgb(0x1f2328), Rgb(0xd4d4d4) },
+    { BrushId::Heading, Rgb(0x1f2328), Rgb(0xe0e0e0) },
+    { BrushId::Link, Rgb(0x0969da), Rgb(0x569cd6) },
+    { BrushId::BlockquoteBar, Rgb(0xd1d9e0), Rgb(0x505050) },
     // ライトは GitHub の fgColor-muted。ダークは背景が GitHub (#0d1117) と違うので、#9198a1 でなく本文と同じ無彩色の灰色。
     { BrushId::MutedText, Rgb(0x59636e), Rgb(0x9e9e9e) },
 
@@ -192,7 +202,7 @@ constexpr ThemeColor kThemeColors[]{
     Same(
         BrushId::Selection, { 0.26f, 0.56f, 0.84f, 0.3f }
     ),
-    Monochrome(BrushId::TableStripe, 0.02f, 0.05f),
+    { BrushId::TableStripe, Rgb(0xf6f8fa), { 1.0f, 1.0f, 1.0f, 0.05f } },
     Monochrome(BrushId::ScrollbarThumb, 0.25f, 0.4f),
 };
 
