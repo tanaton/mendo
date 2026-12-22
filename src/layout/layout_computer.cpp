@@ -143,7 +143,7 @@ bool ComputeTableColumnWidths(std::vector<float>& out, const TableLayoutData& tl
 
 float EstimateNodeHeight(const Node& node, const Theme& theme, float node_width) noexcept
 {
-    const float line_height = theme.font_size_body * BODY_LINE_HEIGHT_FACTOR;
+    const float line_height = BodyLineHeight(theme);
     switch (node.type) {
     case NodeType::Heading:
         return theme.GetHeadingSize(node.heading_level) * 1.5f;

@@ -87,6 +87,35 @@ constexpr std::string_view ImageAlt(std::string_view text, const TextRun& image)
     return alt == kImagePlaceholder ? std::string_view{} : alt;
 }
 
+// text を runs の画像の範囲で区切り、画像でない部分を順に visit へ渡す。visit が false を返したら、そこで止めて false を返す。
+template <class Visit>
+bool ForEachTextOutsideImages(std::string_view text, std::span<const TextRun> runs, Visit&& visit)
+{
+    uint32_t pos = 0;
+    for (const auto& r : runs) {
+        if (r.image()) {
+            if (!visit(text.substr(pos, r.start - pos))) {
+                return false;
+            }
+            pos = r.start + r.length;
+        }
+    }
+    return visit(text.substr(pos));
+}
+
+// 数式の run の前後にある区切り ($ か $$) の長さ。数式は区切りの内側 (TeX) だけを描いてコピーする。
+// 数式でない run と、区切りがそろっていない run (長い本文を区切って片側の $$ が無いもの) は 0 で、原文のまま扱う。
+constexpr uint32_t MathDelimiterLength(std::string_view text, const TextRun& run) noexcept
+{
+    if (!run.math()) {
+        return 0;
+    }
+    const std::string_view delim = run.double_dollar_math() ? "$$" : "$";
+    const std::string_view whole = text.substr(run.start, run.length);
+    const bool balanced = whole.size() > delim.size() * 2 && whole.starts_with(delim) && whole.ends_with(delim);
+    return balanced ? static_cast<uint32_t>(delim.size()) : 0;
+}
+
 // テキスト選択: 位置は (ノード番号, ノードのテキストでの UTF-8 byte オフセット) の組で表す。
 struct TextSelection {
     int start_node = -1;

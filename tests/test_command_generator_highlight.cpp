@@ -1,4 +1,4 @@
-// CommandGenerator の DirectWrite 必須経路 (ハイライト系) のテスト。MockTextMeasurer では entry.text_layout が
+// GenerateMdPane の DirectWrite 必須経路 (ハイライト系) のテスト。MockTextMeasurer では entry.text_layout が
 // nullptr なので検索/選択ハイライトの矩形発行と「検索→選択→本文」の順序は検証できない。本ファイルは実 IDWriteFactory を
 // 使う DWriteTestBase の上で、その経路を踏む。
 #include <gtest/gtest.h>
@@ -55,22 +55,15 @@ constexpr std::string_view kKanaThenAbc = "\xE3\x81\x82\xE3\x81\x84\xE3\x81\x86"
 class HighlightOrderTest : public DWriteTestBase {
 protected:
     static constexpr PaneRect kPane{ 0.0f, 0.0f, 800.0f, 600.0f };
-    CommandGenerator gen_;
     DrawCommandList cmds_;
-
-    void SetUp() override
-    {
-        DWriteTestBase::SetUp();
-        InitWithoutText(gen_, theme_);
-    }
 
     // 次の呼び出しまで有効。
     const DrawCommandList& Draw(const ParsedLayout& pl, const TextSelection& sel = {}, std::span<const SearchMatch> matches = {},
                                 int current_match = -1, const PaneRect& pane = kPane, double scroll_y = 0.0)
     {
         cmds_.clear();
-        gen_.GenerateMdPane(cmds_, { .nodes = pl.nodes, .cache = pl.cache, .selection = sel, .md_pane_rect = pane, .scroll_y = scroll_y,
-                                     .search_matches = matches, .current_match_index = current_match }, 1.0f);
+        GenerateMdPaneWithoutText(cmds_, theme_, { .nodes = pl.nodes, .cache = pl.cache, .selection = sel, .md_pane_rect = pane, .scroll_y = scroll_y,
+                                                   .search_matches = matches, .current_match_index = current_match });
         return cmds_;
     }
 
@@ -415,12 +408,11 @@ TEST_F(HighlightOrderTest, DiagramOverlayButtonsAreGatedByDiagramHover)
     auto icon = CreateThemeFormat(OVERLAY_BTN_SIZE);
     ASSERT_NE(icon, nullptr);
     const MdPaneFormats formats{ .overlay_btn_icon = icon };
-    gen_.Init(theme_, formats, NoTextLayouts());
 
     const PaneRect pane{ 0.0f, 0.0f, 800.0f, 600.0f };
     const auto overlay = [](const FillRoundedRectCmd& r) static { return r.brush_id == BrushId::Overlay; };
-    EXPECT_EQ(CountCmd<FillRoundedRectCmd>(GenerateMdPaneAt(gen_, pl.nodes, pl.cache, pane), overlay), 0);
-    EXPECT_EQ(CountCmd<FillRoundedRectCmd>(GenerateMdPaneAt(gen_, pl.nodes, pl.cache, pane, 0.0f, idx), overlay), 3);
+    EXPECT_EQ(CountCmd<FillRoundedRectCmd>(GenerateMdPaneAt(theme_, pl.nodes, pl.cache, pane, 0.0, -1, formats), overlay), 0);
+    EXPECT_EQ(CountCmd<FillRoundedRectCmd>(GenerateMdPaneAt(theme_, pl.nodes, pl.cache, pane, 0.0, idx, formats), overlay), 3);
 }
 
 // 全行選択でも、矩形を引くのは可視範囲の前後の行だけ。スクロール先でも選択を描く。
@@ -451,7 +443,6 @@ namespace {
 
 class DiagramPlaceholderTest : public DWriteTestBase {
 protected:
-    CommandGenerator gen_;
     TextLayoutCache text_layouts_;
     MdPaneFormats formats_;
 
@@ -470,7 +461,11 @@ protected:
         formats_.placeholder_text = CreateTextFormat(dwrite_factory_.Get(), spec);
         ASSERT_NE(formats_.placeholder_text, nullptr);
         text_layouts_.SetFactory(dwrite_factory_.Get());
-        gen_.Init(theme_, formats_, text_layouts_);
+    }
+
+    DrawCommandList Draw(const ParsedLayout& pl)
+    {
+        return GenerateMdPaneAt(theme_, pl.nodes, pl.cache, PaneRect{ 0.0f, 0.0f, 800.0f, 600.0f }, 0.0, -1, formats_, text_layouts_);
     }
 };
 
@@ -481,8 +476,7 @@ TEST_F(DiagramPlaceholderTest, NoErrorShowsLoadingText)
     auto pl = ParseAndLayout("```mermaid\ngraph TD;A-->B\n```\n");
     ASSERT_FALSE(pl.nodes.empty());
 
-    const PaneRect pane{ 0.0f, 0.0f, 800.0f, 600.0f };
-    const auto cmds = GenerateMdPaneAt(gen_, pl.nodes, pl.cache, pane);
+    const auto cmds = Draw(pl);
 
     const auto text_cmd = FindFirst<DrawTextLayoutCmd>(cmds);
     ASSERT_TRUE(text_cmd.has_value());
@@ -498,8 +492,7 @@ TEST_F(DiagramPlaceholderTest, ErrorShowsErrorMessageInCautionColor)
     ASSERT_GE(diagram_idx, 0);
     pl.cache.EnsureDiagram(static_cast<size_t>(diagram_idx)).error = { DiagramError::Kind::Render, L"Parse error on line 1" };
 
-    const PaneRect pane{ 0.0f, 0.0f, 800.0f, 600.0f };
-    const auto cmds = GenerateMdPaneAt(gen_, pl.nodes, pl.cache, pane);
+    const auto cmds = Draw(pl);
 
     const auto error_cmd = FindFirst<DrawTextLayoutCmd>(cmds);
     ASSERT_TRUE(error_cmd.has_value());
@@ -524,9 +517,8 @@ TEST_F(DiagramPlaceholderTest, LocalizedErrorFollowsLanguageSwitch)
     const int diagram_idx = FindFirstNodeIndexByType(pl.nodes, NodeType::Diagram);
     ASSERT_GE(diagram_idx, 0);
     auto& error = pl.cache.EnsureDiagram(static_cast<size_t>(diagram_idx)).error;
-    const PaneRect pane{ 0.0f, 0.0f, 800.0f, 600.0f };
     const auto text_of = [&] {
-        const auto cmds = GenerateMdPaneAt(gen_, pl.nodes, pl.cache, pane);
+        const auto cmds = Draw(pl);
         const auto cmd = FindFirst<DrawTextLayoutCmd>(cmds);
         return cmd ? std::wstring(text_layouts_.TextOf(cmd->layout)) : std::wstring();
     };
@@ -553,8 +545,7 @@ TEST_F(DiagramPlaceholderTest, LongErrorStaysInsideBox)
     }
     pl.cache.EnsureDiagram(static_cast<size_t>(diagram_idx)).error = { DiagramError::Kind::Render, message };
 
-    const PaneRect pane{ 0.0f, 0.0f, 800.0f, 600.0f };
-    const auto cmds = GenerateMdPaneAt(gen_, pl.nodes, pl.cache, pane);
+    const auto cmds = Draw(pl);
 
     const auto cmd = FindFirst<DrawTextLayoutCmd>(cmds);
     ASSERT_TRUE(cmd.has_value());

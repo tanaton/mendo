@@ -1,6 +1,5 @@
 #include "parser.h"
 #include "ascii_util.h"
-#include "document_utils.h"
 #include "syntax.h"
 #include "profiler.h"
 #include "utility.h"
@@ -654,12 +653,25 @@ void BeginTableCell(ParseContext* ctx, const MD_BLOCK_TD_DETAIL* detail)
     }
 }
 
-// 番兵を積む。セルは md4c が全部出しているので、埋めるものは無い。
-void FinalizeTableOffsets(NodeTableData& tbl, size_t text_size, size_t run_count)
+void LeaveTable(ParseContext* ctx)
 {
-    assert(tbl.cell_text_starts.size() == tbl.CellCount());
-    tbl.cell_text_starts.push_back(static_cast<uint32_t>(text_size));
-    tbl.cell_run_starts.push_back(static_cast<uint32_t>(run_count));
+    auto* const cn = ctx->current_node;
+    assert(cn && cn->has_table());
+    auto* const tbl = cn->table_data();
+    // 番兵を積む。セルは md4c が全部出しているので、埋めるものは無い。
+    assert(tbl->cell_text_starts.size() == tbl->CellCount());
+    tbl->cell_text_starts.push_back(static_cast<uint32_t>(ctx->table_text.size()));
+    tbl->cell_run_starts.push_back(static_cast<uint32_t>(ctx->table_runs.size()));
+    // 組んだ本文と run を arena に詰めて写し、置き場は空にして使い回す (表ごとにページ単位でコミットすると、小さな表の多い文書で
+    // commit が増える)。大きな表も写す。置き場ごと引き取らせればパース中に表を 2 つ持たずに済むが、1MB を超える表でしか効かない。
+    tbl->concat_text = ctx->arena.CopyText(ctx->table_text.view());
+    tbl->all_runs = ctx->arena.Copy(ctx->table_runs);
+    ctx->table_text.clear();
+    ctx->table_runs.clear();
+    if (std::ranges::any_of(tbl->all_runs, &TextRun::math)) {
+        ctx->indices.math_indices.push_back(ctx->CurrentNodeIndex());
+    }
+    cn->SetText(tbl->concat_text);
 }
 
 // md4c は参照の中身をテキストで渡さないので、GitHub と同じく脚注番号を定義へのリンクとして補う。
@@ -989,24 +1001,10 @@ int OnLeaveBlock(ParseContext* ctx, MD_BLOCKTYPE type, void* /*detail*/)
         --ctx->indent_level;
         break;
 
-    case MD_BLOCK_TABLE: {
-        auto* const cn = ctx->current_node;
-        assert(cn && cn->has_table());
-        auto* const tbl = cn->table_data();
-        FinalizeTableOffsets(*tbl, ctx->table_text.size(), ctx->table_runs.size());
-        // 組んだ本文と run を arena に詰めて写し、置き場は空にして使い回す (表ごとにページ単位でコミットすると、小さな表の多い文書で
-        // commit が増える)。大きな表も写す。置き場ごと引き取らせればパース中に表を 2 つ持たずに済むが、1MB を超える表でしか効かない。
-        tbl->concat_text = ctx->arena.CopyText(ctx->table_text.view());
-        tbl->all_runs = ctx->arena.Copy(ctx->table_runs);
-        ctx->table_text.clear();
-        ctx->table_runs.clear();
-        if (std::ranges::any_of(tbl->all_runs, &TextRun::math)) {
-            ctx->indices.math_indices.push_back(ctx->CurrentNodeIndex());
-        }
-        cn->SetText(tbl->concat_text);
+    case MD_BLOCK_TABLE:
+        LeaveTable(ctx);
         ctx->EndNode();
         break;
-    }
 
     case MD_BLOCK_H:
         // 見出しの中身は行内要素だけで、見出しは区切らないので current_node は見出しのまま。

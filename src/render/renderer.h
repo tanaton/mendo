@@ -263,7 +263,6 @@ private:
     void CreateTextFormats(bool zoomed_only = false);
 
     struct TextFormats {
-        // CommandGenerator が参照する。
         MdPaneFormats md;
         Microsoft::WRL::ComPtr<IDWriteTextFormat> titlebar_text;
         // タイトルバーと検索バーのアイコン。
@@ -289,7 +288,6 @@ private:
     PaneListFormats pane_list_fmt_[2];
     const FallbackFontMap* pane_item_fonts_ = nullptr;
 
-    // CommandGenerator と共有する。
     TextLayoutCache text_layouts_;
     // タイトルバーとサイドペイン (PrepareChrome)・本文・本文に重ねるものの順に 1 フレームぶん積み、まとめて実行する。
     DrawCommandList frame_cmds_;
@@ -306,5 +304,4 @@ private:
     Microsoft::WRL::ComPtr<ID2D1StrokeStyle> gesture_stroke_style_;
 
     const Theme* theme_ = nullptr;
-    CommandGenerator cmd_generator_;
 };

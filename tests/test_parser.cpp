@@ -1559,7 +1559,9 @@ std::string JoinChunks(std::span<const Node> nodes, size_t first)
 {
     std::string out{ nodes[first].GetText() };
     for (size_t i = first + 1; i < nodes.size() && nodes[i].continues_prev(); ++i) {
-        out += ChunkSeparator(nodes[i]);
+        if (nodes[i].newline_before_chunk()) {
+            out += '\n';
+        }
         out += nodes[i].GetText();
     }
     return out;

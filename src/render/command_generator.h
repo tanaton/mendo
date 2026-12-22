@@ -260,25 +260,6 @@ struct SidePaneFormats {
 void EmitSidePanes(CmdWriter w, const SidePaneFormats& fmts, const Theme& theme, const SidePaneState& sp);
 } // namespace chrome
 
-// 文書とビューポートの状態から DrawCommandList を作り、「何を描画するか」と「どう描画するか」(エグゼキュータ) を分ける。
-class CommandGenerator {
-public:
-    // theme・formats・text_layouts は持ち主 (Renderer) のもので、作り直しても同じ場所を指したままでよい。formats と
-    // text_layouts は本文の文字列に使う。前フレームのレイアウトの破棄 (TextLayoutCache::BeginFrame) は持ち主が行う。
-    void Init(const Theme& theme, const MdPaneFormats& formats, TextLayoutCache& text_layouts) noexcept
-    {
-        theme_ = &theme;
-        formats_ = &formats;
-        text_layouts_ = &text_layouts;
-    }
-
-    // Markdownコンテンツペインのすべての描画コマンドを out の後ろに積む。
-    void GenerateMdPane(DrawCommandList& out, const MdPaneParams& params, float dpi_scale);
-
-private:
-    const Theme* theme_ = nullptr;
-    const MdPaneFormats* formats_ = nullptr;
-    TextLayoutCache* text_layouts_ = nullptr;
-    // HitTestTextRange の結果。フレームをまたいで容量を使い回す。
-    std::vector<DWRITE_HIT_TEST_METRICS> hit_test_buffer_;
-};
+// 文書とビューポートの状態から、本文ペインのすべての描画コマンドを積む。「何を描画するか」だけを決め、「どう描画するか」は
+// 実行する側 (ExecuteDrawCommands) が受け持つ。前フレームのレイアウトの破棄 (TextLayoutCache::BeginFrame) は呼び出し側が行う。
+void GenerateMdPane(CmdWriter w, const MdPaneFormats& formats, const Theme& theme, const MdPaneParams& p, float dpi_scale);

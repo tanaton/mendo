@@ -1,4 +1,4 @@
-// MockTextMeasurer 経路の CommandGenerator テスト (COM / DirectWrite 不要)。entry.text_layout は null なので、
+// MockTextMeasurer 経路の GenerateMdPane のテスト (COM / DirectWrite 不要)。entry.text_layout は null なので、
 // 構造的なコマンド出力を確かめる。ハイライトや button 配置は IDWriteTextFormat / IDWriteTextLayout が要るので
 // test_command_generator_highlight.cpp で扱う。
 #include <gtest/gtest.h>
@@ -317,7 +317,7 @@ TEST_F(CmdGenContentTest, SplitCodeBlockDrawsContinuousBackground)
 
     // 1 つ目と 2 つ目の継ぎ目を画面の y=200 に置く。
     const double seam = cache_.Top(1);
-    const auto cmds = GenerateMdPaneAt(gen_, nodes_, cache_, PaneRect{ 0, 0, kViewportW, 400.0f }, seam - 200.0f);
+    const auto cmds = GenerateMdPaneAt(theme_, nodes_, cache_, PaneRect{ 0, 0, kViewportW, 400.0f }, seam - 200.0f);
     const auto code_bg_edge = [&](auto edge) {
         return CountCmd<FillRectCmd>(cmds, [&](const FillRectCmd& c) { return c.brush_id == BrushId::CodeBg && std::abs(edge(c.rect) - 200.0f) < 0.01f; });
     };

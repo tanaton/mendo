@@ -39,29 +39,6 @@ struct NodeWordRange {
 };
 NodeWordRange FindNodeWordBoundaries(std::span<const Node> nodes, size_t node, uint32_t pos) noexcept;
 
-// 数式の run の前後にある区切り ($ か $$) の長さ。数式は区切りの内側 (TeX) だけを描いてコピーする。
-// 数式でない run と、区切りがそろっていない run (長い本文を区切って片側の $$ が無いもの) は 0 で、原文のまま扱う。
-constexpr uint32_t MathDelimiterLength(std::string_view text, const TextRun& run) noexcept
-{
-    if (!run.math()) {
-        return 0;
-    }
-    const std::string_view delim = run.double_dollar_math() ? "$$" : "$";
-    const std::string_view whole = text.substr(run.start, run.length);
-    const bool balanced = whole.size() > delim.size() * 2 && whole.starts_with(delim) && whole.ends_with(delim);
-    return balanced ? static_cast<uint32_t>(delim.size()) : 0;
-}
-
-// $$..$$ だけの段落と ```math (パーサが $$ で囲む)。段落いっぱいの数式を 1 つだけ持つ。
-// 長い $$..$$ を区切った途中のノードも run が段落いっぱいになるが、区切りがそろわないので数式ではない。
-constexpr bool IsBlockMath(const Node& node) noexcept
-{
-    const auto runs = node.runs();
-    const std::string_view text = node.GetText();
-    return runs.size() == 1 && runs[0].double_dollar_math() && runs[0].start == 0 && runs[0].length == text.size() &&
-           MathDelimiterLength(text, runs[0]) > 0;
-}
-
 // node の text_pos にあるリンク・画像。表は linearized 形式 (concat_text) の offset で、セルの区切り文字には当たらない。
 struct LinkHit {
     std::string_view url; // node 内の URL を指す
@@ -78,22 +55,6 @@ struct ImageHit {
     uint32_t start = 0;
 };
 [[nodiscard]] std::optional<ImageHit> FindImageHitAtPosition(const Node& node, uint32_t text_pos);
-
-// text を runs の画像の範囲で区切り、画像でない部分を順に visit へ渡す。visit が false を返したら、そこで止めて false を返す。
-template <class Visit>
-bool ForEachTextOutsideImages(std::string_view text, std::span<const TextRun> runs, Visit&& visit)
-{
-    uint32_t pos = 0;
-    for (const auto& r : runs) {
-        if (r.image()) {
-            if (!visit(text.substr(pos, r.start - pos))) {
-                return false;
-            }
-            pos = r.start + r.length;
-        }
-    }
-    return visit(text.substr(pos));
-}
 
 // 見出しの文字から画像 (alt) を除いたもの。GitHub はアンカーも目次も見出しの文字 (textContent) から作り、alt は属性なので入らない。
 // 画像が無ければ GetText() をそのまま返し、あれば scratch に組んで返す。アンカーは除いた跡の空白もそのまま使う (GitHub と同じ)。

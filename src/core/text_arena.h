@@ -125,12 +125,6 @@ public:
         std::memcpy(data_ + size_, items.data(), items.size_bytes());
         size_ += items.size();
     }
-    void insert_range(size_t pos, std::span<const T> items)
-    {
-        assert(pos <= size_);
-        append_range(items);
-        std::rotate(data_ + pos, data_ + size_ - items.size(), data_ + size_);
-    }
     void pop_back() noexcept
     {
         assert(size_ > 0);
@@ -171,7 +165,9 @@ public:
     void insert(size_t pos, std::string_view text)
         requires std::same_as<T, char>
     {
-        insert_range(pos, std::span<const char>{ text });
+        assert(pos <= size_);
+        append(text);
+        std::rotate(data_ + pos, data_ + size_ - text.size(), data_ + size_);
     }
     friend bool operator==(const ReservedArray& a, std::string_view b) noexcept
         requires std::same_as<T, char>

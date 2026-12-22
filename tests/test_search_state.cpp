@@ -540,15 +540,13 @@ TEST_F(SearchMatchYTest, MatchYRangeAgreesWithDrawnHighlight)
 {
     Doc d;
     Load(d, MakeDoc(1, 1));
-    CommandGenerator gen;
-    InitWithoutText(gen, theme_);
 
     const auto& matches = d.search.GetMatches();
     for (int i = 0; i < static_cast<int>(matches.size()); i++) {
         SCOPED_TRACE(i);
         DrawCommandList cmds;
-        gen.GenerateMdPane(cmds, { .nodes = d.pl.nodes, .cache = d.pl.cache, .selection = TextSelection{}, .md_pane_rect = PaneRect{ 0.0f, 0.0f, 4000.0f, 4000.0f },
-                                                .search_matches = matches, .current_match_index = i }, 1.0f);
+        GenerateMdPaneWithoutText(cmds, theme_, { .nodes = d.pl.nodes, .cache = d.pl.cache, .selection = TextSelection{}, .md_pane_rect = PaneRect{ 0.0f, 0.0f, 4000.0f, 4000.0f },
+                                                  .search_matches = matches, .current_match_index = i });
         std::optional<float> drawn_top;
         for (const auto& c : cmds) {
             if (const auto* r = std::get_if<FillRectCmd>(&c); r && r->brush_id == BrushId::SearchHighlightCurrent) {

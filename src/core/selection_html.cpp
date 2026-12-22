@@ -154,9 +154,11 @@ void AppendInlineHtml(
             CloseInline(out, current);
         }
     };
+    // 書く直前に呼ぶ。開いていれば何もしない。
     const auto open = [&] {
-        OpenInline(out, current, link_urls);
-        opened = true;
+        if (!std::exchange(opened, true)) {
+            OpenInline(out, current, link_urls);
+        }
     };
     size_t run_idx = 0;
     uint32_t pos = start;
@@ -166,55 +168,36 @@ void AppendInlineHtml(
             ++run_idx;
         }
 
-        InlineState s;
-        uint32_t segment_end;
-        // 数式は区切り ($ / $$) を除いた TeX だけを出す。
-        uint32_t text_begin = pos;
-        uint32_t text_end;
-        if (run_idx >= runs.size() || pos < runs[run_idx].start) {
-            segment_end = (run_idx < runs.size()) ? std::min(end, runs[run_idx].start) : end;
-            text_end = segment_end;
-        }
-        else {
-            const auto& r = runs[run_idx];
-            s = InlineStateOf(r, link_urls);
-            if (r.image()) {
-                // alt でなく <img> を 1 つ出す。
-                if (s != current) {
-                    close();
-                    current = s;
-                }
-                if (!opened) {
-                    open();
-                }
-                AppendImageTag(out, owner.image_src(r), text, r, pos, end);
-                pos = std::min(end, r.start + r.length);
-                ++run_idx;
-                continue;
-            }
-            segment_end = std::min(end, r.start + r.length);
-            const uint32_t delim = MathDelimiterLength(text, r);
-            text_begin = std::max(pos, r.start + delim);
-            text_end = std::min(segment_end, r.start + r.length - delim);
-        }
-
-        if (s != current) {
+        const TextRun* const next = run_idx < runs.size() ? &runs[run_idx] : nullptr;
+        // pos を含む run。run の隙間なら null で、次の run まで既定スタイル。
+        const TextRun* const run = next && next->start <= pos ? next : nullptr;
+        const uint32_t segment_end = std::min(end, run ? run->start + run->length : next ? next->start
+                                                                                         : end);
+        if (const InlineState s = run ? InlineStateOf(*run, link_urls) : InlineState{}; s != current) {
             close();
             current = s;
-            open();
         }
 
+        if (run && run->image()) {
+            // alt でなく <img> を 1 つ出す。
+            open();
+            AppendImageTag(out, owner.image_src(*run), text, *run, pos, end);
+            pos = segment_end;
+            continue;
+        }
+
+        // 数式は区切り ($ / $$) を除いた TeX だけを出す。
+        const uint32_t delim = run ? MathDelimiterLength(text, *run) : 0;
+        uint32_t batch = run ? std::max(pos, run->start + delim) : pos;
+        const uint32_t text_end = run ? std::min(segment_end, run->start + run->length - delim) : segment_end;
         // LF の位置で区切り、連続する非 LF 区間をまとめて AppendHtmlEscaped に渡す。
-        uint32_t batch = text_begin;
         while (batch < text_end) {
             const auto* lf_ptr = static_cast<const char*>(
                 std::memchr(text.data() + batch, '\n', text_end - batch));
             const uint32_t lf_pos = lf_ptr ? static_cast<uint32_t>(lf_ptr - text.data()) : text_end;
 
             if (batch < lf_pos) {
-                if (!opened) {
-                    open();
-                }
+                open();
                 AppendHtmlEscaped(out, text.substr(batch, lf_pos - batch));
             }
 

@@ -221,9 +221,7 @@ TEST_F(FindTableCellTest, BordersAttributedLikeDrawing)
     const size_t col_count = t_.tl->col_widths.size();
     ASSERT_GE(col_count, 2u);
 
-    CommandGenerator gen;
-    InitWithoutText(gen, theme_);
-    const auto cmds = GenerateMdPaneAt(gen, pl_.nodes, pl_.cache, PaneRect{ 0.0f, 0.0f, 4000.0f, 2000.0f });
+    const auto cmds = GenerateMdPaneAt(theme_, pl_.nodes, pl_.cache, PaneRect{ 0.0f, 0.0f, 4000.0f, 2000.0f });
 
     std::vector<float> col_lines;
     std::vector<double> row_lines;

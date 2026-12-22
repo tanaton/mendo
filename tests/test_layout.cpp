@@ -762,9 +762,7 @@ TEST_F(LayoutTest, UnorderedListBulletCenteredWithRealLayout)
     // bullet 中心は物理ピクセル境界へスナップされるため、期待値も同じ規則でスナップする。
     double expected_y = SnapToPhysicalPixel(cache.Top(0) + lm.height * 0.5f, 1.0f);
 
-    CommandGenerator gen;
-    InitWithoutText(gen, theme_);
-    const auto cmds = GenerateMdPaneAt(gen, nodes, cache, PaneRect{ 0, 0, 800.0f, 2000.0f });
+    const auto cmds = GenerateMdPaneAt(theme_, nodes, cache, PaneRect{ 0, 0, 800.0f, 2000.0f });
 
     const auto bullet = FindFirst<FillRoundedRectCmd>(cmds, kDisc);
     ASSERT_TRUE(bullet.has_value()) << "● が見つからない";
@@ -822,7 +820,7 @@ TEST_F(LayoutTest, EmptyListItemEstimateMatchesMeasuredHeight)
     auto [nodes, cache] = ParseAndLayout("1.\n2.\n- [ ]\n");
     ASSERT_EQ(nodes.size(), 3u);
     const auto estimated = EstimateHeights(nodes, theme_);
-    const float expected = layout::EmptyListItemHeight(theme_);
+    const float expected = layout::BodyLineHeight(theme_);
     EXPECT_GT(expected, 0.0f);
     EXPECT_LT(cache.Top(0), cache.Top(1));
     EXPECT_LT(cache.Top(1), cache.Top(2));
@@ -850,9 +848,7 @@ TEST_F(LayoutTest, LooseListBulletCenteredOnItsFirstLine)
     ASSERT_TRUE(SUCCEEDED(cache[0].text_layout()->GetLineMetrics(&lm, 1, &lc)));
     ASSERT_GT(lc, 0u);
 
-    CommandGenerator gen;
-    InitWithoutText(gen, theme_);
-    const auto cmds = GenerateMdPaneAt(gen, nodes, cache, PaneRect{ 0, 0, 800.0f, 2000.0f });
+    const auto cmds = GenerateMdPaneAt(theme_, nodes, cache, PaneRect{ 0, 0, 800.0f, 2000.0f });
 
     const double expected_y = cache.Top(0) + lm.height * 0.5f;
     const auto bullet = FindFirst<FillRoundedRectCmd>(cmds, kDisc);
@@ -881,10 +877,7 @@ TEST_F(LayoutTest, LooseTaskListCheckboxIsEmitted)
 
     TextLayoutCache text_layouts;
     text_layouts.SetFactory(dwrite_factory_.Get());
-    CommandGenerator gen;
-    const MdPaneFormats formats{ .checkbox = icon_fmt };
-    gen.Init(theme_, formats, text_layouts);
-    const auto cmds = GenerateMdPaneAt(gen, nodes, cache, PaneRect{ 0, 0, 800.0f, 2000.0f });
+    const auto cmds = GenerateMdPaneAt(theme_, nodes, cache, PaneRect{ 0, 0, 800.0f, 2000.0f }, 0.0, -1, { .checkbox = icon_fmt }, text_layouts);
 
     int unchecked = 0;
     int checked = 0;

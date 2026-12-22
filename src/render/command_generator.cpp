@@ -162,7 +162,7 @@ static_assert(std::to_underlying(BrushId::AlertCaution) - std::to_underlying(Bru
 // 記号を 1 行目の中央に置くための 1 行目の高さ。描くたびに layout から引く (計測のときに覚えても、減るのは見えている項目ごとの
 // GetLineMetrics 1 回で、覚える値と覚え直しが要る)。text_layout の無いゆるいリストと空の項目は、続く段落の 1 行目と同じ本文の
 // 行送りにする。
-float GetFirstLineHeight(const NodeLayoutEntry& entry, float font_size) noexcept
+float GetFirstLineHeight(const NodeLayoutEntry& entry, const Theme& theme) noexcept
 {
     if (auto* const layout = entry.text_layout()) {
         DWRITE_LINE_METRICS lm{};
@@ -173,7 +173,7 @@ float GetFirstLineHeight(const NodeLayoutEntry& entry, float font_size) noexcept
             return lm.height;
         }
     }
-    return font_size * BODY_LINE_HEIGHT_FACTOR;
+    return layout::BodyLineHeight(theme);
 }
 
 // 失敗していなければ空。
@@ -399,11 +399,12 @@ void EmitNavButtons(CmdWriter w, IDWriteTextFormat* fmt, const PaneRect& md_pane
 }
 
 namespace {
-// ジェスチャー/トーストの背景パネルと文言。box は rect の大きさ (矩形の差から求めると丸めでキャッシュが外れる)。
-void EmitPanel(CmdWriter w, IDWriteTextFormat* fmt, const D2D1_RECT_F& rect, D2D1_SIZE_F box, float corner, float alpha, std::wstring_view text)
+// ジェスチャー/トーストの背景パネルと文言。
+void EmitPanel(CmdWriter w, IDWriteTextFormat* fmt, D2D1_POINT_2F origin, D2D1_SIZE_F box, float corner, float alpha, std::wstring_view text)
 {
+    const auto rect = D2D1::RectF(origin.x, origin.y, origin.x + box.width, origin.y + box.height);
     w.out.push_back(FillRoundedRectCmd{ .rect = rect, .radius = corner, .brush_id = BrushId::OverlayGestureBg, .opacity = alpha });
-    w.Text(text, fmt, D2D1::Point2F(rect.left, rect.top), box, BrushId::OverlayWhite);
+    w.Text(text, fmt, origin, box, BrushId::OverlayWhite);
 }
 } // namespace
 
@@ -415,8 +416,7 @@ void EmitGestureOverlay(CmdWriter w, IDWriteTextFormat* fmt, const PaneRect& md_
     constexpr float h = GESTURE_OVERLAY_HEIGHT;
     const auto [cx, cy] = RectCenter(ToD2DRect(md_pane_rect));
     const auto& text = (direction == NavDirection::Back) ? i18n::S().gesture_back : i18n::S().gesture_forward;
-    EmitPanel(w, fmt, D2D1::RectF(cx - GESTURE_OVERLAY_WIDTH / 2, cy - h / 2, cx + GESTURE_OVERLAY_WIDTH / 2, cy + h / 2),
-              D2D1::SizeF(GESTURE_OVERLAY_WIDTH, h), GESTURE_OVERLAY_CORNER, dark ? 0.8f : 0.6f, text);
+    EmitPanel(w, fmt, D2D1::Point2F(cx - GESTURE_OVERLAY_WIDTH / 2, cy - h / 2), D2D1::SizeF(GESTURE_OVERLAY_WIDTH, h), GESTURE_OVERLAY_CORNER, dark ? 0.8f : 0.6f, text);
 }
 
 void EmitToast(CmdWriter w, IDWriteTextFormat* fmt, const PaneRect& md_pane_rect, bool dark, std::wstring_view message)
@@ -427,8 +427,7 @@ void EmitToast(CmdWriter w, IDWriteTextFormat* fmt, const PaneRect& md_pane_rect
     constexpr float h = TOAST_OVERLAY_HEIGHT;
     const float cx = RectCenter(ToD2DRect(md_pane_rect)).x;
     const float bottom_y = NavBackButtonRect(md_pane_rect).top - TOAST_OVERLAY_BOTTOM_OFFSET;
-    EmitPanel(w, fmt, D2D1::RectF(cx - TOAST_OVERLAY_WIDTH / 2, bottom_y - h, cx + TOAST_OVERLAY_WIDTH / 2, bottom_y),
-              D2D1::SizeF(TOAST_OVERLAY_WIDTH, h), TOAST_OVERLAY_CORNER, dark ? 0.85f : 0.7f, message);
+    EmitPanel(w, fmt, D2D1::Point2F(cx - TOAST_OVERLAY_WIDTH / 2, bottom_y - h), D2D1::SizeF(TOAST_OVERLAY_WIDTH, h), TOAST_OVERLAY_CORNER, dark ? 0.85f : 0.7f, message);
 }
 
 void EmitLinkStatus(CmdWriter w, IDWriteTextFormat* fmt, const D2D1_RECT_F& band, LinkStatusDock dock, std::wstring_view text)
@@ -811,7 +810,7 @@ NodeOverhang MaxNodeOverhang(const Theme& theme) noexcept
 {
     const float underline = HeadingUnderlineGap(theme) + std::max(theme.GetHeadingUnderlineThickness(1), theme.GetHeadingUnderlineThickness(2));
     // 空 LI は height=0 だが bullet/checkbox は text_top より下に描かれる。
-    const float empty_li = layout::EmptyListItemHeight(theme);
+    const float empty_li = layout::BodyLineHeight(theme);
     // コードブロックの padding 内の装飾・アラート背景・引用バーは上下両方へ出る。
     const float box = std::max({ theme.code_block_padding, ALERT_BG_PAD, BAR_EXTEND });
     // コピー/保存ボタンはズームに依らない固定サイズで box 上端から下へ伸びるため、縮小表示の
@@ -832,7 +831,6 @@ struct MdPaneEmitter : CmdWriter {
     const MdPaneParams& p;
     const Theme& theme;
     const MdPaneFormats& formats;
-    std::vector<DWRITE_HIT_TEST_METRICS>& hit_test_buffer;
     float content_width;
     float dpi_scale;
     // 文書の Y。ペインローカルへの差は double で取ってから float にする (LocalTop)。
@@ -989,7 +987,7 @@ struct MdPaneEmitter : CmdWriter {
         const float icon_size = theme.font_size_body;
         const float cb_x = x - theme.list_bullet_offset;
         Text(icon, formats.checkbox.Get(), D2D1::Point2F(cb_x, entry_text_top),
-             D2D1::SizeF(icon_size, icon_size * TASK_CHECKBOX_HEIGHT_FACTOR), GetNodeBaseBrush(node));
+             D2D1::SizeF(icon_size, layout::BodyLineHeight(theme)), GetNodeBaseBrush(node));
     }
 
     void GenHorizontalRule(float x, float w, float entry_text_top)
@@ -1068,7 +1066,7 @@ struct MdPaneEmitter : CmdWriter {
 
     void GenListBullet(const Node& node, const NodeLayoutEntry& entry, float x, float entry_text_top)
     {
-        const float first_line_h = GetFirstLineHeight(entry, theme.font_size_body);
+        const float first_line_h = GetFirstLineHeight(entry, theme);
         // 記号と番号は本文と同じ色 (引用の中では引用の文字色)。
         const BrushId brush = GetNodeBaseBrush(node);
         if (node.list_ordered()) {
@@ -1321,7 +1319,9 @@ struct MdPaneEmitter : CmdWriter {
     // range の矩形のうち可視 Y 範囲と重なるものを塗る。
     void EmitRangeRects(IDWriteTextLayout* layout, DWRITE_TEXT_RANGE range, float origin_x, float origin_y, BrushId brush)
     {
-        for (const auto& m : FetchHitTestMetrics(layout, range.startPosition, range.length, hit_test_buffer)) {
+        // フレームをまたいで容量を使い回す。
+        thread_local std::vector<DWRITE_HIT_TEST_METRICS> buffer;
+        for (const auto& m : FetchHitTestMetrics(layout, range.startPosition, range.length, buffer)) {
             if (const auto r = RectFromHitTest(m, origin_x, origin_y); OverlapsY(r, visible)) {
                 out.emplace_back(FillRectCmd{ r, brush });
             }
@@ -1409,7 +1409,7 @@ struct MdPaneEmitter : CmdWriter {
 
 } // namespace
 
-void CommandGenerator::GenerateMdPane(DrawCommandList& out, const MdPaneParams& p, float dpi_scale)
+void GenerateMdPane(CmdWriter w, const MdPaneFormats& formats, const Theme& theme, const MdPaneParams& p, float dpi_scale)
 {
     MENDO_PROFILE("GenerateMdPane");
     const auto& md_pane_rect = p.md_pane_rect;
@@ -1417,7 +1417,7 @@ void CommandGenerator::GenerateMdPane(DrawCommandList& out, const MdPaneParams& 
     const auto& nodes = p.nodes;
     const auto& cache = p.cache;
 
-    out.emplace_back(PushClipCmd{ ToD2DRect(md_pane_rect) });
+    w.out.emplace_back(PushClipCmd{ ToD2DRect(md_pane_rect) });
     // スクロール位置を物理ピクセルにスナップし、ClearTypeヒンティングのフレーム間変動によるテキストのガタつきを防ぐ。
     // スナップは描画 Y のみに適用し、二分探索 (FindFirstVisibleNodeIndex) には未スナップ scroll_y を渡す。
     // 文書の Y のまま double でスナップする (float では大きな文書で物理ピクセルの倍数を表せず、スナップが効かない)。
@@ -1429,20 +1429,19 @@ void CommandGenerator::GenerateMdPane(DrawCommandList& out, const MdPaneParams& 
     // 物理ピクセルに揃えておくと、ローカル座標の snap だけで bullet やスクロールバーがピクセル境界に乗る。
     const auto pane_transform = D2D1::Matrix3x2F::Translation(
         SnapToPhysicalPixel(md_pane_rect.x, dpi_scale), SnapToPhysicalPixel(md_pane_rect.y, dpi_scale));
-    out.emplace_back(SetTransformCmd{ pane_transform });
+    w.out.emplace_back(SetTransformCmd{ pane_transform });
 
     MdPaneEmitter e{
-        { out,  *text_layouts_      },
+        w,
         p,
-        *theme_,
-        *formats_,
-        hit_test_buffer_,
-        theme_->ContentWidth(md_pane_rect.width),
+        theme,
+        formats,
+        theme.ContentWidth(md_pane_rect.width),
         dpi_scale,
         snapped_y,
         { 0.0f, md_pane_rect.height },
         pane_transform,
-        MaxNodeOverhang(*theme_),
+        MaxNodeOverhang(theme),
     };
 
     const int node_count = static_cast<int>(nodes.size());
@@ -1464,7 +1463,7 @@ void CommandGenerator::GenerateMdPane(DrawCommandList& out, const MdPaneParams& 
         ++visible_count;
     }
 
-    out.emplace_back(SetTransformCmd{ D2D1::Matrix3x2F::Identity() });
-    out.emplace_back(PopClipCmd{});
+    w.out.emplace_back(SetTransformCmd{ D2D1::Matrix3x2F::Identity() });
+    w.out.emplace_back(PopClipCmd{});
     MENDO_PLOT("cmdgen.visible_node_count", static_cast<int64_t>(visible_count));
 }

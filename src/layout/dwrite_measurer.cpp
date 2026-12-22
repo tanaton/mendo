@@ -2,7 +2,6 @@
 #include "brush_id.h"
 #include "d2d_util.h"
 #include "doc_dwrite_bridge.h"
-#include "document_utils.h"
 #include "inline_math.h"
 #include "layout_computer.h"
 #include "task_scheduler.h"

@@ -55,6 +55,12 @@ inline float NodeBoxPadBottom(const Node& node, const Theme& theme) noexcept
     return (node.type == NodeType::CodeBlock && !node.continues_next()) ? theme.code_block_padding : 0.0f;
 }
 
+// 本文の 1 行の高さ。
+inline float BodyLineHeight(const Theme& theme) noexcept
+{
+    return theme.font_size_body * BODY_LINE_HEIGHT_FACTOR;
+}
+
 // 図を描き終えるまで使うプレースホルダー高さ。
 inline float PlaceholderHeight(const Theme& theme) noexcept
 {
@@ -65,19 +71,13 @@ inline float PlaceholderHeight(const Theme& theme) noexcept
 // 本文 3 行ぶんは見せる (プレースホルダーの高さでは 2 行で切れる)。
 inline float ErrorPlaceholderHeight(const Theme& theme) noexcept
 {
-    return theme.font_size_body * BODY_LINE_HEIGHT_FACTOR * 3.0f;
+    return BodyLineHeight(theme) * 3.0f;
 }
 
-// 子ブロックも無い空 LI は bullet / checkbox だけの 1 行。
-inline float EmptyListItemHeight(const Theme& theme) noexcept
-{
-    return theme.font_size_body * std::max(TASK_CHECKBOX_HEIGHT_FACTOR, BODY_LINE_HEIGHT_FACTOR);
-}
-
-// テキストが空のノードの高さ。中身を子ブロックに持つ LI は 0 にする
+// テキストが空のノードの高さ。中身を子ブロックに持つ LI は 0 にし、子ブロックも無い LI は bullet / checkbox だけの 1 行にする。
 inline float EmptyTextNodeHeight(const Node& node, const Theme& theme) noexcept
 {
-    return IsEmptyListItemContainer(node) ? 0.0f : IsListItem(node) ? EmptyListItemHeight(theme)
+    return IsEmptyListItemContainer(node) ? 0.0f : IsListItem(node) ? BodyLineHeight(theme)
                                                                     : theme.paragraph_spacing;
 }
 
