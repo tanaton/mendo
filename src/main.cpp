@@ -100,6 +100,7 @@ int WINAPI wWinMain(HINSTANCE hInstance, HINSTANCE, LPWSTR /*lpCmdLine*/, int nC
     // LoadLastFilePath は UNC/デバイスパスや実在しないパスを除外する (ネットワークドライブは確かめない)。
     const std::wstring last_file = session::LoadLastFilePath(config);
     StartupPlan plan = PlanStartup(args, last_file);
+    ReleaseCurrentDirectory();
 
     Win32Window window(config);
 

@@ -1,4 +1,5 @@
 #include "file_io.h"
+#include "win32_util.h"
 #include <commdlg.h>
 #include <new>
 
@@ -65,42 +66,41 @@ namespace {
 using FileDialogFn = BOOL(WINAPI*)(LPOPENFILENAMEW);
 
 std::wstring ShowFileDialog(FileDialogFn show, HWND owner, const wchar_t* filter, const wchar_t* default_ext,
-                            DWORD flags, const wchar_t* initial_name)
+                            DWORD flags, std::wstring_view initial_name, const std::wstring& initial_dir)
 {
-    wchar_t filename[MAX_PATH] = {};
-    if (initial_name) {
-        // lstrcpynW は MAX_PATH 内で常に NUL 終端を保証する Win32 API。
-        lstrcpynW(filename, initial_name, MAX_PATH);
-    }
+    // 長いパスの上限 (32767 文字と NUL)。
+    std::wstring filename(initial_name);
+    filename.resize(32768);
     OPENFILENAMEW ofn{};
     ofn.lStructSize = sizeof(ofn);
     ofn.hwndOwner = owner;
     ofn.lpstrFilter = filter;
-    ofn.lpstrFile = filename;
-    ofn.nMaxFile = MAX_PATH;
+    ofn.lpstrFile = filename.data();
+    ofn.nMaxFile = static_cast<DWORD>(filename.size());
+    ofn.lpstrInitialDir = initial_dir.empty() ? nullptr : initial_dir.c_str();
     ofn.Flags = flags;
     ofn.lpstrDefExt = default_ext;
 
-    if (show(&ofn)) {
-        return std::wstring{ filename };
-    }
-    return {};
+    const bool chosen = show(&ofn) != FALSE;
+    // ダイアログは選んだフォルダをカレントディレクトリにする。
+    ReleaseCurrentDirectory();
+    return chosen ? std::wstring{ filename.c_str() } : std::wstring{};
 }
 
 } // namespace
 
 namespace file_dialog {
 
-std::wstring OpenMarkdownFile(HWND owner)
+std::wstring OpenMarkdownFile(HWND owner, const std::wstring& initial_dir)
 {
     return ShowFileDialog(GetOpenFileNameW, owner, L"Markdown Files\0*.md;*.markdown;*.mkd;*.txt\0All Files\0*.*\0", L"md",
-                          OFN_FILEMUSTEXIST | OFN_PATHMUSTEXIST, nullptr);
+                          OFN_FILEMUSTEXIST | OFN_PATHMUSTEXIST, {}, initial_dir);
 }
 
-std::wstring SavePngFile(HWND owner, const wchar_t* default_filename)
+std::wstring SavePngFile(HWND owner, std::wstring_view default_filename, const std::wstring& initial_dir)
 {
     return ShowFileDialog(GetSaveFileNameW, owner, L"PNG Image\0*.png\0All Files\0*.*\0", L"png",
-                          OFN_OVERWRITEPROMPT | OFN_PATHMUSTEXIST, default_filename);
+                          OFN_OVERWRITEPROMPT | OFN_PATHMUSTEXIST, default_filename, initial_dir);
 }
 
 } // namespace file_dialog

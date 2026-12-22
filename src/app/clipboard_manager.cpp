@@ -73,13 +73,13 @@ void ClipboardManager::CopyCodeBlock(const Document& doc, int node_index, bool d
     CopySelection(doc, TextSelection::MakeOrdered(node_index, 0, last, static_cast<uint32_t>(nodes[last].GetText().size())), /*formatted=*/true, dark);
 }
 
-void ClipboardManager::SaveDiagramAsPng(std::shared_ptr<const mermaid_util::DiagramDrawing> drawing, float md_width) const
+void ClipboardManager::SaveDiagramAsPng(std::shared_ptr<const mermaid_util::DiagramDrawing> drawing, float md_width, const std::wstring& initial_dir) const
 {
     if (!drawing) {
         return;
     }
 
-    const auto filename = file_dialog::SavePngFile(hwnd_, L"diagram.png");
+    const auto filename = file_dialog::SavePngFile(hwnd_, L"diagram.png", initial_dir);
     if (filename.empty()) {
         return;
     }

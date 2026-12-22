@@ -207,6 +207,16 @@ TEST_F(ConfigServiceTest, LoadReadsValuesWrittenOutside)
     EXPECT_EQ(config_.LoadWString(L"Session", L"LastFile"), L"C:\\テスト\\a.md");
 }
 
+// 保存が無ければ、呼び出し側が OS の設定を使えるよう nullopt を返す。
+TEST_F(ConfigServiceTest, LoadDarkModeTellsUnsaved)
+{
+    EXPECT_EQ(session::LoadDarkMode(config_), std::nullopt);
+    session::SaveDarkMode(config_, false);
+    EXPECT_EQ(session::LoadDarkMode(config_), false);
+    session::SaveDarkMode(config_, true);
+    EXPECT_EQ(session::LoadDarkMode(config_), true);
+}
+
 // 同じキーへ順に書き、上書きも確かめる。既定値と逆の値を読めれば保存値が返っている。
 TEST_F(ConfigServiceTest, SaveBoolOverwrites)
 {

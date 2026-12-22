@@ -47,6 +47,14 @@ TEST(Win32UtilTest, QuoteCommandLineArgRoundTrips)
     }
 }
 
+// 初めての窓は DIP で大きさを決め、作業領域からはみ出さない。
+TEST(Win32UtilTest, DefaultWindowRect)
+{
+    EXPECT_EQ(Tie(DefaultWindowRect({ 0, 0, 2560, 1400 }, 96)), Tie({ 480, 250, 2080, 1150 }));
+    EXPECT_EQ(Tie(DefaultWindowRect({ 0, 0, 3840, 2100 }, 192)), Tie({ 320, 150, 3520, 1950 }));
+    EXPECT_EQ(Tie(DefaultWindowRect({ -1366, 0, 0, 728 }, 96)), Tie({ -1366, 0, 0, 728 }));
+}
+
 TEST(Win32UtilTest, CascadeRect)
 {
     constexpr RECT kWork{ 0, 0, 1000, 800 };

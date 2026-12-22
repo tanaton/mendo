@@ -23,8 +23,6 @@ constexpr wchar_t WINDOW_CLASS[] = L"mendoWindow";
 // ので、0xF000 未満で下位 4 bit が 0 の値にする
 constexpr UINT SC_RESET_WINDOW = 0x0010;
 
-constexpr int DEFAULT_WINDOW_WIDTH = 1600;
-constexpr int DEFAULT_WINDOW_HEIGHT = 900;
 
 // 自前の枠の太さ (px)。WM_DPICHANGED の中でも新しい DPI の値が要るので、持たずに毎回求める。
 struct FrameMetrics {
@@ -145,7 +143,7 @@ bool Win32Window::Create(HINSTANCE hInstance, int nCmdShow)
         L"mendo",
         WS_OVERLAPPEDWINDOW,
         CW_USEDEFAULT, CW_USEDEFAULT,
-        startup_placement ? CW_USEDEFAULT : DEFAULT_WINDOW_WIDTH, DEFAULT_WINDOW_HEIGHT,
+        CW_USEDEFAULT, CW_USEDEFAULT,
         nullptr, nullptr, hInstance, this);
 
     if (!hwnd_) {
@@ -168,6 +166,9 @@ bool Win32Window::Create(HINSTANCE hInstance, int nCmdShow)
     SetCloaked(hwnd_, TRUE);
     // 新しいウィンドウの最大化は nCmdShow (STARTUPINFO の wShowWindow) で届く。
     if (startup_placement || !RestoreWindowPlacement(nCmdShow)) {
+        if (!startup_placement) {
+            PlaceAtDefault(MonitorFromWindow(hwnd_, MONITOR_DEFAULTTONEAREST));
+        }
         ShowWindow(hwnd_, nCmdShow);
     }
     app_->LoadInitialDocument();
@@ -382,6 +383,10 @@ LRESULT Win32Window::HitTestTitleBar(POINT pt) const noexcept
     if (zone == TitleBarHitZone::Icon) {
         return HTSYSMENU; // システムメニュー表示（ダブルクリックで閉じる）
     }
+    // HTMAXBUTTON を返すと、Windows 11 がホバーでスナップレイアウトを出す。マウスは非クライアントのメッセージで届く。
+    if (zone == TitleBarHitZone::Maximize && app_->HasSnapLayouts()) {
+        return HTMAXBUTTON;
+    }
     if (IsTitleBarButton(zone)) {
         return HTCLIENT; // カスタムボタンはWM_LBUTTONDOWNで処理
     }
@@ -390,7 +395,7 @@ LRESULT Win32Window::HitTestTitleBar(POINT pt) const noexcept
 
 std::optional<LRESULT> Win32Window::TryHandleMouseMessage(UINT msg, WPARAM wParam, LPARAM lParam)
 {
-    // WM_MOUSEWHEEL / WM_CONTEXTMENU ではスクリーン座標、それ以外はクライアント座標。
+    // WM_MOUSEWHEEL / WM_CONTEXTMENU と非クライアントのメッセージではスクリーン座標、それ以外はクライアント座標。
     const int x = GET_X_LPARAM(lParam);
     const int y = GET_Y_LPARAM(lParam);
 
@@ -426,6 +431,7 @@ std::optional<LRESULT> Win32Window::TryHandleMouseMessage(UINT msg, WPARAM wPara
             TrackMouseEvent(&tme);
             tracking_mouse_ = true;
         }
+        over_maximize_ = false;
         if (wParam & MK_LBUTTON) {
             app_->OnMouseMove(x, y);
         }
@@ -437,9 +443,42 @@ std::optional<LRESULT> Win32Window::TryHandleMouseMessage(UINT msg, WPARAM wPara
         }
         return 0;
 
+    case WM_NCMOUSEMOVE:
+        if (wParam != HTMAXBUTTON) {
+            LeaveMaximizeButton();
+            return std::nullopt;
+        }
+        if (!std::exchange(over_maximize_, true)) {
+            TRACKMOUSEEVENT tme{ .cbSize = sizeof(tme), .dwFlags = TME_LEAVE | TME_NONCLIENT, .hwndTrack = hwnd_ };
+            TrackMouseEvent(&tme);
+        }
+        if (POINT pt{ x, y }; ScreenToClient(hwnd_, &pt)) {
+            app_->OnMouseHover(pt.x, pt.y);
+        }
+        return 0;
+
+    case WM_NCMOUSELEAVE:
+        LeaveMaximizeButton();
+        return std::nullopt;
+
+    case WM_NCLBUTTONDOWN:
+    case WM_NCLBUTTONDBLCLK:
+    case WM_NCLBUTTONUP:
+        // DefWindowProc に渡すと、昔の見た目のボタンを描く。
+        if (wParam != HTMAXBUTTON) {
+            return std::nullopt;
+        }
+        if (POINT pt{ x, y }; msg != WM_NCLBUTTONUP && ScreenToClient(hwnd_, &pt)) {
+            app_->OnLButtonDown(pt.x, pt.y, msg == WM_NCLBUTTONDBLCLK);
+        }
+        return 0;
+
     case WM_MOUSELEAVE:
         tracking_mouse_ = false;
-        app_->Dispatch(MouseLeaveAction{});
+        // 最大化ボタンへ移ったときは、そちらのホバーを消さない。
+        if (!over_maximize_) {
+            app_->Dispatch(MouseLeaveAction{});
+        }
         return 0;
 
     case WM_SETCURSOR:
@@ -494,6 +533,13 @@ std::optional<LRESULT> Win32Window::TryHandleMouseMessage(UINT msg, WPARAM wPara
 
     default:
         return std::nullopt;
+    }
+}
+
+void Win32Window::LeaveMaximizeButton()
+{
+    if (std::exchange(over_maximize_, false)) {
+        app_->Dispatch(MouseLeaveAction{});
     }
 }
 
@@ -716,17 +762,20 @@ void Win32Window::ResetWindowPlacement()
         ShowWindow(hwnd_, SW_RESTORE);
     }
 
-    RECT work{};
-    SystemParametersInfoW(SPI_GETWORKAREA, 0, &work, 0);
-    const int work_w = work.right - work.left;
-    const int work_h = work.bottom - work.top;
+    PlaceAtDefault(MonitorFromPoint({}, MONITOR_DEFAULTTOPRIMARY));
+}
 
-    const int w = std::min(DEFAULT_WINDOW_WIDTH, work_w);
-    const int h = std::min(DEFAULT_WINDOW_HEIGHT, work_h);
-    const int x = work.left + (work_w - w) / 2;
-    const int y = work.top + (work_h - h) / 2;
-
-    SetWindowPos(hwnd_, nullptr, x, y, w, h, SWP_NOZORDER | SWP_NOACTIVATE | SWP_FRAMECHANGED);
+void Win32Window::PlaceAtDefault(HMONITOR monitor)
+{
+    MONITORINFO mi{ .cbSize = sizeof(mi) };
+    if (!GetMonitorInfoW(monitor, &mi)) {
+        return;
+    }
+    constexpr UINT kFlags = SWP_NOZORDER | SWP_NOACTIVATE;
+    // DPI の違う画面へ移ると大きさが変わるので、先に移して、その画面の DPI で大きさを決める。
+    SetWindowPos(hwnd_, nullptr, mi.rcWork.left, mi.rcWork.top, 0, 0, kFlags | SWP_NOSIZE);
+    const RECT r = DefaultWindowRect(mi.rcWork, GetDpiForWindow(hwnd_));
+    SetWindowPos(hwnd_, nullptr, r.left, r.top, r.right - r.left, r.bottom - r.top, kFlags | SWP_FRAMECHANGED);
 }
 
 void Win32Window::SaveWindowPlacement()

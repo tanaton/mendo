@@ -175,6 +175,8 @@ struct WindowState {
     TitleBar titlebar;
     SizeMove size_move = SizeMove::None;
     bool window_active = true;
+    // 最大化ボタンの上で OS がスナップレイアウトの候補を出す (Windows 11)。
+    bool snap_layouts = false;
     float cached_dpi_scale = 1.0f;
     // 直近の WM_SIZE のクライアント領域 (物理 px)。ペイン配置の元になり、同じ大きさの WM_SIZE を無視するのにも使う。
     uint32_t client_width = 0;

@@ -40,12 +40,15 @@ private:
     LRESULT HitTestTitleBar(POINT pt) const noexcept;
     // マウス系のメッセージでなければ nullopt。
     std::optional<LRESULT> TryHandleMouseMessage(UINT msg, WPARAM wParam, LPARAM lParam);
+    void LeaveMaximizeButton();
     void OnContextMenu(int screen_x, int screen_y);
     POINT KeyboardContextMenuPoint() const;
     void OnSize(WPARAM wParam, LPARAM lParam);
     void UpdateDwmFrame();
     void InitSystemMenu();
     void ResetWindowPlacement();
+    // monitor の作業領域の中央に、既定の大きさで置く。
+    void PlaceAtDefault(HMONITOR monitor);
     void SaveWindowPlacement();
     bool RestoreWindowPlacement(int nCmdShow);
 
@@ -63,6 +66,7 @@ private:
     HWND hwnd_ = nullptr;
     HWND search_edit_ = nullptr;
     bool tracking_mouse_ = false; // TME_LEAVE は WM_MOUSELEAVE を 1 回送ると解除されるので、再登録の要否を覚える
+    bool over_maximize_ = false;  // 最大化ボタンの上にある (HTMAXBUTTON。非クライアントのメッセージで動く)
     bool was_minimized_ = false;  // 直前が最小化状態だったかのフラグ（復元時の同期描画ガード用）
 
     ConfigService& config_;

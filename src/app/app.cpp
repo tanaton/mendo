@@ -60,10 +60,12 @@ auto PostTo(HWND hwnd, UINT msg)
 bool App::Init(HWND hwnd)
 {
     hwnd_ = hwnd;
+    // Windows 11 で足された属性が通るかで見分ける。
+    state_.window.snap_layouts = SetRoundCorners(hwnd_, false);
 
     // 書式とブラシを 1 回で作るため、保存済みテーマ/ズームを Renderer 初期化前に読む。
     state_.view.viewport.Zoom() = session::LoadZoomLevel(config_);
-    theme_service_.Init(session::LoadDarkMode(config_), state_.view.viewport.Zoom());
+    theme_service_.Init(session::LoadDarkMode(config_).value_or(IsSystemDarkMode()), state_.view.viewport.Zoom());
     const Theme& theme = theme_service_.GetTheme();
     if (!renderer_.Init(hwnd_, theme)) {
         return false;
@@ -584,19 +586,26 @@ void App::Dispatch(const AppAction& action)
 
 void App::OnDropFiles(HDROP hDrop)
 {
-    const UINT required = DragQueryFileW(hDrop, 0, nullptr, 0);
-    if (required > 0) {
-        std::wstring path(required, L'\0');
-        if (DragQueryFileW(hDrop, 0, path.data(), required + 1)) {
-            // フォルダは読み込みに回すとファイルとして開けずに失敗する。ドロップした項目はエクスプローラーが触ったばかりなので、
-            // ネットワーク上でも UI スレッドで確かめてよい。
-            const DWORD attrs = GetFileAttributesW(path.c_str());
-            if (attrs != INVALID_FILE_ATTRIBUTES && (attrs & FILE_ATTRIBUTE_DIRECTORY)) {
-                Dispatch(OpenDirectoryAction{ std::move(path) });
-            }
-            else {
-                Dispatch(OpenPathAction{ std::move(path) });
-            }
+    // 2 つ目からは新しいウィンドウで開く。フォルダごと選んだときなどに、窓を開きすぎない。
+    constexpr UINT kMaxDropped = 10;
+    const UINT count = std::min(DragQueryFileW(hDrop, 0xFFFFFFFF, nullptr, 0), kMaxDropped);
+    for (UINT i = 0; i < count; ++i) {
+        std::wstring path(DragQueryFileW(hDrop, i, nullptr, 0), L'\0');
+        if (path.empty() || !DragQueryFileW(hDrop, i, path.data(), static_cast<UINT>(path.size()) + 1)) {
+            continue;
+        }
+        if (i > 0) {
+            OpenInNewWindow(path);
+            continue;
+        }
+        // フォルダは読み込みに回すとファイルとして開けずに失敗する。ドロップした項目はエクスプローラーが触ったばかりなので、
+        // ネットワーク上でも UI スレッドで確かめてよい。
+        const DWORD attrs = GetFileAttributesW(path.c_str());
+        if (attrs != INVALID_FILE_ATTRIBUTES && (attrs & FILE_ATTRIBUTE_DIRECTORY)) {
+            Dispatch(OpenDirectoryAction{ std::move(path) });
+        }
+        else {
+            Dispatch(OpenPathAction{ std::move(path) });
         }
     }
     DragFinish(hDrop);
@@ -1027,7 +1036,7 @@ void App::StartFileWatch(FileWatchTarget target)
 
 void App::OpenFileDialog()
 {
-    if (auto path = file_dialog::OpenMarkdownFile(hwnd_); !path.empty()) {
+    if (auto path = file_dialog::OpenMarkdownFile(hwnd_, state_.file_explorer.GetDirectory()); !path.empty()) {
         Dispatch(OpenPathAction{ std::move(path) });
     }
 }
@@ -1485,7 +1494,7 @@ void App::HandleOverlayButtonClick(const OverlayButtonHit& hit)
             clipboard_manager_.CopyDiagramToClipboard(std::move(drawing), MdContentWidth(state_));
         }
         else {
-            clipboard_manager_.SaveDiagramAsPng(std::move(drawing), MdContentWidth(state_));
+            clipboard_manager_.SaveDiagramAsPng(std::move(drawing), MdContentWidth(state_), state_.file_explorer.GetDirectory());
         }
         return;
     }
@@ -1634,7 +1643,7 @@ void App::RefreshHoverAtCursor()
         return;
     }
     // リサイズ枠やキャプションの上でカーソルを矢印に戻さない。
-    if (SendMessageW(hwnd_, WM_NCHITTEST, 0, MAKELPARAM(pt.x, pt.y)) != HTCLIENT) {
+    if (const LRESULT hit = SendMessageW(hwnd_, WM_NCHITTEST, 0, MAKELPARAM(pt.x, pt.y)); hit != HTCLIENT && hit != HTMAXBUTTON) {
         return;
     }
     ScreenToClient(hwnd_, &pt);

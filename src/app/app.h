@@ -108,6 +108,10 @@ public:
     void OnRButtonMove(int px, int py);
 
     void OnMouseHover(int px, int py);
+    constexpr bool HasSnapLayouts() const noexcept
+    {
+        return state_.window.snap_layouts;
+    }
     // ポップアップ (PopupWindow) やシステムメニュー (アイコンのクリック・Alt+Space・キャプションの右クリック) の
     // モーダルループに入った・出た (WM_ENTERMENULOOP / WM_EXITMENULOOP)。開いている間は本体に入力が来ないので、
     // 先にホバーとツールチップを消し、裏で本体を描き直しても出さない (RefreshHoverAtCursor)。

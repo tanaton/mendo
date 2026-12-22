@@ -1,6 +1,7 @@
 #pragma once
 #include "profiler.h"
 #include <windows.h>
+#include <algorithm>
 #include <cstddef>
 #include <span>
 #include <string>
@@ -13,6 +14,15 @@ std::wstring QueryPath(GetPathFn get_path)
     wchar_t buf[MAX_PATH];
     const UINT len = get_path(buf, MAX_PATH);
     return (len > 0 && len < MAX_PATH) ? std::wstring{ buf, len } : std::wstring{};
+}
+
+// カレントディレクトリを、名前の変更や削除をしないフォルダへ移す。文書のフォルダのままだと、mendo を開いている間は
+// ユーザーがそのフォルダの名前を変えたり消したりできない。
+inline void ReleaseCurrentDirectory()
+{
+    if (const auto dir = QueryPath(GetSystemDirectoryW); !dir.empty()) {
+        SetCurrentDirectoryW(dir.c_str());
+    }
 }
 
 inline std::wstring ExePath()
@@ -107,6 +117,10 @@ inline bool SucceededOrLog(const char* what, HRESULT hr) noexcept
 
 // <dwmapi.h> / <uxtheme.h> をヘッダに漏らさないため実装は win32_util.cpp。
 void ApplyDarkModeToWindow(HWND hwnd, bool dark);
+// Windows の設定でアプリのモードがダークか。COM に入ったスレッドで呼ぶ。
+bool IsSystemDarkMode();
+// 窓の角を OS に丸めさせる (round) か、既定に任せる。Windows 11 で足された機能で、それより前では false を返す。
+bool SetRoundCorners(HWND hwnd, bool round);
 void SetCloaked(HWND hwnd, BOOL cloaked);
 
 // CRT と CommandLineToArgvW が 1 つの引数に戻す形で引用符に囲む。パスには " が無いが、リンクの見出し (--anchor) にはありうるので、
@@ -121,6 +135,17 @@ RECT CascadeRect(const RECT& rect, const RECT& work, int step, std::span<const P
 void LaunchSelfInNewWindow(HWND origin, std::span<const std::wstring_view> args, int step);
 // LaunchSelfInNewWindow から起動され、位置と大きさを受け取った。
 bool HasStartupPlacement();
+
+// 初めて出す窓の位置と大きさ (スクリーン座標)。1600x900 DIP を、はみ出さないように作業領域 work の中央に置く。
+constexpr RECT DefaultWindowRect(const RECT& work, UINT dpi) noexcept
+{
+    const auto scaled = [dpi](LONG dip) { return dip * static_cast<LONG>(dpi) / USER_DEFAULT_SCREEN_DPI; };
+    const LONG w = std::min(scaled(1600), work.right - work.left);
+    const LONG h = std::min(scaled(900), work.bottom - work.top);
+    const LONG x = work.left + (work.right - work.left - w) / 2;
+    const LONG y = work.top + (work.bottom - work.top - h) / 2;
+    return { x, y, x + w, y + h };
+}
 
 // 保存した配置で窓を出すときの WINDOWPLACEMENT の showCmd と flags。起動の指定 (ショートカットの「実行時の大きさ」の
 // 最小化 SW_SHOWMINNOACTIVE・最大化 SW_SHOWMAXIMIZED など) は保存した状態より優先し、それ以外は保存した状態で出す。

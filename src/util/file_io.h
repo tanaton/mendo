@@ -247,9 +247,9 @@ bool WriteFileBytes(const std::filesystem::path& path, const void* data, size_t 
 namespace file_dialog {
 
 // キャンセル時は空文字列。
-[[nodiscard]] std::wstring OpenMarkdownFile(HWND owner);
+[[nodiscard]] std::wstring OpenMarkdownFile(HWND owner, const std::wstring& initial_dir);
 
 // キャンセル時は空文字列。
-[[nodiscard]] std::wstring SavePngFile(HWND owner, const wchar_t* default_filename);
+[[nodiscard]] std::wstring SavePngFile(HWND owner, std::wstring_view default_filename, const std::wstring& initial_dir);
 
 } // namespace file_dialog

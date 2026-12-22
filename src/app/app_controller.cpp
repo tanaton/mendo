@@ -565,6 +565,10 @@ PointerHoverResult ResolvePointerHover(const AppState& state, const PaneLayout& 
         hover.titlebar = state.window.titlebar.HitTest(dip.x, dip.y);
         // 最大化ボタンは状態で文言が変わるため key を分ける。
         const uint64_t key = std::to_underlying(hover.titlebar) * 2ull + (hover.titlebar == TitleBarHitZone::Maximize && maximized);
+        // スナップレイアウトの候補と重なるので、出る OS では最大化ボタンの説明を出さない。
+        if (hover.titlebar == TitleBarHitZone::Maximize && state.window.snap_layouts) {
+            return result;
+        }
         hover.tooltip = MakeTooltip(state.interaction.tooltip, TooltipTarget::Zone::TitleBarButton, key, TitleBarTooltipText(hover.titlebar, maximized));
         return result;
     }

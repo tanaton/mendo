@@ -192,7 +192,7 @@ target_compile_definitions(mendo_core PUBLIC
 # リンクする OS のライブラリはここにまとめる (ソースの #pragma comment(lib) は使わない)。
 # windowscodecs は DLL を静的に読まないが、WIC の GUID がこの lib にある。
 target_link_libraries(mendo_core PUBLIC
-    md4c quickjs rapidhash d2d1 dwrite windowscodecs dwmapi uxtheme ole32 shell32 comdlg32 ktmw32
+    md4c quickjs rapidhash d2d1 dwrite windowscodecs dwmapi uxtheme ole32 runtimeobject shell32 comdlg32 ktmw32
 )
 if(MENDO_USE_TRACY)
     # profiler.h のマクロを Tracy 呼び出しに展開するスイッチ。TRACY_ENABLE は TracyClient から伝わる。

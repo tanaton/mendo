@@ -68,7 +68,7 @@ TEST_F(ClipboardManagerTest, InvalidTargetsAreNoOps)
     manager_.CopyCodeBlock(doc, 9999, false);
     manager_.CopyCodeBlock(doc, 0, false);
 
-    manager_.SaveDiagramAsPng({}, kDefaultMdWidth);
+    manager_.SaveDiagramAsPng({}, kDefaultMdWidth, {});
     manager_.CopyDiagramToClipboard({}, kDefaultMdWidth);
 
     EXPECT_EQ(renderer_.bitmap_count, 0);
